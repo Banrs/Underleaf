@@ -34,13 +34,8 @@
   --ok: #16a34a;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
   --radius: 8px;
-  /* Standardized layout tokens (one place to tune; a UI-scale multiplier feeds
-     the root font-size so everything scales together). */
-  --edge-gap: 8px;      /* window edge → panes (tight Tahoe-style sidebar inset) */
-  --pane-gap: 8px;      /* gap between the floating sidebar and the content card */
-  --pane-radius: 12px;
+  /* Hairline dividing the docked sidebar from the content, and editor from PDF. */
   --pane-border: color-mix(in srgb, var(--border) 60%, transparent);
-  --scrollbar: 9px;
   --sidebar-bg: var(--bg-panel);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, monospace;
@@ -160,11 +155,9 @@ input:focus, select:focus { border-color: var(--accent); }
 .electron .sidebar .outline-item,
 .electron .sidebar .search-hit { -webkit-app-region: no-drag; }
 
-/* Tahoe-style: shell keeps an equal --edge-gap (8px) on every side, so the
-   floating sidebar's gap is consistent top/side/bottom. The traffic lights
-   (main.mjs, symmetric 16px inset = 8px shell gap + 8px into the sidebar corner)
-   sit in the sidebar's top band with FILES below; the topbar row centers on the
-   same line. Sidebar-body padding clears the lights. */
+/* The traffic lights (main.mjs, 16px inset) sit in the docked sidebar's top-left
+   corner with FILES below; the topbar row's title centers on the same line.
+   Sidebar-body padding clears the lights. */
 .electron .topbar { padding-top: 6px; padding-bottom: 0; min-height: 34px; }
 .electron .sidebar-body { padding-top: 26px; }
 .electron .shell:has(.sidebar.collapsed) .topbar { padding-left: 78px; }
@@ -287,11 +280,6 @@ input:focus, select:focus { border-color: var(--accent); }
 .topbar select { padding: 6px 10px; font-size: 13.5px; }
 .save-state { font-size: 13px; color: var(--text-dim); text-align: right; flex: none; }
 
-/* Tahoe-style layout: the sidebar is a FLOATING translucent card, inset from
-   the window edges with all corners rounded and the vibrant window material
-   showing around and behind it; editor & PDF are floating cards too. */
-/* Symmetric outer padding = --pane-gap on every side; the resizers ARE the
-   inter-pane gaps (no extra flex gap stacking on top). */
 /* Golden-Gate edge-to-edge: no window padding — the docked sidebar and the
    content fill the window, separated only by hairline dividers. */
 .shell { flex: 1; display: flex; min-height: 0; min-width: 0; overflow: hidden; }
@@ -409,6 +397,45 @@ input:focus, select:focus { border-color: var(--accent); }
 .workspace.pdf-collapsed > .pdf-pane,
 .workspace.pdf-collapsed > .resizer-sync { display: none; }
 .pdf-toggle.active { color: var(--accent); background: var(--bg-active); }
+
+/* ---------- floating layout (Settings → Floating sidebar) ---------- */
+/* macOS Tahoe / Xcode style: the sidebar AND the editor/PDF content float as
+   matching rounded panes, inset from the window with a soft lift shadow, so the
+   rounded sidebar isn't butting against a square-cornered content block (the
+   "concentricity" principle). The editor↔PDF divider stays a hairline inside
+   the content pane, so it's two panes, not three. */
+/* Float the panes via their own margins (NOT shell padding), so the topbar
+   stays pinned to the top exactly as in docked mode — the title lines up with
+   the fixed traffic lights the same way in both layouts. */
+.floating .sidebar,
+.floating .workspace {
+  border-radius: 11px;
+  border: 1px solid var(--pane-border);
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.04), 0 5px 16px rgba(0, 0, 0, 0.13);
+}
+.floating .sidebar { margin: 8px 0 8px 8px; }        /* float: inset top/left/bottom */
+.floating .workspace { margin: 8px 8px 8px 0; }      /* float: inset top/right/bottom */
+
+/* Gap between the two panes (resizer) with a hover cue, not a hairline. */
+.floating .resizer:not(.resizer-sync) { width: 8px; background: transparent; }
+.floating .resizer:not(.resizer-sync):hover { background: transparent; }
+.floating .resizer:not(.resizer-sync)::after {
+  content: '';
+  position: absolute;
+  top: 8px; bottom: 8px; left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 3px;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+.floating .resizer:not(.resizer-sync):hover::after { background: color-mix(in srgb, var(--text-dim) 55%, transparent); opacity: 1; }
+.floating .resizer:not(.resizer-sync).dragging::after { background: var(--accent); opacity: 1; }
+
+/* Topbar is unchanged in floating (it stays pinned to the top), so no topbar
+   override here. The sidebar floats down 8px, so nudge FILES up to match. */
+.floating.electron .sidebar-body { padding-top: 20px; }
 
 /* ---------- sidebar ---------- */
 

@@ -68,6 +68,13 @@ function setThemeMode(mode) {
   applyTheme(resolveTheme(mode));
 }
 
+// Layout: edge-to-edge (default) vs the Finder/Xcode floating panes. The native
+// traffic lights stay at the macOS default position in both — the toggle only
+// changes the panes, never the window controls (as in Golden Gate).
+function applyFloating(on) {
+  document.documentElement.classList.toggle('floating', on);
+}
+
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (themeMode() === 'system') applyTheme(resolveTheme('system'));
 });
@@ -155,6 +162,7 @@ const state = {
   sidebarCollapsed: localStorage.getItem('texlocal-sidebar') === 'collapsed',
   pdfCollapsed: localStorage.getItem('texlocal-pdf') === 'collapsed',
   showWordCount: localStorage.getItem('texlocal-wordcount') !== '0',
+  floating: localStorage.getItem('texlocal-floating') === '1',
   outline: [],
   cursorLine: 1,
   searchQuery: '',
@@ -1231,6 +1239,19 @@ function openSettings() {
         }, el('span', { class: 'knob' })),
       ),
       el('div', { class: 'settings-row' },
+        el('span', {}, 'Floating sidebar', el('div', { class: 'settings-hint' }, 'Finder-style inset glass sidebar (off = docked edge-to-edge)')),
+        el('button', {
+          class: `switch ${state.floating ? 'on' : ''}`,
+          role: 'switch',
+          onclick: (e) => {
+            state.floating = !state.floating;
+            localStorage.setItem('texlocal-floating', state.floating ? '1' : '0');
+            e.currentTarget.classList.toggle('on', state.floating);
+            applyFloating(state.floating);
+          },
+        }, el('span', { class: 'knob' })),
+      ),
+      el('div', { class: 'settings-row' },
         el('span', {}, 'Editor font size'),
         el('div', { class: 'stepper' },
           el('button', { class: 'icon-btn sm', onclick: () => stepFs(-1) }, '−'),
@@ -1295,5 +1316,6 @@ function route() {
 applyTheme(resolveTheme(themeMode()));
 setEditorFontSize(editorFontSize());
 setUiScale(uiScale());
+applyFloating(state.floating);
 addEventListener('hashchange', route);
 route();
