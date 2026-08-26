@@ -6,12 +6,12 @@ import { $, el, toast, menuUnder } from './dom.js';
 import { icon } from './icons.js';
 import { createEditor } from './editor.js';
 import { PdfViewer } from './pdfview.js';
-import { state, resetProjectState, parseOutline, wordCount, outlineChain, IMAGE_FILE } from './state.js';
+import { state, resetProjectState, analyzeDoc, outlineChain, IMAGE_FILE } from './state.js';
 import { prefs, UI_SCALES, applyAppearance, setAppearanceHandler } from './prefs.js';
 import { registerCommands, refreshCommands, tooltip, runCommand, getCommand, commandTitle } from './commands.js';
 import { openSettings } from './settings.js';
 import {
-  buildSidebar, renderTree, refreshTree, renderOutline, focusSearch,
+  buildSidebar, renderTree, updateTreeSelection, refreshTree, renderOutline, focusSearch,
   newFileFlow, newFolderFlow, uploadFlow, refreshSidebarChrome,
 } from './sidebar.js';
 import { buildLogsView, renderLogs, destroyLogsView } from './logs.js';
@@ -26,6 +26,26 @@ let pendingCompile = false;
 let workspaceGeneration = 0;
 let openGeneration = 0;
 let savePromise = Promise.resolve();
+
+// Editor states of recently open files, so switching back restores the undo
+// history, selection, and scroll position instead of rebuilding from scratch.
+// An entry is only reused when the file on disk still matches its document
+// (openFile saves before switching away, so they match unless something else
+// wrote the file); a mismatch just falls back to a fresh editor.
+const EDITOR_CACHE_MAX = 8;
+const editorStateCache = new Map();   // path → { state, scrollTop }
+
+function stashEditorState(path) {
+  if (!path || !state.editor?.getState) return;
+  editorStateCache.delete(path);
+  editorStateCache.set(path, {
+    state: state.editor.getState(),
+    scrollTop: state.editor.getScrollTop(),
+  });
+  while (editorStateCache.size > EDITOR_CACHE_MAX) {
+    editorStateCache.delete(editorStateCache.keys().next().value);
+  }
+}
 
 // ---------- mount / unmount ----------
 
@@ -46,6 +66,7 @@ export function destroyWorkspace() {
   state.pdf?.destroy();
   destroyLogsView();
   resetProjectState();
+  editorStateCache.clear();
   ui = {};
 }
 
@@ -338,9 +359,10 @@ export async function openFile(path) {
   const projectId = state.projectId;
   const prevPath = state.openPath;
   state.openPath = path;
-  renderTree();
+  updateTreeSelection();
 
   if (IMAGE_FILE.test(path)) {
+    stashEditorState(prevPath);
     state.editor?.destroy();
     state.editor = null;
     host.replaceChildren(el('div', { class: 'image-preview' },
@@ -350,6 +372,7 @@ export async function openFile(path) {
     return;
   }
   if (!TEXT_FILE.test(path)) {
+    stashEditorState(prevPath);
     showEditorPlaceholder(`No preview for ${path.split('/').pop()}`);
     setSaveState('');
     updateDocMeta();
@@ -363,7 +386,7 @@ export async function openFile(path) {
     // openPath on the failed target would route the next save to it.
     if (request === openGeneration && generation === workspaceGeneration) {
       state.openPath = prevPath;
-      renderTree();
+      updateTreeSelection();
       toast(err.message, 'error');
     }
     return;
@@ -375,11 +398,17 @@ export async function openFile(path) {
     || host !== ui.editorHost
   ) return;
 
+  stashEditorState(prevPath);
+  const cached = editorStateCache.get(path);
+  const restore = cached && cached.state.doc.toString() === text ? cached : null;
+  editorStateCache.delete(path);
+
   state.editor?.destroy();
   host.replaceChildren();
   state.editor = createEditor({
     parent: host,
     content: text,
+    restore: restore?.state,
     dark: document.documentElement.dataset.theme === 'dark',
     getSymbols: () => state.symbols,
     onChange: () => {
@@ -395,6 +424,7 @@ export async function openFile(path) {
       crumbTimer = setTimeout(renderCrumbs, 150);
     },
   });
+  if (restore) state.editor.setScrollTop(restore.scrollTop);
   state.editor.focus();
   setSaveState('Saved');
   updateDocMeta();
@@ -457,17 +487,21 @@ function scheduleDocMeta() {
 
 function updateDocMeta() {
   const isTex = state.openPath?.endsWith('.tex');
-  const content = state.editor?.getContent();
-  state.outline = isTex && content != null ? parseOutline(content) : [];
+  const editor = state.editor;
+  const pill = ui.wordCountPill;
+  const show = !!(isTex && editor);
+  const countWords = show && prefs.showWordCount;
+  const { outline, words, lines } = show
+    ? analyzeDoc(editor.scanLines, { countWords })
+    : { outline: [] };
+  state.outline = outline;
   renderOutline();
   renderCrumbs();
 
-  const pill = ui.wordCountPill;
   if (!pill) return;
-  const show = prefs.showWordCount && isTex && content != null;
-  pill.hidden = !show;
-  if (show) {
-    pill.textContent = `${wordCount(content).toLocaleString()} words · ${content.split('\n').length.toLocaleString()} lines`;
+  pill.hidden = !countWords;
+  if (countWords) {
+    pill.textContent = `${words.toLocaleString()} words · ${lines.toLocaleString()} lines`;
   }
 }
 
