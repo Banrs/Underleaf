@@ -124,8 +124,8 @@ export function runCommand(id) {
   return true;
 }
 
-// Push the current menu spec + enabled state to the desktop shell, which owns
-// the actual native menu. A no-op in browser mode.
+// Push the current menu spec + enabled state to the shell, which owns the
+// actual native menu.
 function publish() {
   const spec = MENU.map((m) => ({
     label: m.label,
@@ -158,7 +158,6 @@ export function onCommandsChanged(fn) { notifyHost = fn; }
 // An accelerator string → the glyph string macOS shows in menus and
 // tooltips ("CmdOrCtrl+Shift+Z" → "⇧⌘Z"). On Windows/Linux it degrades to
 // "Ctrl+Shift+Z".
-const MAC = isMac;
 const GLYPH = { CmdOrCtrl: '⌘', Cmd: '⌘', Command: '⌘', Shift: '⇧', Alt: '⌥', Option: '⌥', Ctrl: '⌃', Control: '⌃' };
 const KEYNAME = { Return: '↩', Enter: '↩', Backslash: '\\', Comma: ',', Plus: '+', Minus: '−' };
 
@@ -167,7 +166,7 @@ export function accelLabel(accel) {
   const parts = accel.split('+');
   const key = parts.pop();
   const shown = KEYNAME[key] ?? key.toUpperCase();
-  if (!MAC) return [...parts, shown].join('+');
+  if (!isMac) return [...parts, shown].join('+');
   // macOS orders modifiers ⌃⌥⇧⌘ regardless of how they were written.
   const order = ['Ctrl', 'Control', 'Alt', 'Option', 'Shift', 'CmdOrCtrl', 'Cmd', 'Command'];
   const mods = parts.sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((p) => GLYPH[p] ?? p);
@@ -183,11 +182,11 @@ export function tooltip(id) {
   return a ? `${t} (${a})` : t;
 }
 
-// ---------- browser-mode keyboard routing ----------
+// ---------- menu events ----------
 
-// On the desktop the native menu owns its accelerators, so handling them here
-// too would fire every command twice. Browser mode has no menu bar, so the same
-// declarations drive a keydown matcher instead.
+// The native menu owns its accelerators, so nothing here listens for keys —
+// handling them a second time would fire every command twice. This only routes
+// what the shell reports back.
 export function installMenuBridge() {
   ipc?.onCommand?.((id) => runCommand(id));
 }
