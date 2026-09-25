@@ -15,6 +15,29 @@ struct PDFPane: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        // The pane's own bars over it, stacked rather than overlaid: they are
+        // opaque, so a page scrolled beneath them was only hidden — its top
+        // and top margin sat behind them.
+        VStack(spacing: 0) {
+            bar
+            pages
+        }
+        // A new PDF leaves every match behind; the web closes the bar too.
+        .onChange(of: project.pdfVersion) { _, _ in
+            if finding { closeFind() }
+        }
+        // A request made while the pane was off screen waits for it to appear,
+        // and each is taken once.
+        .onChange(of: app.pdfRequest?.token, initial: true) { _, _ in
+            guard let action = app.pdfRequest?.action else { return }
+            app.pdfRequest = nil
+            // After this update, so a PDF view that has just appeared has its document.
+            Task { perform(action) }
+        }
+    }
+
+    @ViewBuilder
+    private var pages: some View {
         Group {
             if project.pdfVersion > 0 {
                 PDFRepresentable(
@@ -33,23 +56,6 @@ struct PDFPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // The pane's own bar, as Xcode's canvas has one: what is scoped to
-        // the PDF — its page, whether it is current, its zoom, finding in it —
-        // rather than to the document the window toolbar acts on. A system
-        // bar, so the pages scroll beneath it with the edge effect.
-        .safeAreaBar(edge: .top) { bar }
-        // A new PDF leaves every match behind; the web closes the bar too.
-        .onChange(of: project.pdfVersion) { _, _ in
-            if finding { closeFind() }
-        }
-        // A request made while the pane was off screen waits for it to appear,
-        // and each is taken once.
-        .onChange(of: app.pdfRequest?.token, initial: true) { _, _ in
-            guard let action = app.pdfRequest?.action else { return }
-            app.pdfRequest = nil
-            // After this update, so a PDF view that has just appeared has its document.
-            Task { perform(action) }
-        }
     }
 
     private func perform(_ action: PDFAction) {
@@ -66,72 +72,75 @@ struct PDFPane: View {
         }
     }
 
-    /// The source's jump bar's twin, so the two panes' headers line up.
-    /// Finding takes the whole bar, as Preview's find does, rather than
-    /// squeezing in beside the zoom.
+    /// Two rows lined up with the source's: actions — Compile, zoom, Share —
+    /// then where you are: the page, and whether it is current. Finding takes
+    /// the actions row, as Preview's find does.
     private var bar: some View {
-        PaneBar {
-            if finding {
-                findControls
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { compileControls(compact: false); status; Spacer(minLength: 8); zoomControls; share }
-                    HStack(spacing: 8) { compileControls(compact: false); Spacer(minLength: 8); zoomControls; share }
-                    HStack(spacing: 8) { compileControls(compact: true); Spacer(minLength: 8); zoomControls; share }
-                    HStack(spacing: 8) { compileControls(compact: true); Spacer(minLength: 8); share }
+        VStack(spacing: 0) {
+            PaneBar {
+                if finding {
+                    findControls
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { compileControls(compact: false); Spacer(minLength: 0); zoomControls; share }
+                        HStack(spacing: 8) { compileControls(compact: true); Spacer(minLength: 0); zoomControls; share }
+                        HStack(spacing: 8) { compileControls(compact: true); Spacer(minLength: 0); share }
+                    }
                 }
+            }
+            LocationBar {
+                status
+                Spacer(minLength: 0)
             }
         }
     }
 
-    /// Overleaf's Recompile, over the PDF it makes: the one prominent
-    /// control, tinted glass; Stop beside it while a build runs.
+    /// Overleaf's Recompile, over the PDF it makes: the pane's one
+    /// prominent control, in prominent Liquid Glass; while a build runs, a
+    /// spinner and Stop in its place.
     @ViewBuilder
     private func compileControls(compact: Bool) -> some View {
         if project.compiling {
-            GlassPill {
-                ProgressView().controlSize(.small).frame(width: pillItem.width)
-                PillButton(title: "Stop", systemImage: "stop.fill", help: "Stop (⌘.)") { project.stopCompile() }
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Button("Stop", systemImage: "stop.fill") { project.stopCompile() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .help("Stop (⌘.)")
             }
+            .fixedSize()
         } else {
-            let enabled = app.isEnabled(.compileRun)
-            GlassCapsule(tint: enabled ? .accentColor : nil) {
-                Button { app.perform(.compileRun) } label: {
-                    Group {
-                        if compact {
-                            Label("Compile", systemImage: "play.fill").labelStyle(.iconOnly)
-                        } else {
-                            Label("Compile", systemImage: "play.fill").labelStyle(.titleAndIcon)
-                        }
-                    }
-                        .fontWeight(.medium)
-                        .foregroundStyle(enabled ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
-                        .padding(.horizontal, compact ? 0 : 10)
-                        .frame(minWidth: pillItem.width, minHeight: pillItem.height)
-                        .contentShape(.rect)
+            Button { app.perform(.compileRun) } label: {
+                if compact {
+                    Label("Compile", systemImage: "play.fill").labelStyle(.iconOnly)
+                } else {
+                    Label("Compile", systemImage: "play.fill").labelStyle(.titleAndIcon)
                 }
-                .disabled(!enabled)
             }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .fixedSize()
+            .disabled(!app.isEnabled(.compileRun))
             .help(project.texAvailable ? "Compile (⌘↩)" : "Install TeX to compile")
         }
     }
 
     @ViewBuilder
     private var share: some View {
-        GlassPill {
+        Group {
             if let url = project.pdfURL, project.pdfVersion > 0 {
-                ShareLink(item: url) {
-                    Label("Share PDF", systemImage: "square.and.arrow.up")
-                        .labelStyle(.iconOnly)
-                        .frame(width: pillItem.width, height: pillItem.height)
-                        .contentShape(.rect)
-                }
-                .help("Share PDF")
+                ShareLink(item: url) { Label("Share PDF", systemImage: "square.and.arrow.up") }
+                    .help("Share PDF")
             } else {
-                PillButton(title: "Share PDF", systemImage: "square.and.arrow.up", help: "Compile to share the PDF") {}
+                Button("Share PDF", systemImage: "square.and.arrow.up") {}
                     .disabled(true)
+                    .help("Compile to share the PDF")
             }
         }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .fixedSize()
     }
 
     /// The page, and whether the PDF still matches the source.
@@ -185,32 +194,55 @@ struct PDFPane: View {
 
     /// Zoom out, the zoom level with its presets, zoom in — the web's zoom
     /// control (workspace.js `zoomButton`).
+    /// Out, the level (a menu), in: the kit's Large Over-glass segmented
+    /// control — 34 pt segments, separators on the boundaries — whose
+    /// separators set the menu apart from the two buttons.
     private var zoomControls: some View {
-        GlassPill {
-            PillButton(title: "Zoom Out", systemImage: "minus.magnifyingglass", help: "Zoom Out (⌘−)") { controller.zoom(in: false) }
-            // Hairlines set the level, a menu, apart from the two buttons.
-            PillSeparator()
-            Menu {
-                Button("Fit Width") { controller.fitWidth() }
-                Button("Fit Height") { controller.fitHeight() }
-                Divider()
-                ForEach([50, 75, 100, 125, 150, 200], id: \.self) { percent in
-                    Button("\(percent)%") { controller.setScale(CGFloat(percent) / 100) }
+        HStack(spacing: 0) {
+            Button("Zoom Out", systemImage: "minus.magnifyingglass") { controller.zoom(in: false) }
+                .frame(width: glassSegment, height: glassHeight)
+                .contentShape(.rect)
+                .help("Zoom Out (⌘−)")
+            zoomSeparator
+            // The segment is as wide as the widest level plus the kit's 12 pt
+            // Large minimum margin on either side, so the pill doesn't resize as it
+            // zooms. The margin sits outside the menu: AppKit draws a menu's
+            // label itself and drops padding given to it.
+            ZStack {
+                Text("Fit Width").hidden().padding(.horizontal, glassMargin)
+                Menu {
+                    Button("Fit Width") { controller.fitWidth() }
+                    Button("Fit Height") { controller.fitHeight() }
+                    Divider()
+                    ForEach([50, 75, 100, 125, 150, 200], id: \.self) { percent in
+                        Button("\(percent)%") { controller.setScale(CGFloat(percent) / 100) }
+                    }
+                } label: {
+                    Text(controller.zoomLabel).monospacedDigit()
                 }
-            } label: {
-                // One width for every level, so the pill doesn't resize as it
-                // zooms (pinching steps through dozens).
-                Text(controller.zoomLabel)
-                    .monospacedDigit()
-                    .frame(width: 72, height: pillItem.height)
-                    .contentShape(.rect)
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Zoom")
             }
-            .menuIndicator(.hidden)
-            .help("Zoom")
-            PillSeparator()
-            PillButton(title: "Zoom In", systemImage: "plus.magnifyingglass", help: "Zoom In (⌘+)") { controller.zoom(in: true) }
+            .frame(height: glassHeight)
+            zoomSeparator
+            Button("Zoom In", systemImage: "plus.magnifyingglass") { controller.zoom(in: true) }
+                .frame(width: glassSegment, height: glassHeight)
+                .contentShape(.rect)
+                .help("Zoom In (⌘+)")
         }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .frame(height: glassHeight)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .fixedSize()
         .disabled(project.pdfVersion == 0)
+    }
+
+    /// The kit's Large segmented separator: 1 x 18 pt, on the boundary.
+    private var zoomSeparator: some View {
+        Rectangle().fill(.separator).frame(width: 1, height: glassSeparator).padding(.horizontal, -0.5)
     }
 
     /// web/src/workspace.js `closePdfFind`: the bar goes, and its query and
@@ -449,6 +481,18 @@ private struct PDFRepresentable: NSViewRepresentable {
         let view = SyncPDFView()
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
+        // An even margin of backdrop around every page, as Preview shows
+        // one: the bars' 8 pt inset, so a page's edge lines up with the
+        // controls over it. PDFKit's default left a sliver on one side only,
+        // which beside the pane divider read as a thick, broken line.
+        view.pageBreakMargins = NSEdgeInsets(top: 0, left: 8, bottom: 8, right: 8)
+        // The gap above page one is the scroll view's, not a page margin:
+        // fitting the width, PDFKit re-anchors page one's top edge to the top
+        // of the view on every resize, scrolling a page margin out of sight.
+        if let scroll = view.subviews.compactMap({ $0 as? NSScrollView }).first {
+            scroll.automaticallyAdjustsContentInsets = false
+            scroll.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 0, right: 0)
+        }
         view.autoScales = true
         view.backgroundColor = .underPageBackgroundColor
         view.onInverse = { [project] page, point in

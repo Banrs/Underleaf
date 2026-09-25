@@ -1,5 +1,13 @@
 import Foundation
 
+/// A heading and the headings under it.
+struct OutlineNode: Identifiable, Hashable {
+    let item: OutlineItem
+    let children: [OutlineNode]?
+
+    var id: Int { item.id }
+}
+
 struct OutlineItem: Identifiable, Hashable {
     let id: Int
     let level: Int
@@ -39,6 +47,44 @@ enum Outline {
             words += lineWords(line)
         }
         return (items, words, lines)
+    }
+
+    /// Each heading's depth in the document's actual nesting: how many
+    /// headings enclose it. A subsection before any section sits flush,
+    /// rather than indented under a parent that isn't there.
+    static func depths(_ outline: [OutlineItem]) -> [Int] {
+        var stack: [Int] = []
+        return outline.map { item in
+            while let last = stack.last, last >= item.level { stack.removeLast() }
+            stack.append(item.level)
+            return stack.count - 1
+        }
+    }
+
+    /// The outline as a tree by how the headings nest, for a sidebar with
+    /// disclosure triangles.
+    static func tree(_ outline: [OutlineItem]) -> [OutlineNode] {
+        let depths = depths(outline)
+        var index = 0
+        func children(at depth: Int) -> [OutlineNode] {
+            var nodes: [OutlineNode] = []
+            while index < outline.count, depths[index] == depth {
+                let item = outline[index]
+                index += 1
+                let kids = children(at: depth + 1)
+                nodes.append(OutlineNode(item: item, children: kids.isEmpty ? nil : kids))
+            }
+            return nodes
+        }
+        return children(at: 0)
+    }
+
+    /// An empty heading by its kind — "Untitled Subsection" — where the web
+    /// writes "(untitled)".
+    static func displayTitle(_ item: OutlineItem) -> String {
+        guard item.title == "(untitled)" else { return item.title }
+        let kinds = ["Part", "Chapter", "Section", "Subsection", "Subsubsection", "Paragraph"]
+        return "Untitled " + (kinds.indices.contains(item.level) ? kinds[item.level] : "Section")
     }
 
     /// The headings that enclose a line, outermost first: the breadcrumb

@@ -59,6 +59,15 @@ struct EditorArea: View {
     @AppStorage("panelSplit") private var panelSplit = 0.7
 
     var body: some View {
+        VStack(spacing: 0) {
+            editors
+            // Stacked, not overlaid: an opaque bar over the editors only hid
+            // their last lines.
+            StatusBar(project: project)
+        }
+    }
+
+    private var editors: some View {
         SplitPair(axis: .vertical, fraction: $panelSplit, minFirst: 120, minSecond: 80,
                   showsSecond: project.showLogs) {
             SplitPair(axis: .horizontal, fraction: $pdfSplit, minFirst: 140, minSecond: 140,
@@ -70,12 +79,14 @@ struct EditorArea: View {
         } second: {
             PanelView(project: project)
         }
-        .safeAreaBar(edge: .bottom) { StatusBar(project: project) }
     }
 
-    @ViewBuilder
+    /// The source's bars stacked over it, not overlaid: they are opaque, so
+    /// text scrolled beneath them was only hidden.
     private var source: some View {
-        Group {
+        VStack(spacing: 0) {
+            SourceBar(project: project)
+            SourceLocation(project: project)
             if project.openPath != nil {
                 EditorView(bridge: app.editor)
             } else {
@@ -86,7 +97,6 @@ struct EditorArea: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .safeAreaBar(edge: .top) { SourceBar(project: project) }
     }
 }
 
@@ -129,6 +139,23 @@ struct SplitPair<First: View, Second: View>: View {
         return min(max(total * fraction, minFirst), room - minSecond).rounded()
     }
 
+    /// NSSplitView's cursor: two-way, or one-way once a pane is at its
+    /// minimum and the divider can only move the other way.
+    private func pointer(total: CGFloat) -> PointerStyle {
+        let lead = length(of: total)
+        let atFirstMin = lead <= minFirst + 0.5
+        let atSecondMin = lead >= total - minSecond - 1.5
+        if axis == .horizontal {
+            let directions: HorizontalDirection.Set =
+                atFirstMin && !atSecondMin ? .trailing : atSecondMin && !atFirstMin ? .leading : [.leading, .trailing]
+            return .columnResize(directions: directions)
+        } else {
+            let directions: VerticalDirection.Set =
+                atFirstMin && !atSecondMin ? .down : atSecondMin && !atFirstMin ? .up : [.up, .down]
+            return .rowResize(directions: directions)
+        }
+    }
+
     /// The fractions the minimums allow, so a drag past one doesn't leave
     /// the divider stuck until the pointer comes back.
     private func clamp(_ value: Double, total: CGFloat) -> Double {
@@ -145,7 +172,7 @@ struct SplitPair<First: View, Second: View>: View {
                 Color.clear
                     .frame(width: axis == .horizontal ? 8 : nil, height: axis == .vertical ? 8 : nil)
                     .contentShape(.rect)
-                    .pointerStyle(axis == .horizontal ? .columnResize : .rowResize)
+                    .pointerStyle(pointer(total: total))
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { drag in
@@ -163,48 +190,56 @@ struct SplitPair<First: View, Second: View>: View {
     }
 }
 
-/// A pane's header: the second row of an Apple double toolbar, under the
-/// window's — compact (38 pt, 28 pt pills against the window toolbar's 52 and
-/// 36), the system's own fonts, over the standard bar material.
+/// A pane's actions: the second row under the window toolbar. Controls are
+/// the macOS 27 UI kit's Large (28 pt) Over-glass controls — the pane bar is
+/// content, not the window toolbar, whose controls are XL (36 pt) — spaced as
+/// the kit's standard toolbar spaces its items: 8 pt insets, 8 pt between
+/// groups, so 44 pt tall.
 struct PaneBar<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) { content }
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) { content }
         }
+        .controlSize(.large)
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .frame(height: 44)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        // A shape, not Divider(): inside the HStack's layout context an
+        // overlaid Divider turned vertical, a stray line down the middle.
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+}
+
+/// A pane's location: the row under its actions, as Xcode's jump bar sits
+/// under its tab bar, directly over the content.
+struct LocationBar<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(spacing: 4) { content }
             .lineLimit(1)
-            .padding(.horizontal, 8)
-            .frame(height: 38)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(.bar)
-            // A shape, not Divider(): inside the HStack's layout context an
-            // overlaid Divider turned vertical, a stray line down the middle.
             .overlay(alignment: .bottom) { Hairline() }
     }
 }
 
-/// Related controls sharing one Liquid Glass capsule, drawn as a toolbar
-/// draws a group: one surface that responds as a whole.
-struct GlassPill<Content: View>: View {
-    @ViewBuilder var content: Content
+/// The kit's Large Over-glass segmented control ("Segmented Controls /
+/// Over-glass / Duo, 4 Lg", 68 x 28): 34 pt segments edge to edge, a 1 x 18 pt
+/// separator on the boundary between two, and a label at least 12 pt from
+/// its segment's edges.
+let glassHeight: CGFloat = 28
+let glassSegment: CGFloat = 34
+let glassSeparator: CGFloat = 18
+let glassMargin: CGFloat = 12
 
-    var body: some View {
-        HStack(spacing: 0) { content }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 2)
-            .frame(height: pillHeight)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .fixedSize()
-    }
-}
-
-/// Every pill's height, and each button's size inside one: a compact
-/// secondary toolbar's, so the two rows read as window toolbar and bar.
-let pillHeight: CGFloat = 28
-let pillItem = CGSize(width: 32, height: 24)
-
-/// One action in an editing pill.
+/// One action in a glass group.
 struct Segment: Identifiable {
     let id: String
     let title: String
@@ -217,78 +252,92 @@ struct Segment: Identifiable {
 extension Segment {
     /// A menu command, with its shortcut in the tooltip.
     @MainActor
-    init(_ command: MenuCommand, _ systemImage: String, app: AppModel, enabled: Bool = true) {
+    init(_ command: MenuCommand, _ systemImage: String, app: AppModel) {
         self.init(id: command.rawValue, title: command.title, systemImage: systemImage,
                   help: command.accel.map { "\(command.title) (\(chord($0)))" },
-                  enabled: enabled && app.isEnabled(command)) { app.perform(command) }
-    }
-
-    /// Insert a LaTeX template ("$0" marks where the cursor lands).
-    @MainActor
-    init(_ title: String, _ systemImage: String, template: String, project: ProjectModel, enabled: Bool) {
-        self.init(id: title, title: title, systemImage: systemImage, enabled: enabled) {
-            project.format("insert", template)
-        }
+                  enabled: app.isEnabled(command)) { app.perform(command) }
     }
 }
 
-/// A run of actions, in groups split by hairlines, that tracks the pointer
-/// across them as Liquid Glass groups and segmented controls do: press,
-/// slide to any action — the highlight glides under the pointer — and
-/// release to choose it; release outside to cancel. Separate Buttons each
-/// keep their own press, so a slide off one never reached its neighbour.
-/// Drawn inside a GlassCapsule, beside any menus sharing it.
-struct SegmentRun: View {
+/// A group of actions in Liquid Glass, laid out as the kit's Large Over-glass
+/// segmented control: 34 pt segments in one capsule, with a separator only
+/// where the group mixes kinds (bold and italic | math). Press,
+/// slide to another button — the highlight follows — and release to choose
+/// it; release outside to cancel. The tracking is AppKit's
+/// (`SegmentTracker`), so a slide reaches every button whatever SwiftUI's
+/// gestures and the glass are doing.
+struct GlassGroup: View {
     let groups: [[Segment]]
-    @State private var frames: [String: CGRect] = [:]
     @State private var pressed: String?
     @State private var hovered: String?
     @State private var pressing = false
     @Namespace private var lens
-    private let space = UUID()
+
+    init(items: [Segment]) { groups = [items] }
+    init(groups: [[Segment]]) { self.groups = groups }
+
+    private var items: [Segment] { Array(groups.joined()) }
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(groups.indices, id: \.self) { index in
-                if index > 0 { PillSeparator() }
-                ForEach(groups[index]) { cell($0) }
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                cell(item)
+                    // A hairline on the boundary where one kind ends, as the
+                    // kit's segmented control draws its separators.
+                    .overlay(alignment: .leading) {
+                        if starts.contains(index) {
+                            Rectangle()
+                                .fill(.separator)
+                                .frame(width: 1, height: glassSeparator)
+                                .offset(x: -0.5)
+                        }
+                    }
             }
         }
-        .coordinateSpace(.named(space))
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
-                .onChanged { drag in
-                    pressing = true
-                    pressed = item(at: drag.location)?.id
-                }
-                .onEnded { drag in
-                    let chosen = item(at: drag.location)
+        .overlay {
+            SegmentTracker(
+                count: items.count,
+                enabled: items.map(\.enabled),
+                help: items.map { $0.help ?? $0.title },
+                onHover: { hovered = $0.map { items[$0].id } },
+                onTrack: { index in pressing = true; pressed = index.map { items[$0].id } },
+                onRelease: { index in
                     pressing = false
                     pressed = nil
-                    chosen?.action()
+                    if let index { items[index].action() }
                 }
-        )
+            )
+            .accessibilityHidden(true)
+        }
+        .frame(height: glassHeight)
+        .glassEffect(.regular.interactive(), in: .capsule)
         .animation(.snappy(duration: 0.18), value: highlighted)
         .animation(.snappy(duration: 0.12), value: pressing)
+        .fixedSize()
+    }
+
+    /// Where each group after the first begins, by item index.
+    private var starts: Set<Int> {
+        var result: Set<Int> = []
+        var index = 0
+        for group in groups.dropLast() {
+            index += group.count
+            result.insert(index)
+        }
+        return result
     }
 
     private func cell(_ item: Segment) -> some View {
         Label(item.title, systemImage: item.systemImage)
             .labelStyle(.iconOnly)
             .foregroundStyle(item.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-            .frame(width: pillItem.width, height: pillItem.height)
+            .frame(width: glassSegment, height: glassHeight)
             .background {
                 if highlighted == item.id {
                     Capsule()
-                        .fill(.primary.opacity(pressing ? 0.14 : 0.07))
+                        .fill(.primary.opacity(pressing ? 0.16 : 0.08))
                         .matchedGeometryEffect(id: "lens", in: lens)
                 }
-            }
-            .contentShape(.rect)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { frames[item.id] = $0 }
-            .help(item.help ?? item.title)
-            .onHover { inside in
-                if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(item.title)
@@ -299,61 +348,82 @@ struct SegmentRun: View {
     /// Under the pointer while pressed; under it on hover otherwise.
     private var highlighted: String? {
         let id = pressing ? pressed : hovered
-        return groups.joined().first { $0.id == id && $0.enabled }?.id
+        return items.first { $0.id == id && $0.enabled }?.id
+    }
+}
+
+/// The mouse for a GlassGroup: an AppKit view over it that maps the pointer
+/// to a button (equal widths) on hover, through a press, and at release.
+/// The view that takes the mouse-down gets every drag and the mouse-up, as
+/// NSSegmentedControl tracks.
+private struct SegmentTracker: NSViewRepresentable {
+    let count: Int
+    let enabled: [Bool]
+    let help: [String]
+    let onHover: (Int?) -> Void
+    let onTrack: (Int?) -> Void
+    let onRelease: (Int?) -> Void
+
+    func makeNSView(context: Context) -> TrackerView { TrackerView() }
+
+    func updateNSView(_ view: TrackerView, context: Context) {
+        view.count = count
+        view.enabled = enabled
+        view.help = help
+        view.onHover = onHover
+        view.onTrack = onTrack
+        view.onRelease = onRelease
     }
 
-    /// The enabled item at a point, with slack above and below, as a control
-    /// keeps tracking just past its edge; a hairline's gap is neither.
-    private func item(at point: CGPoint) -> Segment? {
-        groups.joined().first { item in
-            guard item.enabled, let frame = frames[item.id] else { return false }
-            return frame.insetBy(dx: 0, dy: -12).contains(point)
+    final class TrackerView: NSView {
+        var count = 0
+        var enabled: [Bool] = []
+        var help: [String] = []
+        var onHover: (Int?) -> Void = { _ in }
+        var onTrack: (Int?) -> Void = { _ in }
+        var onRelease: (Int?) -> Void = { _ in }
+        private var hovered: Int?
+
+        // A toolbar's controls answer the first click in an inactive window.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+                owner: self
+            ))
         }
-    }
-}
 
-/// One Liquid Glass capsule around runs, menus and hairlines; tinted for
-/// the pane's one prominent action.
-struct GlassCapsule<Content: View>: View {
-    var tint: Color?
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        HStack(spacing: 0) { content }
-            .buttonStyle(.borderless)
-            .menuIndicator(.hidden)
-            .padding(.horizontal, 2)
-            .frame(height: pillHeight)
-            .glassEffect(tint.map { .regular.tint($0).interactive() } ?? .regular.interactive(), in: .capsule)
-            .fixedSize()
-    }
-}
-
-/// The hairline between groups in a pill.
-struct PillSeparator: View {
-    var body: some View {
-        Rectangle()
-            .fill(.separator)
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, 2)
-    }
-}
-
-/// An icon button sized for a GlassPill.
-struct PillButton: View {
-    let title: String
-    let systemImage: String
-    var help: String?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .labelStyle(.iconOnly)
-                .frame(width: pillItem.width, height: pillItem.height)
-                .contentShape(.rect)
+        /// The enabled button under an event, with slack above and below as
+        /// a control keeps tracking just past its edge.
+        private func index(_ event: NSEvent) -> Int? {
+            let point = convert(event.locationInWindow, from: nil)
+            guard count > 0, bounds.width > 0, point.x >= 0, point.x < bounds.width,
+                  point.y > -12, point.y < bounds.height + 12 else { return nil }
+            let index = min(count - 1, Int(point.x / (bounds.width / CGFloat(count))))
+            return enabled.indices.contains(index) && enabled[index] ? index : nil
         }
-        .help(help ?? title)
+
+        private func hover(_ index: Int?) {
+            guard index != hovered else { return }
+            hovered = index
+            toolTip = index.map { help[$0] }
+            onHover(index)
+        }
+
+        override func mouseMoved(with event: NSEvent) { hover(index(event)) }
+        override func mouseEntered(with event: NSEvent) { hover(index(event)) }
+        override func mouseExited(with event: NSEvent) { hover(nil) }
+        override func mouseDown(with event: NSEvent) { onTrack(index(event)) }
+        override func mouseDragged(with event: NSEvent) { onTrack(index(event)) }
+        override func mouseUp(with event: NSEvent) {
+            let index = index(event)
+            onRelease(index)
+            hover(index)
+        }
     }
 }
 
@@ -366,12 +436,10 @@ struct Hairline: View {
 
 /// The bar over the source: a writer's tools, not a programmer's — what
 /// Overleaf's editor toolbar and the web's (workspace.js `editorToolbar`)
-/// offer, at the leading edge as Xcode places its editor's controls. History; the heading style; bold and italic; math; the two
-/// things a paper points at, references and citations; then inserting
-/// figures, tables and lists. Commenting out is a code editor's tool; it
-/// stays in the Format menu (⌘/). Where the cursor is shows in the window's
-/// title and the sidebar's outline, so the bar carries no breadcrumb.
-/// Groups are separate pills, without hairlines, as Xcode's toolbar has them.
+/// offer, at the leading edge as Xcode places its editor's controls:
+/// history; the heading style; bold, italic and math; references and
+/// citations; then inserting figures, tables and lists. Commenting out is a
+/// code editor's tool; it stays in the Format menu (⌘/).
 private struct SourceBar: View {
     @Environment(AppModel.self) private var app
     @Bindable var project: ProjectModel
@@ -380,71 +448,62 @@ private struct SourceBar: View {
         PaneBar {
             // Narrow panes fold groups into the menus, as a toolbar overflows.
             ViewThatFits(in: .horizontal) {
-                pill(folded: 0)
-                pill(folded: 1)
-                pill(folded: 2)
+                tools(folded: 0)
+                tools(folded: 1)
+                tools(folded: 2)
             }
             Spacer(minLength: 0)
         }
     }
 
     /// 0: everything; 1: references join Insert; 2: all but history in one
-    /// Format menu. Each group is its own pill, as a toolbar groups related
-    /// items: history, the heading style, text (bold, italic, math), what a
-    /// paper points at (references, citations), and inserting.
-    private func pill(folded: Int) -> some View {
+    /// Format menu.
+    private func tools(folded: Int) -> some View {
         HStack(spacing: 8) {
-            GlassCapsule {
-                SegmentRun(groups: [[
-                    Segment(.editUndo, "arrow.uturn.backward", app: app),
-                    Segment(.editRedo, "arrow.uturn.forward", app: app),
-                ]])
-            }
+            GlassGroup(items: [
+                Segment(.editUndo, "arrow.uturn.backward", app: app),
+                Segment(.editRedo, "arrow.uturn.forward", app: app),
+            ])
             if isLaTeX {
                 if folded < 2 {
-                    GlassCapsule { headingMenu }
-                    GlassCapsule {
-                        SegmentRun(groups: [[
-                            Segment(.editBold, "bold", app: app),
-                            Segment(.editItalic, "italic", app: app),
-                            Segment(.editMath, "x.squareroot", app: app),
-                        ]])
-                    }
+                    templateMenu("Heading", headingTemplates)
+                        .help("Insert a part, chapter, section or subsection")
+                    GlassGroup(groups: [
+                        [Segment(.editBold, "bold", app: app), Segment(.editItalic, "italic", app: app)],
+                        [Segment(.editMath, "x.squareroot", app: app)],
+                    ])
                 }
                 if folded == 0 {
-                    GlassCapsule {
-                        SegmentRun(groups: [[
-                            Segment("Reference", "number", template: "\\ref{$0}", project: project, enabled: true),
-                            Segment("Citation", "text.quote", template: "\\cite{$0}", project: project, enabled: true),
-                        ]])
-                    }
+                    GlassGroup(items: [
+                        Segment(id: "ref", title: "Reference", systemImage: "number", help: "Reference (\\ref)") {
+                            project.format("insert", "\\ref{$0}")
+                        },
+                        Segment(id: "cite", title: "Citation", systemImage: "text.quote", help: "Citation (\\cite)") {
+                            project.format("insert", "\\cite{$0}")
+                        },
+                    ])
                 }
-                GlassCapsule { insertMenu(folded: folded) }
+                insertMenu(folded: folded)
             }
         }
         .fixedSize()
     }
 
-    /// Pages' paragraph-style menu, for LaTeX's sectioning.
-    private var headingMenu: some View {
-        Menu {
-            ForEach(headingTemplates, id: \.0) { label, template in
+    private func templateMenu(_ title: String, _ templates: [(String, String)]) -> some View {
+        Menu(title) {
+            ForEach(templates, id: \.0) { label, template in
                 Button(label) { project.format("insert", template) }
             }
-        } label: {
-            Text("Heading")
-                .padding(.leading, 8)
-                .frame(height: pillItem.height)
-                .contentShape(.rect)
         }
-        // The system's indicator, trailing the title as a pop-up's does.
-        .menuIndicator(.visible)
-        .padding(.trailing, 6)
-        .help("Insert a part, chapter, section or subsection")
+        .menuStyle(.button)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .fixedSize()
     }
 
+    /// Words, like Heading: a "+" here read as the sidebar's add-file button.
     private func insertMenu(folded: Int) -> some View {
-        Menu {
+        Menu(folded == 2 ? "Format" : "Insert") {
             if folded == 2 {
                 ForEach([MenuCommand.editBold, .editItalic, .editMath], id: \.self) { command in
                     Button(command.title) { app.perform(command) }
@@ -472,19 +531,110 @@ private struct SourceBar: View {
                     Button(label) { project.format("insert", template) }
                 }
             }
-        } label: {
-            // Words, like Heading: a "+" here read as the sidebar's add-file.
-            Text(folded == 2 ? "Format" : "Insert")
-                .padding(.leading, 8)
-                .frame(height: pillItem.height)
-                .contentShape(.rect)
         }
-        .menuIndicator(.visible)
-        .padding(.trailing, 6)
+        .menuStyle(.button)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .fixedSize()
         .help(folded == 2 ? "Format and insert" : "Insert a figure, table, equation or list")
     }
 
     private var isLaTeX: Bool { project.openPath?.hasSuffix(".tex") == true }
+}
+
+/// Where the cursor is, as Xcode's jump bar shows it: the project, its
+/// folders, the file — a menu of the files beside it — and the section
+/// around the cursor, a menu of the file's sections. Narrow panes drop the
+/// project and folders first, then the section.
+private struct SourceLocation: View {
+    @Bindable var project: ProjectModel
+
+    var body: some View {
+        LocationBar {
+            if let path = project.openPath {
+                ViewThatFits(in: .horizontal) {
+                    crumbs(path, folders: true, section: true)
+                    crumbs(path, folders: false, section: true)
+                    crumbs(path, folders: false, section: false)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func crumbs(_ path: String, folders: Bool, section: Bool) -> some View {
+        let parts = path.split(separator: "/").map(String.init)
+        return HStack(spacing: 4) {
+            if folders {
+                crumb(project.id, "folder")
+                ForEach(Array(parts.dropLast().enumerated()), id: \.offset) { _, folder in
+                    chevron
+                    crumb(folder, "folder")
+                }
+                chevron
+            }
+            fileMenu(path, name: parts.last ?? path)
+            if section, !project.outline.isEmpty {
+                chevron
+                sectionMenu
+            }
+        }
+        .fixedSize()
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.compact.right").foregroundStyle(.tertiary)
+    }
+
+    private func crumb(_ title: String, _ systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .labelStyle(.titleAndIcon)
+            .foregroundStyle(.secondary)
+    }
+
+    /// The file, a menu of the text files in its folder.
+    private func fileMenu(_ path: String, name: String) -> some View {
+        let folder = (path as NSString).deletingLastPathComponent
+        let siblings = textFiles(project.tree).filter { ($0 as NSString).deletingLastPathComponent == folder }
+        return Menu {
+            ForEach(siblings, id: \.self) { file in
+                Button((file as NSString).lastPathComponent) { Task { await project.open(file) } }
+            }
+        } label: {
+            Label(name, systemImage: "doc.text").labelStyle(.titleAndIcon)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .help(path)
+    }
+
+    /// The section at the cursor, a menu of the file's sections.
+    private var sectionMenu: some View {
+        let chain = Outline.chain(project.outline, at: project.cursorLine)
+        let depths = Outline.depths(project.outline)
+        return Menu {
+            ForEach(project.outline) { item in
+                Button(String(repeating: "    ", count: depths[item.id]) + Outline.displayTitle(item)) {
+                    if let path = project.openPath { Task { await project.open(path, line: item.line) } }
+                }
+            }
+        } label: {
+            Label(chain.last.map(Outline.displayTitle) ?? "Top of File", systemImage: "list.bullet.indent")
+                .labelStyle(.titleAndIcon)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .foregroundStyle(chain.isEmpty ? .secondary : .primary)
+        .help("Go to a Section")
+    }
+
+    private func textFiles(_ nodes: [TreeNode]) -> [String] {
+        nodes.flatMap { node in
+            node.isDirectory ? textFiles(node.children ?? []) : (isTextFile(node.path) ? [node.path] : [])
+        }
+    }
 }
 
 /// "CmdOrCtrl+Shift+Z" as the menu shows it: ⇧⌘Z.
