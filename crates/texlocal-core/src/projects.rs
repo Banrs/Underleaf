@@ -226,11 +226,21 @@ fn ext_of(rel: &str) -> String {
         .unwrap_or_default()
 }
 
-fn project_info(name: String, meta: &fs::Metadata, main_file: String) -> ProjectInfo {
+/// A project as the library lists it. Its date is the newest of its folder's
+/// and its content files': a folder's own date moves only when entries come
+/// or go directly in it, not when a file in it is saved or compiled.
+fn project_info(name: String, root: &Path, meta: &fs::Metadata, main_file: String) -> ProjectInfo {
+    let mut mtime = mtime_ms(meta);
+    let _ = visit_files(root, &mut |abs, _| {
+        if let Ok(meta) = fs::metadata(abs) {
+            mtime = mtime.max(mtime_ms(&meta));
+        }
+        Ok(true)
+    });
     ProjectInfo {
         id: name.clone(),
         name,
-        mtime: mtime_ms(meta),
+        mtime,
         main_file,
     }
 }
@@ -252,7 +262,7 @@ pub fn list_projects(data_dir: &Path) -> Result<Vec<ProjectInfo>, CoreError> {
             continue;
         };
         let main_file = read_settings(&root).main_file;
-        projects.push(project_info(name, &meta, main_file));
+        projects.push(project_info(name, &root, &meta, main_file));
     }
     projects.sort_by_key(|p| Reverse(p.mtime));
     Ok(projects)
@@ -263,25 +273,65 @@ pub fn create_project(
     name: &str,
     template: &str,
 ) -> Result<ProjectInfo, CoreError> {
+    let (clean, root) = new_project_dir(data_dir, name)?;
+    // Template paths are plain file names, fixed at build time.
+    for (file, content) in templates::files(template) {
+        fs::write(root.join(file), content)?;
+    }
+    finish_project(clean, &root, &json!({}))
+}
+
+/// A new, empty project folder for `name`, and the name as sanitized.
+pub(crate) fn new_project_dir(data_dir: &Path, name: &str) -> Result<(String, PathBuf), CoreError> {
     let clean = sanitize_name(name)?;
     let root = data_dir.join(&clean);
     fs::create_dir_all(data_dir)?;
     // One create rather than a check and then a create: it cannot race, and
     // it refuses anything already there, a dangling link or case alias too.
     match fs::create_dir(&root) {
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => return Err(name_taken()),
-        created => created?,
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Err(name_taken()),
+        created => Ok(created.map(|()| (clean, root))?),
     }
-    // Template paths are plain file names, fixed at build time.
-    for (file, content) in templates::files(template) {
-        fs::write(root.join(file), content)?;
-    }
-    let settings = write_settings(&root, &json!({}))?;
+}
+
+/// Write a new project's settings, and the project as the library lists it.
+pub(crate) fn finish_project(
+    name: String,
+    root: &Path,
+    settings: &serde_json::Value,
+) -> Result<ProjectInfo, CoreError> {
+    let settings = write_settings(root, settings)?;
     Ok(project_info(
-        clean,
-        &fs::metadata(&root)?,
+        name,
+        root,
+        &fs::metadata(root)?,
         settings.main_file,
     ))
+}
+
+/// The likely main file among a project's top-level .tex files: main.tex,
+/// else the first by name that starts a document, else the first by name.
+pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> {
+    let mut tex: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // A name latexmk would read as an option can't be the main file.
+        if entry.file_type()?.is_file() && ext_of(&name) == "tex" && !name.starts_with('-') {
+            tex.push(name);
+        }
+    }
+    tex.sort();
+    let starts_document = |name: &&String| {
+        fs::read(root.join(name.as_str()))
+            .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("\\documentclass"))
+    };
+    Ok(tex
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case("main.tex"))
+        .or_else(|| tex.iter().find(starts_document))
+        .or(tex.first())
+        .cloned())
 }
 
 pub fn rename_project(data_dir: &Path, id: &str, new_name: &str) -> Result<ProjectInfo, CoreError> {
@@ -293,7 +343,7 @@ pub fn rename_project(data_dir: &Path, id: &str, new_name: &str) -> Result<Proje
     }
     fs::rename(&root, &dest)?;
     let main_file = read_settings(&dest).main_file;
-    Ok(project_info(clean, &fs::metadata(&dest)?, main_file))
+    Ok(project_info(clean, &dest, &fs::metadata(&dest)?, main_file))
 }
 
 /// Whether a rename from `src` to `dest` would land on another entry. On a
@@ -455,6 +505,27 @@ pub fn rename_entry(root: &Path, from: &str, to: &str) -> Result<RenameResult, C
         to: to_rel,
         main_file,
     })
+}
+
+/// Move to the Trash an entry an incoming file of its name replaces. The main
+/// file may go, since the file taking its place keeps it valid; a folder
+/// holding it may not.
+pub(crate) fn discard_replaced(root: &Path, rel: &str) -> Result<(), CoreError> {
+    if is_under(&main_file_key(root), rel) {
+        return Err(CoreError::conflict(
+            "Choose a different main file before replacing this folder",
+        ));
+    }
+    discard(&safe_path(root, rel)?)
+}
+
+/// `name` with a copy's number, as Finder numbers them: "main 2.tex",
+/// "figures 2".
+pub(crate) fn numbered(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} {n}.{ext}"),
+        _ => format!("{name} {n}"),
+    }
 }
 
 pub fn delete_entry(root: &Path, rel: &str) -> Result<(), CoreError> {
