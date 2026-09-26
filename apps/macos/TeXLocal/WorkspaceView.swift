@@ -92,10 +92,9 @@ struct WorkspaceView: View {
             .help("Back to Projects")
         }
 
-        // Two pieces of glass, as they are two functions: adjacent plain
-        // buttons would share one.
+        // The panes' toggles, sharing one piece of glass as related buttons
+        // do. Nothing here acts on the PDF alone: Share is the PDF bar's.
         ToolbarItem(placement: .primaryAction) { PDFToggle(project: project) }
-        ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) { InspectorToggle() }
     }
 }
