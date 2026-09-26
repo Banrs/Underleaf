@@ -6,19 +6,40 @@ import SwiftUI
 struct PDFPane: View {
     @Environment(AppModel.self) private var app
     @Bindable var project: ProjectModel
-    @State private var controller = PDFController()
     @State private var findQuery = ""
     @State private var finding = false
     /// Bumped to put the cursor in the find field, its text selected.
     @State private var findFocus = 0
     @AppStorage("pdfPaper") private var pdfPaper = "white"
     @Environment(\.colorScheme) private var colorScheme
+    @State private var controller = PDFController()
 
     var body: some View {
-        // Stacked, not overlaid: the bars are opaque, so a page under them was hidden.
+        // The pane's actions (Compile, zoom, Share) in a bar stacked over
+        // the pages, as the source's are over the source: the bar is
+        // opaque, so a page under it would only be hidden. What acts on
+        // the pages themselves floats over them on glass: find at the top,
+        // the page and freshness at the foot. The capsules take the paper's
+        // appearance, not the window's: the glass shows the page through
+        // it, so on white paper in a dark window its labels are drawn dark,
+        // as over any light content.
         VStack(spacing: 0) {
             bar
+            Divider()
             pages
+                .overlay(alignment: .top) {
+                    if finding, project.pdfVersion > 0 {
+                        findBar.padding(FloatingMetrics.margin)
+                            .environment(\.colorScheme, paperScheme)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if project.pdfVersion > 0 {
+                        PageControls(project: project, controller: controller)
+                            .padding(FloatingMetrics.margin)
+                            .environment(\.colorScheme, paperScheme)
+                    }
+                }
         }
         // A new PDF leaves every match behind; the web closes the bar too.
         .onChange(of: project.pdfVersion) { _, _ in
@@ -34,14 +55,15 @@ struct PDFPane: View {
         }
     }
 
+    /// "auto" follows the app's appearance (web/src/prefs.js).
+    private var darkPaper: Bool { pdfPaper == "dark" || (pdfPaper == "auto" && colorScheme == .dark) }
+
+    private var paperScheme: ColorScheme { darkPaper ? .dark : .light }
+
     @ViewBuilder
     private var pages: some View {
         if project.pdfVersion > 0 {
-            PDFRepresentable(
-                project: project, controller: controller,
-                // "auto" follows the app's appearance (web/src/prefs.js).
-                darkPaper: pdfPaper == "dark" || (pdfPaper == "auto" && colorScheme == .dark)
-            )
+            PDFRepresentable(project: project, controller: controller, darkPaper: darkPaper)
         } else {
             emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -57,7 +79,7 @@ struct PDFPane: View {
             } description: {
                 Text("Install MacTeX to compile. TeXLocal notices it once it’s there.")
             } actions: {
-                Link("Get MacTeX", destination: macTeXURL)
+                GetMacTeXButton(prominent: true)
             }
         } else if project.result?.ok == false {
             ContentUnavailableView {
@@ -72,6 +94,7 @@ struct PDFPane: View {
                         project.panelTab = project.result?.errors.isEmpty == false ? .issues : .log
                         project.showLogs = true
                     }
+                    .buttonStyle(.borderedProminent)
                 }
             }
         } else {
@@ -80,7 +103,10 @@ struct PDFPane: View {
             } description: {
                 Text("Compile to preview your document.")
             } actions: {
+                // The empty state's one action, prominent. Content, not a
+                // floating control, so not glass.
                 Button("Compile") { app.perform(.compileRun) }
+                    .buttonStyle(.borderedProminent)
                     .disabled(!app.isEnabled(.compileRun))
             }
         }
@@ -101,27 +127,16 @@ struct PDFPane: View {
         }
     }
 
-    /// Two rows lined up with the source's: actions — Compile, zoom, Share —
-    /// then where you are: the page, and whether it is current. Finding takes
-    /// the actions row, as Preview's find does.
+    /// Compile, zoom and Share, the PDF's actions, lined up with the
+    /// source's bar beside it. Narrow panes shorten Compile to its symbol,
+    /// then leave zoom to the View menu.
     private var bar: some View {
-        VStack(spacing: 0) {
-            PaneBar {
-                if finding {
-                    findControls
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        actions(compact: false, zoom: true)
-                        actions(compact: true, zoom: true)
-                        actions(compact: true, zoom: false)
-                    }
-                }
+        PaneBar {
+            ViewThatFits(in: .horizontal) {
+                actions(compact: false, zoom: true)
+                actions(compact: true, zoom: true)
+                actions(compact: true, zoom: false)
             }
-            SecondaryBar(spacing: BarMetrics.itemSpacing) {
-                status
-                Spacer(minLength: 0)
-            }
-            Divider()
         }
     }
 
@@ -167,59 +182,6 @@ struct PDFPane: View {
         }
     }
 
-    /// The page, and whether the PDF still matches the source.
-    private var status: some View {
-        Group {
-            if let freshness = project.pdfFreshness {
-                Label {
-                    Text(freshness.title)
-                } icon: {
-                    // A failed build's warning badge is the one colour here.
-                    Image(systemName: freshness.systemImage)
-                        .foregroundStyle(freshness == .lastSuccessful ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-                }
-                .help(freshness == .lastSuccessful
-                      ? "The latest build failed; this is the last one that succeeded"
-                      : "The preview doesn’t reflect the current source")
-            }
-            if controller.pageCount > 0 {
-                Text("Page \(controller.page) of \(controller.pageCount)")
-                    .monospacedDigit()
-            }
-        }
-        .foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder
-    private var findControls: some View {
-        SearchField(text: $findQuery, prompt: "Find in PDF", focus: findFocus, step: controller.step, close: closeFind)
-            .frame(minWidth: BarMetrics.fieldMinWidth, maxWidth: .infinity)
-            .task(id: findQuery) {
-                // Debounced like the web's, so typing doesn't search every prefix.
-                try? await Task.sleep(for: .milliseconds(200))
-                if !Task.isCancelled, PDFFind.normalize(findQuery) != controller.query {
-                    controller.find(findQuery)
-                }
-            }
-        Text(PDFFind.countLabel(
-            query: controller.query, total: controller.matches.count,
-            index: controller.matchIndex + 1, limited: controller.limited
-        ))
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-        .lineLimit(1)
-        ToolGroup(items: [
-            Segment(id: "previous", title: "Previous Match", systemImage: "chevron.up",
-                    enabled: !controller.matches.isEmpty) { controller.step(-1) },
-            Segment(id: "next", title: "Next Match", systemImage: "chevron.down",
-                    enabled: !controller.matches.isEmpty) { controller.step(1) },
-        ])
-        // A text action, so a push button, apart from the icon buttons.
-        Button("Done") { closeFind() }
-            .buttonStyle(.bordered)
-            .fixedSize()
-    }
-
     /// The scale, a menu of ways to fit and preset scales, the one in use
     /// checked. A menu rather than a pop-up, as the scale is any percentage;
     /// bordered, as the bars' values are.
@@ -252,7 +214,12 @@ struct PDFPane: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            Text(controller.zoomLabel).monospacedDigit()
+            // As wide at 68% as at 400% (figure spaces are a digit wide), so
+            // the group keeps its width and Zoom Out stays under the pointer
+            // as the scale changes.
+            Text(String(repeating: "\u{2007}", count: max(0, 4 - controller.zoomLabel.count))
+                 + controller.zoomLabel)
+                .monospacedDigit()
         }
         .menuStyle(.button)
         .buttonStyle(.bordered)
@@ -280,6 +247,61 @@ struct PDFPane: View {
         .disabled(project.pdfVersion == 0)
     }
 
+    /// Find in PDF, floating over the top of the pages: the field, the
+    /// count, previous / next and Done, one glass capsule. A narrow pane
+    /// drops the count, then the arrows (Return and Shift-Return still
+    /// step), and narrows the field to what is left.
+    private var findBar: some View {
+        ViewThatFits(in: .horizontal) {
+            findControls(count: true, steps: true)
+            findControls(count: false, steps: true)
+            findControls(count: false, steps: false)
+        }
+        .placingFields([0]) { _ in
+            SearchField(text: $findQuery, prompt: "Find in PDF", focus: findFocus, step: controller.step, close: closeFind)
+                .controlSize(FloatingMetrics.controlSize)
+        }
+        .task(id: findQuery) {
+            // Debounced like the web's, so typing doesn't search every prefix.
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled, PDFFind.normalize(findQuery) != controller.query {
+                controller.find(findQuery)
+            }
+        }
+    }
+
+    private func findControls(count: Bool, steps: Bool) -> some View {
+        HStack(spacing: FloatingMetrics.itemSpacing) {
+            FieldSlot(id: 0, minWidth: steps ? BarMetrics.fieldMinWidth : 40, idealWidth: BarMetrics.fieldWidth,
+                      maxWidth: BarMetrics.fieldWidth + 40)
+            Group {
+                if count {
+                    Text(PDFFind.countLabel(
+                        query: controller.query, total: controller.matches.count,
+                        index: controller.matchIndex + 1, limited: controller.limited
+                    ))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                }
+                if steps {
+                    Button("Previous Match", systemImage: "chevron.up") { controller.step(-1) }
+                        .onGlass()
+                        .help("Previous Match")
+                        .disabled(controller.matches.isEmpty)
+                    Button("Next Match", systemImage: "chevron.down") { controller.step(1) }
+                        .onGlass()
+                        .help("Next Match")
+                        .disabled(controller.matches.isEmpty)
+                }
+                Button("Done") { closeFind() }
+                    .onGlass()
+                    .labelStyle(.titleOnly)
+            }
+            .fixedSize()
+        }
+        .floatingGlass(leadsWithField: true)
+    }
+
     /// web/src/workspace.js `closePdfFind`: the bar goes, and its query and
     /// highlights with it.
     private func closeFind() {
@@ -287,6 +309,85 @@ struct PDFPane: View {
         findQuery = ""
         controller.find("")
     }
+}
+
+/// The foot of the PDF: whether it still matches the source, then the
+/// page with previous / next, each its own glass capsule floating over the
+/// pages, as the toolbar's items float over the window. The freshness is a
+/// button that does what fixes it: compile, or show the failed build's
+/// issues. A narrow pane shortens the page to "2 / 5" and the freshness to
+/// its symbol.
+private struct PageControls: View {
+    @Environment(AppModel.self) private var app
+    let project: ProjectModel
+    let controller: PDFController
+
+    var body: some View {
+        GlassEffectContainer(spacing: FloatingMetrics.blending) {
+            ViewThatFits(in: .horizontal) {
+                controls(long: true)
+                controls(long: false)
+            }
+        }
+    }
+
+    private func controls(long: Bool) -> some View {
+        HStack(spacing: FloatingMetrics.spacing) {
+            if let freshness = project.pdfFreshness {
+                Button { fix(freshness) } label: {
+                    Label {
+                        Text(freshness.title)
+                    } icon: {
+                        // A failed build's warning is the one colour here.
+                        Image(systemName: freshness.systemImage)
+                            .foregroundStyle(freshness == .lastSuccessful ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    }
+                    .labelStyle(long ? AnyLabelStyle(.titleAndIcon) : AnyLabelStyle(.iconOnly))
+                }
+                .onGlass()
+                .help(freshness == .lastSuccessful
+                      ? "The latest build failed; this is the last one that succeeded. Show Issues"
+                      : "The preview doesn’t reflect the current source. Compile")
+                .fixedSize()
+                .floatingGlass()
+            }
+            if controller.pageCount > 0 {
+                HStack(spacing: FloatingMetrics.itemSpacing) {
+                    Button("Previous Page", systemImage: "chevron.up") { controller.view?.goToPreviousPage(nil) }
+                        .onGlass()
+                        .help("Previous Page")
+                        .disabled(controller.page <= 1)
+                    Text(long ? "Page \(controller.page) of \(controller.pageCount)" : "\(controller.page) / \(controller.pageCount)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Button("Next Page", systemImage: "chevron.down") { controller.view?.goToNextPage(nil) }
+                        .onGlass()
+                        .help("Next Page")
+                        .disabled(controller.page >= controller.pageCount)
+                }
+                .fixedSize()
+                .floatingGlass()
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Page \(controller.page) of \(controller.pageCount)")
+            }
+        }
+    }
+
+    private func fix(_ freshness: PDFFreshness) {
+        switch freshness {
+        case .edited: app.perform(.compileRun)
+        case .lastSuccessful:
+            project.panelTab = project.result?.errors.isEmpty == false ? .issues : .log
+            project.showLogs = true
+        }
+    }
+}
+
+/// Either of two label styles, chosen at run time.
+struct AnyLabelStyle: LabelStyle {
+    private let make: (Configuration) -> AnyView
+    init(_ style: some LabelStyle) { make = { AnyView(style.makeBody(configuration: $0)) } }
+    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 /// The find bar's rules, from the web's (web/src/findsession.js and
@@ -305,6 +406,50 @@ enum PDFFind {
         if query.isEmpty { return "" }
         if total == 0 { return "Not found" }
         return "\(index) of \(total)\(limited ? "+" : "")"
+    }
+}
+
+/// Where a find bar's field goes in whichever layout a `ViewThatFits` picks.
+/// The field itself is drawn once, over the bar (`placingFields`), not in
+/// each layout: a field in each would be a new `NSSearchField` whenever the
+/// bar refolded (the match count growing from "Not found" to "46 of 512"
+/// does it), and the one being typed in lost focus mid-word.
+struct FieldSlot: View {
+    let id: Int
+    var minWidth: CGFloat
+    var idealWidth: CGFloat
+    var maxWidth: CGFloat = .infinity
+    @Environment(\.controlSize) private var controlSize
+
+    var body: some View {
+        Color.clear
+            .frame(minWidth: minWidth, idealWidth: idealWidth, maxWidth: maxWidth)
+            .frame(height: SearchField.height(controlSize))
+            .anchorPreference(key: FieldSlots.self, value: .bounds) { [id: $0] }
+    }
+}
+
+struct FieldSlots: PreferenceKey {
+    static let defaultValue: [Int: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+extension View {
+    /// Draws the fields `ids` names over their `FieldSlot`s, each always
+    /// the same view, so it keeps focus as the layout under it changes.
+    func placingFields(_ ids: [Int], @ViewBuilder field: @escaping (Int) -> some View) -> some View {
+        overlayPreferenceValue(FieldSlots.self) { slots in
+            GeometryReader { proxy in
+                ForEach(ids, id: \.self) { id in
+                    let rect = slots[id].map { proxy[$0] } ?? .zero
+                    field(id)
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                }
+            }
+        }
     }
 }
 
@@ -372,8 +517,48 @@ struct SearchField: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> NSSearchField {
+    /// The field's height at a control size, for the room a `FieldSlot`
+    /// keeps for it.
+    @MainActor static func height(_ size: ControlSize) -> CGFloat {
+        if let height = heights[size] { return height }
         let view = NSSearchField()
+        view.controlSize = NSControl.ControlSize(size)
+        view.font = .systemFont(ofSize: NSFont.systemFontSize(for: view.controlSize))
+        let height = view.intrinsicContentSize.height
+        heights[size] = height
+        return height
+    }
+
+    @MainActor private static var heights: [ControlSize: CGFloat] = [:]
+
+    /// A search field that can be asked for focus before it is in a
+    /// window: a find bar shown by ⌘F is made in the same update that asks,
+    /// so it takes focus once it lands in its window.
+    final class FocusingSearchField: NSSearchField {
+        var wantsFocus = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if wantsFocus { takeFocus() }
+        }
+
+        /// Focus, its text selected, once in a window. After this turn:
+        /// the key press or menu item that asked is still being handled,
+        /// and the editor it came from would keep first responder.
+        func takeFocus() {
+            wantsFocus = true
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsFocus, let window = self.window else { return }
+                self.wantsFocus = false
+                if window.firstResponder !== self.currentEditor() { window.makeFirstResponder(self) }
+                self.currentEditor()?.selectAll(nil)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let view = FocusingSearchField()
         view.sendsSearchStringImmediately = true
         view.delegate = context.coordinator
         view.target = context.coordinator
@@ -422,8 +607,7 @@ struct SearchField: NSViewRepresentable {
         }
         if coordinator.focus != focus {
             coordinator.focus = focus
-            // Once the field is in its window. Taking focus selects the text.
-            Task { @MainActor in view.window?.makeFirstResponder(view) }
+            (view as? FocusingSearchField)?.takeFocus()
         }
     }
 }
@@ -618,7 +802,10 @@ private struct PDFRepresentable: NSViewRepresentable {
         // of the view on every resize, scrolling a page margin out of sight.
         if let scroll = view.subviews.compactMap({ $0 as? NSScrollView }).first {
             scroll.automaticallyAdjustsContentInsets = false
-            scroll.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 0, right: 0)
+            // At the foot, room for the floating page controls, so the last
+            // page scrolls clear of them.
+            scroll.contentInsets = NSEdgeInsets(top: 8, left: 0,
+                                                bottom: FloatingMetrics.height + 2 * FloatingMetrics.margin, right: 0)
         }
         view.autoScales = true
         view.backgroundColor = .underPageBackgroundColor

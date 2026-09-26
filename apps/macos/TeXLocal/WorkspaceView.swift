@@ -6,7 +6,6 @@ import SwiftUI
 struct WorkspaceView: View {
     @Environment(AppModel.self) private var app
     @Bindable var project: ProjectModel
-    @State private var promptText = ""
 
     var body: some View {
         @Bindable var app = app
@@ -21,7 +20,7 @@ struct WorkspaceView: View {
             SplitController(app: app, axis: .horizontal, autosave: "InspectorSplit", panes: [
                 SplitPane(minimum: Metrics.editorsMinWidth) { EditorArea(project: project) },
                 SplitPane(minimum: Metrics.inspectorWidth.lowerBound, maximum: Metrics.inspectorWidth.upperBound,
-                          fraction: 0.28, keepsSize: true, shown: app.showInspector) {
+                          fraction: 0.28, keepsSize: true, shown: app.showInspector, glass: true) {
                     InspectorView(project: project)
                 },
             ])
@@ -42,15 +41,21 @@ struct WorkspaceView: View {
         .background {
             if let url = project.openURL { Color.clear.navigationDocument(url) }
         }
-        .alert(app.prompt.map { texts($0).title } ?? "", isPresented: Binding(presenting: $app.prompt),
-               presenting: app.prompt) { prompt in
-            TextField(texts(prompt).field, text: $promptText)
-            Button("Cancel", role: .cancel) {}
-            Button(texts(prompt).action) { submit(prompt) }
-                .disabled(!isValid(prompt))
+        .sheet(item: $app.prompt) { prompt in
+            switch prompt {
+            case .newFile: NewEntrySheet(project: project, directory: false)
+            case .newFolder: NewEntrySheet(project: project, directory: true)
+            case .gotoLine: GoToLineSheet(project: project)
+            }
         }
-        .onChange(of: app.prompt?.id) { _, _ in
-            promptText = if case .renameEntry(let path) = app.prompt { path } else { "" }
+        // The open file changed on disk while it has edits here.
+        .alert(project.diskConflict.map { "“\(($0 as NSString).lastPathComponent)” Changed on Disk" } ?? "",
+               isPresented: Binding(presenting: $project.diskConflict), presenting: project.diskConflict) { _ in
+            Button("Keep Editing", role: .cancel) { project.keepEdits() }
+            // It discards the edits here: never the default button.
+            Button("Revert", role: .destructive) { Task { await project.revertToDisk() } }
+        } message: { path in
+            Text("Another app changed \(path) while it has unsaved changes here. Revert to the version on disk, or keep editing and save over it.")
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             // This window's only: closing Settings is no reason to save.
@@ -87,54 +92,107 @@ struct WorkspaceView: View {
             .help("Back to Projects")
         }
 
-        ToolbarItemGroup(placement: .primaryAction) {
-            Toggle(isOn: $project.showPDF) {
-                Label("PDF", systemImage: "doc.richtext")
-            }
-            .help(project.showPDF ? "Hide PDF" : "Show PDF")
-            Toggle(isOn: Bindable(app).showInspector) {
-                Label("Inspector", systemImage: "sidebar.right")
-            }
-            .help(app.showInspector ? "Hide Inspector" : "Show Inspector")
-        }
+        // Two pieces of glass, as they are two functions: adjacent plain
+        // buttons would share one.
+        ToolbarItem(placement: .primaryAction) { PDFToggle(project: project) }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(placement: .primaryAction) { InspectorToggle() }
+    }
+}
+
+/// File › New File… and New Folder…: a name, and the folder to make it in
+/// (the open file's to begin with), as a Save sheet asks.
+private struct NewEntrySheet: View {
+    let project: ProjectModel
+    let directory: Bool
+    @State private var name: String
+    @State private var folder: String
+    @FocusState private var nameFocused: Bool
+
+    init(project: ProjectModel, directory: Bool) {
+        self.project = project
+        self.directory = directory
+        _name = State(initialValue: directory ? "untitled folder" : "untitled.tex")
+        _folder = State(initialValue: (project.openPath.map { ($0 as NSString).deletingLastPathComponent }) ?? "")
     }
 
-    // ---------- prompts ----------
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
 
-    /// The alert's title, its field's placeholder and its button.
-    private func texts(_ prompt: Prompt) -> (title: String, field: String, action: String) {
-        switch prompt {
-        case .newFile: ("New File", "Path, e.g. sections/intro.tex", "Create")
-        case .newFolder: ("New Folder", "Path, e.g. figures", "Create")
-        case .gotoLine: ("Go to Line", "Line number", "Go")
-        case .renameEntry(let path): ("Rename “\((path as NSString).lastPathComponent)”", "Path", "Rename")
-        }
-    }
-
-    private func isValid(_ prompt: Prompt) -> Bool {
-        let text = promptText.trimmingCharacters(in: .whitespaces)
-        if case .gotoLine = prompt { return Int(text) != nil }
-        return !text.isEmpty
-    }
-
-    private func submit(_ prompt: Prompt) {
-        guard isValid(prompt) else { return }
-        let text = promptText.trimmingCharacters(in: .whitespaces)
-        Task {
-            switch prompt {
-            case .newFile: await project.createEntry(text, directory: false)
-            case .newFolder: await project.createEntry(text, directory: true)
-            case .gotoLine: if let line = Int(text) { project.reveal(line: line) }
-            case .renameEntry(let from): await project.renameEntry(from, to: text)
+    var body: some View {
+        DialogSheet(title: directory ? "New Folder" : "New File", action: "Create",
+                    enabled: !trimmed.isEmpty && !trimmed.hasPrefix("/")) {
+            let path = folder.isEmpty ? trimmed : "\(folder)/\(trimmed)"
+            Task { await project.createEntry(path, directory: directory) }
+        } fields: {
+            TextField("Name", text: $name)
+                .focused($nameFocused)
+            Picker("Where", selection: $folder) {
+                Label(project.id, systemImage: "folder").tag("")
+                ForEach(folders(project.tree), id: \.self) { path in
+                    Label(path, systemImage: "folder").tag(path)
+                }
             }
         }
+        .onAppear { nameFocused = true }
+    }
+
+    private func folders(_ nodes: [TreeNode]) -> [String] {
+        nodes.filter(\.isDirectory).flatMap { [$0.path] + folders($0.children ?? []) }
+    }
+}
+
+/// Edit › Go to Line…: a line of the open file.
+private struct GoToLineSheet: View {
+    let project: ProjectModel
+    @State private var text = ""
+
+    private var lines: Int? { project.counts?.lines }
+
+    private var line: Int? {
+        guard let line = Int(text.trimmingCharacters(in: .whitespaces)), line >= 1 else { return nil }
+        return lines.map { min(line, $0) } ?? line
+    }
+
+    var body: some View {
+        DialogSheet(title: "Go to Line", action: "Go", enabled: line != nil) {
+            if let line { project.reveal(line: line) }
+        } fields: {
+            TextField("Line", text: $text, prompt: Text(lines.map { "1–\($0)" } ?? "Line number"))
+        }
+    }
+}
+
+/// Shows and hides the PDF, as View › Hide PDF does. A plain button whose
+/// title says what it will do, as the sidebar's toggle and Xcode's
+/// inspector button are: a toggle draws its on state accent-filled, which
+/// made the two toggles the toolbar's loudest controls.
+private struct PDFToggle: View {
+    @Bindable var project: ProjectModel
+
+    var body: some View {
+        let title = project.showPDF ? "Hide PDF" : "Show PDF"
+        Button(title, systemImage: "doc.richtext") { project.showPDF.toggle() }
+            .help(title)
+    }
+}
+
+/// Shows and hides the inspector, as View › Hide Inspector does.
+private struct InspectorToggle: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let title = app.showInspector ? "Hide Inspector" : "Show Inspector"
+        Button(title, systemImage: "sidebar.right") { app.showInspector.toggle() }
+            .help(title)
     }
 }
 
 /// The Format menu's LaTeX tools, as the source bar offers them: the line's
 /// section level, math and symbols, references, then what inserts a block.
-struct InsertMenuItems: View {
+struct InsertMenuItems<InlineMath: View>: View {
     let project: ProjectModel?
+    /// The menu bar's Inline Math item, with its shortcut.
+    let inlineMath: InlineMath
 
     var body: some View {
         Menu("Section Level") {
@@ -142,6 +200,7 @@ struct InsertMenuItems: View {
                 Button(title) { project?.format("heading", command) }
             }
         }
+        inlineMath
         Button("Display Math") { project?.format("displayMath") }
         SymbolMenu(project: project)
         Menu("Reference") {
@@ -166,12 +225,14 @@ let texEngines = [("pdflatex", "pdfLaTeX"), ("xelatex", "XeLaTeX"), ("lualatex",
 
 /// web/src/sourcebar.js `INSERT_TEMPLATES` (the lists are `listTemplates`);
 /// "$0" marks where the cursor lands. The source bar finds them by title
-/// (`ProjectModel.insert`), so titles match the web's.
+/// (`ProjectModel.insert`). Titles are menu items here, so title case
+/// without the web's parenthetical: "Aligned Equations" is the web's
+/// "Align (multi-line math)".
 let insertTemplates: [(String, String)] = [
     ("Figure", "\\begin{figure}[h]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{$0}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}\n"),
     ("Table", "\\begin{table}[h]\n  \\centering\n  \\caption{$0}\n  \\label{tab:}\n  \\begin{tabular}{lcc}\n    \\hline\n     &  &  \\\\\n    \\hline\n  \\end{tabular}\n\\end{table}\n"),
     ("Equation", "\\begin{equation}\n  $0\n  \\label{eq:}\n\\end{equation}\n"),
-    ("Align (multi-line math)", "\\begin{align}\n  $0 \\\\\n\\end{align}\n"),
+    ("Aligned Equations", "\\begin{align}\n  $0 \\\\\n\\end{align}\n"),
     ("Code Block", "\\begin{verbatim}\n$0\n\\end{verbatim}\n"),
 ]
 
@@ -201,7 +262,7 @@ struct InspectorView: View {
                     set: { on in Task { await project.setShellEscape(on) } }
                 )) {
                     Text("Shell Escape")
-                    Text("Lets packages such as minted run programs. Turn on only for projects you trust.")
+                    Text("Lets packages such as minted run programs. Only for projects you trust.")
                 }
             }
             .disabled(project.settings == nil)
@@ -229,7 +290,9 @@ struct InspectorView: View {
                     LabeledContent("Errors", value: project.errorCount.formatted())
                     LabeledContent("Warnings", value: project.warningCount.formatted())
                 } else {
-                    LabeledContent("Last Build", value: project.noBuildTitle)
+                    // The status bar's phrase, shortened to fit beside its
+                    // label in a narrow inspector.
+                    LabeledContent("Last Build", value: project.pdfVersion > 0 ? "None Yet" : "None")
                 }
                 if let freshness = project.pdfFreshness {
                     Label(freshness.title, systemImage: freshness.systemImage)
@@ -238,6 +301,8 @@ struct InspectorView: View {
             }
         }
         .formStyle(.grouped)
+        // The pane's glass shows through, as an inspector's does.
+        .scrollContentBackground(.hidden)
     }
 
     private func folder(of path: String) -> String {

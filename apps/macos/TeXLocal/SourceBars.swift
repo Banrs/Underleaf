@@ -150,8 +150,9 @@ struct SourceBar: View {
 
 /// The line's section level, as a word processor shows its paragraph
 /// style; choosing one makes the line that heading, or plain text. The
-/// system's pop-up, so it checks the level and names itself to VoiceOver.
-/// A view of its own, so a caret move redraws it and not the whole bar.
+/// system's pop-up, so it checks the level; named for VoiceOver, which
+/// otherwise read the pop-up's symbol name. A view of its own, so a caret
+/// move redraws it and not the whole bar.
 private struct SectionLevelMenu: View {
     let project: ProjectModel
 
@@ -170,6 +171,7 @@ private struct SectionLevelMenu: View {
         .pickerStyle(.menu)
         .labelsHidden()
         .fixedSize()
+        .accessibilityLabel("Section Level")
         .help("Section Level")
     }
 }
@@ -203,9 +205,12 @@ private struct SymbolPalette: View {
 
     private static let columns = 10
 
-    /// A square cell a line of the glyphs' text style high, so every glyph,
-    /// narrow or wide, takes the same room.
-    private static var cell: CGFloat {
+    /// Each glyph a large (28 pt) accessory-bar button, the HIG's default
+    /// control size, rather than a line of the glyphs' text high; the
+    /// glyph in a column as wide as a line is high, so every glyph, narrow
+    /// or wide, takes the same room. The button's own padding makes the
+    /// hit area wider still.
+    private static var glyphWidth: CGFloat {
         let font = NSFont.preferredFont(forTextStyle: .title3)
         return (font.ascender - font.descender + font.leading).rounded(.up)
     }
@@ -227,7 +232,7 @@ private struct SymbolPalette: View {
                                 insert(command)
                                 dismiss()
                             } label: {
-                                Text(glyph).font(.title3).frame(width: Self.cell, height: Self.cell)
+                                Text(glyph).font(.title3).frame(width: Self.glyphWidth)
                             }
                             .help(command)
                             .accessibilityLabel(command)
@@ -237,6 +242,8 @@ private struct SymbolPalette: View {
             }
         }
         .buttonStyle(.accessoryBar)
+        // Set here: macOS 27 resets the control size in popovers.
+        .controlSize(.large)
         .padding()
     }
 }
@@ -387,18 +394,26 @@ struct SourceFindBar: View {
                 rows(count: false, replaceMenu: true, fieldWidth: BarMetrics.fieldMinWidth)
                 rows(count: false, replaceMenu: true, fieldWidth: 0)
             }
+            .placingFields([0, 1]) { id in
+                if id == 0 {
+                    SearchField(text: $project.findQuery.search, prompt: "Find", focus: project.findFocus,
+                                options: options, step: { project.findStep($0) }, close: { project.closeFind() })
+                } else {
+                    SearchField(text: $project.findQuery.replace, prompt: "Replace", searches: false,
+                                submit: { project.replace(all: false) }, close: { project.closeFind() })
+                }
+            }
         }
     }
 
-    /// The fields share the one flexible column, so they take what the
-    /// buttons leave and line up; the buttons' column keeps to the trailing
-    /// edge, Done ending the first row.
+    /// The fields' slots share the one flexible column, so they take what
+    /// the buttons leave and line up; the buttons' column keeps to the
+    /// trailing edge, Done ending the first row. The fields themselves are
+    /// drawn over the slots (`placingFields`), the same views in every layout.
     private func rows(count: Bool, replaceMenu: Bool, fieldWidth: CGFloat = BarMetrics.fieldWidth) -> some View {
         Grid(alignment: .leading, horizontalSpacing: BarMetrics.groupSpacing, verticalSpacing: BarMetrics.inset) {
             GridRow {
-                SearchField(text: $project.findQuery.search, prompt: "Find", focus: project.findFocus,
-                            options: options, step: { project.findStep($0) }, close: { project.closeFind() })
-                    .frame(minWidth: fieldWidth, idealWidth: fieldWidth, maxWidth: .infinity)
+                FieldSlot(id: 0, minWidth: fieldWidth, idealWidth: fieldWidth)
                 HStack(spacing: BarMetrics.groupSpacing) {
                     ToolGroup(items: [
                         Segment(id: "previous", title: "Previous Match", systemImage: "chevron.up",
@@ -418,9 +433,7 @@ struct SourceFindBar: View {
                 .gridColumnAlignment(.trailing)
             }
             GridRow {
-                SearchField(text: $project.findQuery.replace, prompt: "Replace", searches: false,
-                            submit: { project.replace(all: false) }, close: { project.closeFind() })
-                    .frame(minWidth: fieldWidth, idealWidth: fieldWidth, maxWidth: .infinity)
+                FieldSlot(id: 1, minWidth: fieldWidth, idealWidth: fieldWidth)
                 Group {
                     if replaceMenu {
                         // Replace, with Replace All in its menu.
