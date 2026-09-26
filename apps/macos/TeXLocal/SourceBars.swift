@@ -98,11 +98,7 @@ struct SourceBar: View {
                 Divider()
             }
             if level {
-                Menu("Section Level") {
-                    ForEach(headingLevels, id: \.1) { title, command in
-                        Button(title) { project.format("heading", command) }
-                    }
-                }
+                SectionLevelItems(project: project)
                 Divider()
             }
             ForEach(folded, id: \.self) { group in
@@ -248,6 +244,20 @@ private struct SymbolPalette: View {
     }
 }
 
+/// The line's section level as a submenu, for the Format menu and the
+/// bar's overflow.
+struct SectionLevelItems: View {
+    let project: ProjectModel?
+
+    var body: some View {
+        Menu("Section Level") {
+            ForEach(headingLevels, id: \.1) { title, command in
+                Button(title) { project?.format("heading", command) }
+            }
+        }
+    }
+}
+
 /// The palette as a menu, for the Format menu and the bar's overflow.
 struct SymbolMenu: View {
     let project: ProjectModel?
@@ -340,13 +350,8 @@ struct SourceLocation: View {
     /// The text files in the open file's folder, walked once per update.
     private func siblings(of path: String) -> [String] {
         let folder = (path as NSString).deletingLastPathComponent
-        return textFiles(project.tree).filter { ($0 as NSString).deletingLastPathComponent == folder }
-    }
-
-    private func textFiles(_ nodes: [TreeNode]) -> [String] {
-        nodes.flatMap { node in
-            node.isDirectory ? textFiles(node.children ?? []) : (isTextFile(node.path) ? [node.path] : [])
-        }
+        return project.tree.flattened.filter { !$0.isDirectory && isTextFile($0.path) }.map(\.path)
+            .filter { ($0 as NSString).deletingLastPathComponent == folder }
     }
 }
 
@@ -410,44 +415,45 @@ struct SourceFindBar: View {
     @Bindable var project: ProjectModel
 
     var body: some View {
-        PaneBarRows {
-            Grid(alignment: .leading, horizontalSpacing: BarMetrics.groupSpacing, verticalSpacing: BarMetrics.inset) {
-                GridRow {
-                    SearchField(text: $project.findQuery.search, prompt: "Find", focus: project.findFocus,
-                                options: options, step: { project.findStep($0) }, close: { project.closeFind() })
-                        .frame(minWidth: BarMetrics.fieldMinWidth, maxWidth: .infinity)
-                    HStack(spacing: BarMetrics.groupSpacing) {
-                        FindSteps(enabled: project.findMatches.total > 0) { project.findStep($0) }
-                        FindCount(label: project.findMatches.label(for: project.findQuery.search))
-                        Button("Done") { project.closeFind() }
-                            .buttonStyle(.bordered)
-                    }
-                    .gridColumnAlignment(.trailing)
+        // Two rows of a pane bar's controls, inset as its one row is.
+        Grid(alignment: .leading, horizontalSpacing: BarMetrics.groupSpacing, verticalSpacing: BarMetrics.inset) {
+            GridRow {
+                SearchField(text: $project.findQuery.search, prompt: "Find", focus: project.findFocus,
+                            options: options, step: { project.findStep($0) }, close: { project.closeFind() })
+                    .frame(minWidth: BarMetrics.fieldMinWidth, maxWidth: .infinity)
+                HStack(spacing: BarMetrics.groupSpacing) {
+                    FindSteps(enabled: project.findMatches.total > 0) { project.findStep($0) }
+                    FindCount(label: project.findMatches.label(for: project.findQuery.search))
+                    Button("Done") { project.closeFind() }
+                        .buttonStyle(.bordered)
                 }
-                GridRow {
-                    TextField("Replace", text: $project.findQuery.replace, prompt: Text("Replace"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { project.replace(all: false) }
-                        .onExitCommand { project.closeFind() }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: BarMetrics.spacing) {
-                            Button("Replace") { project.replace(all: false) }
-                            Button("Replace All") { project.replace(all: true) }
-                        }
-                        // Replace, with Replace All in its menu.
-                        Menu("Replace") {
-                            Button("Replace All") { project.replace(all: true) }
-                        } primaryAction: {
-                            project.replace(all: false)
-                        }
-                        .menuStyle(.button)
+                .gridColumnAlignment(.trailing)
+            }
+            GridRow {
+                TextField("Replace", text: $project.findQuery.replace, prompt: Text("Replace"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { project.replace(all: false) }
+                    .onExitCommand { project.closeFind() }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: BarMetrics.spacing) {
+                        Button("Replace") { project.replace(all: false) }
+                        Button("Replace All") { project.replace(all: true) }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(project.findMatches.total == 0)
+                    // Replace, with Replace All in its menu.
+                    Menu("Replace") {
+                        Button("Replace All") { project.replace(all: true) }
+                    } primaryAction: {
+                        project.replace(all: false)
+                    }
+                    .menuStyle(.button)
                 }
+                .buttonStyle(.bordered)
+                .disabled(project.findMatches.total == 0)
             }
         }
+        .padding(.vertical, BarMetrics.inset)
+        .paneBarControls()
     }
 
     private var options: [SearchOption] {
@@ -458,6 +464,51 @@ struct SourceFindBar: View {
         ]
     }
 }
+
+/// The Format menu's LaTeX tools, as the source bar offers them: the line's
+/// section level, math and symbols, references, then what inserts a block.
+struct InsertMenuItems<InlineMath: View>: View {
+    let project: ProjectModel?
+    /// The menu bar's Inline Math item, with its shortcut.
+    let inlineMath: InlineMath
+
+    var body: some View {
+        SectionLevelItems(project: project)
+        inlineMath
+        Button("Display Math") { project?.format("displayMath") }
+        SymbolMenu(project: project)
+        Menu("Reference") {
+            ForEach(referenceTemplates, id: \.0) { label, template in
+                Button(label) { project?.format("inline", template) }
+            }
+        }
+        Divider()
+        ForEach(insertTemplates, id: \.0) { label, template in
+            Button(label) { project?.format("insert", template) }
+        }
+        Menu("List") {
+            ForEach(listTemplates, id: \.0) { label, template in
+                Button(label) { project?.format("insert", template) }
+            }
+        }
+    }
+}
+
+/// The engines a project can compile with, for the compile menu and Settings.
+let texEngines = [("pdflatex", "pdfLaTeX"), ("xelatex", "XeLaTeX"), ("lualatex", "LuaLaTeX")]
+
+/// web/src/sourcebar.js `INSERT_TEMPLATES` (the lists are `listTemplates`);
+/// "$0" marks where the cursor lands. The source bar finds them by title
+/// (`ProjectModel.insert`). Titles are menu items here, so title case
+/// without the web's parenthetical: "Aligned Equations" is the web's
+/// "Align (multi-line math)".
+let insertTemplates: [(String, String)] = [
+    ("Figure", "\\begin{figure}[h]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{$0}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}\n"),
+    ("Table", "\\begin{table}[h]\n  \\centering\n  \\caption{$0}\n  \\label{tab:}\n  \\begin{tabular}{lcc}\n    \\hline\n     &  &  \\\\\n    \\hline\n  \\end{tabular}\n\\end{table}\n"),
+    ("Equation", "\\begin{equation}\n  $0\n  \\label{eq:}\n\\end{equation}\n"),
+    ("Aligned Equations", "\\begin{align}\n  $0 \\\\\n\\end{align}\n"),
+    ("Code Block", "\\begin{verbatim}\n$0\n\\end{verbatim}\n"),
+]
 
 /// The section levels, as the line's style: plain text, then the
 /// sectioning commands in the order the web's outline ranks them.
