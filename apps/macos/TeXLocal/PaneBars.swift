@@ -177,17 +177,6 @@ struct FindSteps: View {
     }
 }
 
-/// A find bar's count: "3 of 12", "12 matches" when none is selected
-/// (`index` 0; it counts from 1), "1 of 5000+" past a cap, "Not found", or
-/// nothing before a search.
-func findCountLabel(query: String, total: Int, index: Int, limited: Bool) -> String {
-    if query.isEmpty { return "" }
-    if total == 0 { return "Not found" }
-    let count = "\(total)\(limited ? "+" : "")"
-    if index > 0 { return "\(index) of \(count)" }
-    return total == 1 && !limited ? "1 match" : "\(count) matches"
-}
-
 /// A find bar's match count, left out when the bar hasn't the room.
 struct FindCount: View {
     let label: String
@@ -303,7 +292,8 @@ struct SearchField: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.field = self
         view.placeholderString = prompt
-        view.controlSize = NSControl.ControlSize(context.environment.controlSize)
+        // The SDK maps SwiftUI's sizes to AppKit's, so the field matches its neighbours.
+        view.controlSize = NSControl.ControlSize(context.environment.controlSize) ?? .regular
         view.font = .systemFont(ofSize: NSFont.systemFontSize(for: view.controlSize))
         if view.stringValue != text { view.stringValue = text }
         // The field copies its menu, so it is made again when a state changes.
@@ -323,20 +313,6 @@ struct SearchField: NSViewRepresentable {
         if coordinator.focus != focus {
             coordinator.focus = focus
             (view as? FocusingSearchField)?.takeFocus()
-        }
-    }
-}
-
-extension NSControl.ControlSize {
-    /// AppKit's size for SwiftUI's, so a wrapped control matches its neighbours.
-    init(_ size: ControlSize) {
-        self = switch size {
-        case .mini: .mini
-        case .small: .small
-        case .regular: .regular
-        case .large: .large
-        case .extraLarge: .extraLarge
-        @unknown default: .regular
         }
     }
 }
@@ -393,6 +369,32 @@ struct DialogSheet<Fields: View>: View {
                 .disabled(!enabled)
             }
         }
+    }
+}
+
+/// A name edited in place, as Finder renames: Return or clicking away
+/// commits, Escape leaves it as it was.
+struct RenameField: View {
+    @Binding var text: String
+    let commit: () -> Void
+    let cancel: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Name", text: $text)
+            .labelsHidden()
+            .focused($focused)
+            .onSubmit(commit)
+            .onExitCommand(perform: cancel)
+            .onChange(of: focused) { was, now in
+                if was, !now { commit() }
+            }
+            // Once the context menu has closed and handed the list its focus
+            // back, or the list takes it straight from the field.
+            .task {
+                try? await Task.sleep(for: .milliseconds(150))
+                focused = true
+            }
     }
 }
 
