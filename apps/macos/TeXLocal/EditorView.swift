@@ -113,9 +113,10 @@ private struct SourcePane: View {
 }
 
 /// The status bar, as Finder's is: a little text about the window's
-/// contents (HIG, Windows). How the build went, which shows and hides the
-/// build panel (a toggle, its bezel on while the panel shows, as the kit's
-/// borderless buttons are), then the save state and where the cursor is.
+/// contents (HIG, Windows). How the build went (choose it for the panel's
+/// issues), the save state and where the cursor is, then, past a line, the
+/// build panel's toggle. Borderless, as the controls in Xcode's bottom
+/// bars are: no hover bezels, and the toggle tinted while the panel shows.
 /// The one place the build's summary shows. A narrow window drops whole
 /// items, never cutting one short: the engine first (the inspector and the
 /// Compile menu show it too), then the counts, then the save state.
@@ -125,16 +126,34 @@ private struct StatusBar: View {
 
     var body: some View {
         @Bindable var project = project
-        SecondaryBar(spacing: BarMetrics.itemSpacing) {
+        // Clear of the window's rounded corners where it meets them (the
+        // leading one with the sidebar hidden, the trailing one with the
+        // inspector hidden), by the system's own corner insets.
+        let corners = app.windowCorners
+        SecondaryBar(spacing: BarMetrics.itemSpacing,
+                     leadingInset: max(BarMetrics.inset, corners.bottomLeading.width),
+                     trailingInset: app.showInspector ? BarMetrics.inset
+                         : max(BarMetrics.inset, corners.bottomTrailing.width)) {
             ViewThatFits(in: .horizontal) {
                 items(save: true, counts: true, engine: true)
                 items(save: true, counts: true, engine: false)
                 items(save: true, counts: false, engine: false)
                 items(save: false, counts: false, engine: false)
             }
+            // The text only: on the toggle, it would hide its tint.
+            .foregroundStyle(.secondary)
+            // A group of its own: the kit's 8 pt either side of the line.
+            HStack(spacing: BarMetrics.groupSpacing) {
+                ToolSeparator()
+                Toggle(isOn: $project.showLogs) {
+                    Label("Build Panel", systemImage: "rectangle.bottomthird.inset.filled")
+                }
+                .toggleStyle(.button)
+                .labelStyle(.iconOnly)
+                .help(project.showLogs ? "Hide Build Panel" : "Show Build Panel")
+            }
         }
-        .buttonStyle(.accessoryBar)
-        .foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
         // What the bar shows is chosen where it shows, as Pages' word count
         // is (View › Show Word Count too), not in Settings.
         .contextMenu {
@@ -144,18 +163,13 @@ private struct StatusBar: View {
 
     private func items(save: Bool, counts showCounts: Bool, engine showEngine: Bool) -> some View {
         HStack(spacing: BarMetrics.itemSpacing) {
-            // Opening, it shows the issues.
-            Toggle(isOn: Binding(
-                get: { project.showLogs },
-                set: { show in
-                    if show { project.panelTab = .issues }
-                    project.showLogs = show
-                }
-            )) {
+            Button {
+                project.panelTab = .issues
+                project.showLogs = true
+            } label: {
                 buildStatus
             }
-            .toggleStyle(.button)
-            .help(project.showLogs ? "Hide Build Panel" : "Show Issues")
+            .help("Show Issues")
             // While a build runs the build status says so; the save state
             // would repeat it.
             if save, !project.compiling {
