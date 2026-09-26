@@ -98,10 +98,12 @@ private struct SourcePane: View {
     var body: some View {
         VStack(spacing: 0) {
             SourceBar(project: project)
+            Divider()
             SourceLocation(project: project)
             if project.findShown {
                 Divider()
                 SourceFindBar(project: project)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
             Divider()
             if project.openPath != nil {
@@ -114,6 +116,7 @@ private struct SourcePane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .animation(.snappy(duration: 0.25), value: project.findShown)
     }
 }
 
@@ -210,6 +213,8 @@ private struct StatusBar: View {
         .monospacedDigit()
         .lineLimit(1)
         .fixedSize()
+        .animation(.default, value: project.compiling)
+        .animation(.default, value: project.result?.ok)
     }
 
     private var failedTitle: String {
