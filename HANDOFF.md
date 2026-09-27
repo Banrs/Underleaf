@@ -9,7 +9,7 @@
 ## Layout
 
 One Rust core (`crates/`) under three clients:
-- **macOS** (`apps/macos`): SwiftUI, deployment target macOS 26.0. CI builds with the 26.5 SDK.
+- **macOS** (`apps/macos`): SwiftUI, deployment target macOS 26.0. CI builds and tests on macOS 27 with Xcode 27.
 - **Windows** (`apps/windows`): WinUI 3, C#.
 - **Browser** (`web/`, served by `crates/texlocal-server`): local only.
 - **Tauri** (`src-tauri`) still ships until both native apps are verified.
@@ -41,7 +41,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - **Windows:** `cargo build -p texlocal-ffi`, then `dotnet build apps/windows/TeXLocal/TeXLocal.csproj -c Debug -p:Platform=x64` and `dotnet test apps/windows/TeXLocal.Tests/TeXLocal.Tests.csproj`.
 - **CI:**
   - `ci.yml`: web, version check, Rust on Linux, Tauri bundles;
-  - `macos-app.yml`: `macos-26` runner and the XCTests;
+  - `macos-app.yml`: the `xcode-27` runner (macOS 27, in preview; there is no `macos-27` label) and the XCTests;
   - `windows-app.yml`;
   - `release.yml`: runs on `v*` tags.
 - **Mac Debug build on screen:** run it with `open -g -n --env TEXLOCAL_DATA=<library copy> <app> --args -openProject <id>`.
@@ -103,6 +103,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 
 ## Known issues
 
+- **Mac CI fails one test** (left to the Mac session): `SplitControllerTests.testThePanelKeepsItsSizeWithinItsLargestShare` gets `[464, 180]` for `[620, 180]` on the runner, on both macOS 26 and the `xcode-27` image. Growing the titled window to 801 pt leaves the split 645 pt; the likely cause is the runner's screen capping the window (the 601 pt steps pass, and the other split tests resize the split, not the window). Keeping the test's window at 601 pt or less would avoid it.
 - A full-screen assertion (`_relinquishTitlebar`) was seen once, when leaving full screen; it hasn't been reproduced.
 - The sidebar outline's fold slides on a Timer: `displayLink` stops while the screen is locked.
 - In the browser client, Stop pressed after the save but before `compile` reaches the core stops nothing.
