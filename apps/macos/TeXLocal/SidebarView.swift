@@ -1,96 +1,105 @@
 import SwiftUI
 
-/// The sidebar, as a writer's rather than a programmer's and as Overleaf
-/// lays it out: the project's files over the open document's outline, with
-/// a divider to drag between them, and project search at the top. They are
-/// separate lists: the files keep the one selection (the open file); the
-/// outline is a table of contents with no selection of its own, its current
-/// section tinted. The outline folds to its header, docked at the foot of
-/// the sidebar, and the files take the room.
-struct NavigatorView: View {
-    /// The outline folded to its header (its section's chevron, or View ›
-    /// Hide File Outline).
-    static let outlineCollapsedKey = "OutlineCollapsed"
-    /// The folded outline's height: its header, the secondary rows'
-    /// height, so the divider over it continues the status bar's hairline.
-    static var outlineHeaderHeight: CGFloat { BarMetrics.secondaryBarHeight }
-    @Environment(AppModel.self) private var app
+/// The sidebar's search field, over the files: Find in Project….
+struct SidebarSearch: View {
     @Bindable var project: ProjectModel
-    @FocusState private var searchFocused: Bool
-    @AppStorage(Self.outlineCollapsedKey) private var outlineCollapsed = false
-    @State private var fold = OutlineFold()
+    let field: FieldHandle
 
     var body: some View {
-        SidebarSplit(app: app, axis: .vertical, autosave: "OutlineSplit", panes: [
-            SplitPane(minimum: 100) { FilesList(project: project) },
-            SplitPane(minimum: 80, fraction: 0.45, keepsSize: true, shown: showsOutline,
-                      collapsed: outlineCollapsed ? Self.outlineHeaderHeight : nil,
-                      didFold: { [fold] folded in fold.slid(folded: folded) }) {
-                OutlineList(project: project, fold: fold)
-            },
-        ])
-        .searchable(text: $project.searchQuery, placement: .sidebar, prompt: "Search Project")
-        .searchFocused($searchFocused)
-        .onChange(of: app.searchFocusToken) { _, _ in searchFocused = true }
+        SearchField(text: $project.searchQuery, prompt: "Search Project", handle: field)
+            .padding(.horizontal, BarMetrics.inset)
+            .padding(.bottom, BarMetrics.inset)
+            .controlSize(BarMetrics.controlSize)
     }
+}
 
-    /// Search results take the whole sidebar.
-    private var showsOutline: Bool {
-        project.searchQuery.isEmpty && project.isLaTeX
+/// The File Outline folded to its header, at the Files pane's foot, the status
+/// bar's height so the two read as one bar. Choosing it unfolds the outline.
+struct OutlineFoldedBar: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Button {
+            app.outlineCollapsed = false
+        } label: {
+            HStack {
+                Text("File Outline")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, SidebarSelection.inset + SidebarSelection.leading)
+            .frame(height: BarMetrics.secondaryBarHeight)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show File Outline")
     }
 }
 
 /// The project's files, or the project search's results while there is a
 /// query.
-private struct FilesList: View {
+struct FilesList: View {
     @Environment(AppModel.self) private var app
     @Bindable var project: ProjectModel
     @State private var selection: String?
     @State private var hit: SearchHit.ID?
     @State private var deleting: String?
-    /// The row whose name is being edited in place, and the name so far.
-    @State private var renaming: String?
-    @State private var newName = ""
+    @State private var rename = InPlaceRename<String>()
     /// The open folders, by path.
     @State private var expanded: Set<String> = []
+    /// Files dragged over the list's empty space, or over a row.
+    @State private var listTargeted = false
+    @State private var rowTargeted: TreeNode?
 
     var body: some View {
-        // Two lists rather than one whose sections change shape: the
-        // sidebar's outline view, diffed from the tree to grouped hits and
-        // back, kept stale rows.
+        // Two lists: one list diffed from the tree to grouped hits and back
+        // kept stale rows.
         Group {
             if project.searchQuery.isEmpty { files } else { results }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            Task { await project.importFiles(urls) }
-            return true
         }
         .trashConfirmation($deleting, name: { ($0 as NSString).lastPathComponent }) { path in
             Task { await project.deleteEntry(path) }
         }
     }
 
+    /// The folder a drop would go into ("" the project's top level): the
+    /// row's, or the folder of the file it's over.
+    private var dropFolder: String? {
+        rowTargeted.map { $0.isDirectory ? $0.path : ($0.path as NSString).deletingLastPathComponent }
+            ?? (listTargeted ? "" : nil)
+    }
+
     private var files: some View {
         List(selection: $selection) {
             Section {
-                rows(project.tree)
+                TreeRows(nodes: project.tree, expanded: $expanded) { node in
+                    row(node).tag(node.path)
+                }
             } header: {
-                Text("Files")
+                // The project's top level, marked while a drop would go there.
+                Text("Files").headerDropHighlight(dropFolder == "")
             }
         }
         .listStyle(.sidebar)
-        // Adding, where Finder and Apple's lists keep it: the File menu, and
-        // the list's own menu on its empty space.
+        // Into the top level; a row takes a drop into its folder. Search
+        // results aren't the tree, so they take none.
+        .fileDrop(targeted: { listTargeted = $0 }) { urls in
+            Task { await project.importFiles(urls) }
+        }
+        // The list's own menu on its empty space.
         .contextMenu(forSelectionType: String.self) { paths in
             if paths.isEmpty {
-                Button(MenuCommand.fileNew.title) { app.perform(.fileNew) }
-                Button(MenuCommand.fileNewFolder.title) { app.perform(.fileNewFolder) }
+                Button(MenuCommand.fileNew.title) { app.perform(.fileNew, on: project) }
+                Button(MenuCommand.fileNewFolder.title) { app.perform(.fileNewFolder, on: project) }
                 Divider()
-                Button(MenuCommand.fileUpload.title) { app.perform(.fileUpload) }
+                Button(MenuCommand.fileUpload.title) { app.perform(.fileUpload, on: project) }
             }
         } primaryAction: { paths in
-            // Double-click or Return on a folder opens or closes it, as
-            // Xcode's navigator does; a file is open once it's chosen.
+            // A folder opens or closes; a file is already open once chosen.
             guard let path = paths.first, project.tree.flattened.contains(where: { $0.path == path && $0.isDirectory }) else { return }
             if expanded.remove(path) == nil { expanded.insert(path) }
         }
@@ -101,11 +110,10 @@ private struct FilesList: View {
             }
         }
         .onChange(of: project.openPath, initial: true) { _, path in selection = path }
-        // ⌫, as Finder and the projects table take it.
         .onDeleteCommand { if let selection { deleting = selection } }
     }
 
-    /// Choosing a hit opens it, as Xcode's find navigator does.
+    /// Choosing a hit opens it.
     private var results: some View {
         List(selection: $hit) { searchResults }
             .listStyle(.sidebar)
@@ -134,39 +142,21 @@ private struct FilesList: View {
                             .font(Typography.secondary)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel("Line \(hit.line)")
                     }
+                    // One hit, its line and where on it, as one element.
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
-    }
-
-    /// The tree as the sidebar shows one: native disclosure triangles on
-    /// the folders, each open or closed as `expanded` has it.
-    private func rows(_ nodes: [TreeNode]) -> AnyView {
-        AnyView(ForEach(nodes) { node in
-            if let children = node.children {
-                DisclosureGroup(isExpanded: Binding(
-                    get: { expanded.contains(node.path) },
-                    set: { open in
-                        if open { expanded.insert(node.path) } else { expanded.remove(node.path) }
-                    }
-                )) {
-                    rows(children)
-                } label: {
-                    row(node).tag(node.path)
-                }
-            } else {
-                row(node).tag(node.path)
-            }
-        })
     }
 
     private func row(_ node: TreeNode) -> some View {
         let isMain = node.path == project.settings?.mainFile
         return Label {
             HStack {
-                if renaming == node.path {
-                    RenameField(text: $newName) { commitRename(node) } cancel: { renaming = nil }
+                if rename.id == node.path {
+                    RenameField(text: $rename.name, isFile: !node.isDirectory) { commitRename(node) } cancel: { rename.cancel() }
                 } else {
                     Text(node.name)
                 }
@@ -182,84 +172,182 @@ private struct FilesList: View {
         } icon: {
             Image(systemName: fileSymbol(node.path, directory: node.isDirectory))
         }
+        // The whole row a drop target, not only its name.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .dropHighlight(node.isDirectory && dropFolder == node.path)
         // The star's name too: the row's label replaces its children's.
         .accessibilityLabel(isMain ? "\(node.name), Main File" : node.name)
-        // Into the folder dropped on, or the one the file dropped on is in,
-        // as Windows' tree takes them; elsewhere the list's own drop adds
-        // them at the top.
-        .dropDestination(for: URL.self) { urls, _ in
+        // Into the folder dropped on, or the dropped-on file's folder.
+        .fileDrop(targeted: { over in
+            if over { rowTargeted = node } else if rowTargeted?.path == node.path { rowTargeted = nil }
+        }) { urls in
             let folder = node.isDirectory ? node.path : (node.path as NSString).deletingLastPathComponent
             Task { await project.importFiles(urls, into: folder) }
-            return true
         }
         .contextMenu {
             if !node.isDirectory && node.path.hasSuffix(".tex") {
                 Button("Set as Main File") { Task { await project.setMainFile(node.path) } }
                 Divider()
             }
-            // Edited in place, as Finder renames: no dialog, so no ellipsis.
-            Button("Rename") {
-                newName = node.name
-                renaming = node.path
-            }
-            Button("Show in Finder") { project.showInFinder(node.path) }
-            Divider()
-            Button("Move to Trash") { deleting = node.path }
+            ItemMenuItems(rename: { rename.begin(node.path, name: node.name) },
+                          showInFinder: { project.showInFinder(node.path) },
+                          moveToTrash: { deleting = node.path })
         }
     }
 
     private func commitRename(_ node: TreeNode) {
-        guard renaming == node.path else { return }
-        renaming = nil
-        let name = newName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != node.name, !name.contains("/") else { return }
+        guard let name = rename.end(node.path, from: node.name), !name.contains("/") else { return }
         let folder = (node.path as NSString).deletingLastPathComponent
         Task { await project.renameEntry(node.path, to: folder.isEmpty ? name : "\(folder)/\(name)") }
     }
 }
 
-/// The open document's sections, as Overleaf's file outline, in a list of
-/// their own under the files: one sidebar section, "File Outline", whose
-/// header's chevron folds the whole outline away, leaving only the header
-/// docked at the foot of the sidebar while the files take the room, and
-/// opens it again at the height it had.
-///
-/// The headings nest with native disclosure triangles, in the sidebar's
-/// Small rows (a size under the files'). They take no part in any
-/// selection, so no row draws a selection capsule; the current section is
-/// in the accent colour and semibold instead, its sections opened and kept
-/// in view, as Overleaf's outline highlights where you are: the caret's
-/// section, or the one at the top of the source once it scrolls, whichever
-/// moved last. Choosing a heading scrolls it to the top of the source and
-/// leaves focus where it was.
-///
-/// Only this view reads the top line, so scrolling the source re-renders
-/// the outline, not the files, and only the headings whose state changed
-/// (`HeadingRow` is equatable).
-///
-/// Folding slides the pane down to its header and unfolding slides it back
-/// up, the rows riding with it as a drawer's contents do: the section
-/// empties once the slide is over and fills before it starts, rather than
-/// its rows collapsing up into the header while the pane moves down.
-private struct OutlineList: View {
-    /// Folded headings, by file and `Outline.foldKeys`.
-    private static let foldedKey = "OutlineFolded"
+/// The file tree, each folder open or closed as `expanded` has it.
+private struct TreeRows<Row: View>: View {
+    let nodes: [TreeNode]
+    @Binding var expanded: Set<String>
+    @ViewBuilder let row: (TreeNode) -> Row
+
+    var body: some View {
+        ForEach(nodes) { node in
+            if let children = node.children {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { expanded.contains(node.path) },
+                    set: { open in
+                        if open { expanded.insert(node.path) } else { expanded.remove(node.path) }
+                    }
+                )) {
+                    TreeRows(nodes: children, expanded: $expanded, row: row)
+                } label: {
+                    row(node)
+                }
+            } else {
+                row(node)
+            }
+        }
+    }
+}
+
+#Preview("File tree") {
+    @Previewable @State var expanded: Set<String> = ["figures"]
+    let file = { (path: String) in TreeNode(type: "file", name: (path as NSString).lastPathComponent, path: path, children: nil) }
+    List {
+        Section("Files") {
+            TreeRows(nodes: [
+                TreeNode(type: "dir", name: "figures", path: "figures",
+                         children: [file("figures/plot.pdf"), file("figures/diagram.png")]),
+                file("main.tex"), file("references.bib"),
+            ], expanded: $expanded) { node in
+                Label(node.name, systemImage: fileSymbol(node.path, directory: node.isDirectory))
+            }
+        }
+    }
+    .listStyle(.sidebar)
+    .frame(width: ColumnMetrics.sidebarIdeal, height: 240)
+}
+
+/// The sidebar's selection capsule. UI kit Sidebars/Small/Items/Level 0 - Selected:
+/// background x −4, width row+8, radius 8; inset measured on 27.2.
+private nonisolated enum SidebarSelection {
+    static let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    /// From each side of the list to the capsule.
+    static let inset: CGFloat = 10
+    /// The capsule reaches this far before a row's content.
+    static let leading: CGFloat = 4
+    /// Above and below a header's content, to a row's height (27.2).
+    static let vertical: CGFloat = 2
+    /// Where a header's content ends, short of the sidebar's edge (27.2).
+    static let contentTrailing: CGFloat = 2
+}
+
+/// A row's content outlined as the sidebar's selection is.
+/// Nonisolated: SwiftUI may ask a shape for its path off the main thread.
+private nonisolated struct SidebarRowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = SidebarSelection.self
+        let row = CGRect(x: rect.minX - s.leading, y: rect.minY - s.vertical,
+                         width: rect.width + s.leading - (s.inset - s.contentTrailing),
+                         height: rect.height + 2 * s.vertical)
+        return s.shape.path(in: row)
+    }
+}
+
+private extension View {
+    /// A row where a drop would go, tinted a level under a selection so its
+    /// text keeps its colours.
+    func dropHighlight(_ isOn: Bool) -> some View {
+        listRowBackground(isOn ? SidebarSelection.shape.fill(.tint.quaternary)
+            .padding(.horizontal, SidebarSelection.inset) : nil)
+    }
+
+    /// The same for a section's header, which a list gives no row background.
+    func headerDropHighlight(_ isOn: Bool) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if isOn { SidebarRowShape().fill(.tint.quaternary) }
+            }
+    }
+}
+
+extension View {
+    /// Takes dropped files, copied in; anything else, or a file `accepts`
+    /// turns down, is refused while dragged. `targeted`: a taken drag is over it.
+    func fileDrop(accepts: @escaping (URL) -> Bool = { _ in true }, targeted: @escaping (Bool) -> Void,
+                  action: @escaping ([URL]) -> Void) -> some View {
+        dropDestination(for: URL.self) { urls, _ in
+            targeted(false)
+            let files = urls.filter { $0.isFileURL && accepts($0) }
+            if !files.isEmpty { action(files) }
+        }
+        .dropConfiguration { _ in DropConfiguration(operation: draggedFiles(accepts) ? .copy : .forbidden) }
+        .onDropSessionUpdated { session in
+            switch session.phase {
+            case .entering, .active: targeted(draggedFiles(accepts))
+            default: targeted(false)
+            }
+        }
+    }
+}
+
+/// Whether a drag holds a file `accepts` takes. AppKit's drag pasteboard: a
+/// drop session names none of its items until they're dropped.
+private func draggedFiles(_ accepts: (URL) -> Bool) -> Bool {
+    let urls = NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self],
+                                                     options: [.urlReadingFileURLsOnly: true]) as? [URL]
+    return urls?.contains(where: accepts) ?? false
+}
+
+/// The open document's sections; the header's chevron folds the pane to its
+/// header (`OutlineFoldedBar`). Takes no drops: files go into the list above.
+struct OutlineList: View {
+    @Environment(AppModel.self) private var app
     let project: ProjectModel
-    let fold: OutlineFold
-    @AppStorage(NavigatorView.outlineCollapsedKey) private var collapsed = false
-    @State private var folded = Set(UserDefaults.standard.stringArray(forKey: Self.foldedKey) ?? [])
-    /// The line the highlight follows: the caret's or the top line,
-    /// whichever changed last.
+    @Environment(\.sidebarRowSize) private var rowSize
+    /// Folded headings, by file and `Outline.foldKeys`.
+    @State private var folded = Set(UserDefaults.standard.stringArray(forKey: DefaultsKey.outlineFolded) ?? [])
+    /// The line the highlight follows: the caret's or the top line, whichever
+    /// changed last.
     @State private var line = 1
+
+    /// A step under the files' rows: a table of contents under a list.
+    private var outlineRowSize: SidebarRowSize {
+        switch rowSize {
+        case .large: .medium
+        default: .small
+        }
+    }
+
+    private var prefix: String { "\(project.id)/\(project.openPath ?? "")\t" }
 
     var body: some View {
         let outline = project.outline
         let current = Outline.chain(outline, at: line).last?.id
-        let prefix = "\(project.id)/\(project.openPath ?? "")\t"
         let keys = Outline.foldKeys(outline).map { prefix + $0 }
         ScrollViewReader { proxy in
             List {
-                Section("File Outline", isExpanded: Binding(get: { fold.rowsShown }, set: { collapsed = !$0 })) {
+                Section("File Outline", isExpanded: Binding(get: { !app.outlineCollapsed },
+                                                            set: { app.outlineCollapsed = !$0 })) {
                     if outline.isEmpty {
                         Text("No Sections").foregroundStyle(.secondary)
                     } else {
@@ -269,16 +357,7 @@ private struct OutlineList: View {
                 }
             }
             .listStyle(.sidebar)
-            // A table of contents under a list of files: the sidebar's
-            // compact rows, a size under the files'.
-            .environment(\.sidebarRowSize, .small)
-            // Centres the header in the docked bar when folded.
-            .padding(.top, BarMetrics.spacing)
-            // Filled before the pane slides open; emptied once it has slid
-            // shut (`OutlineFold.slid`).
-            .onChange(of: collapsed) { _, collapsed in
-                if !collapsed { withTransaction(Transaction(animation: nil)) { fold.rowsShown = true } }
-            }
+            .environment(\.sidebarRowSize, outlineRowSize)
             .onChange(of: project.cursorLine, initial: true) { _, cursor in line = cursor }
             .onChange(of: project.topLine) { _, top in line = top }
             // The current heading always shows: its sections open, then the
@@ -291,29 +370,16 @@ private struct OutlineList: View {
                 Task { proxy.scrollTo(id) }
             }
             .onChange(of: folded) { _, folded in
-                UserDefaults.standard.set(Array(folded).sorted(), forKey: Self.foldedKey)
+                // The open file's folds of headings it no longer has go.
+                let current = Set(keys)
+                let stale = outline.isEmpty ? [] : folded.filter { $0.hasPrefix(prefix) && !current.contains($0) }
+                UserDefaults.standard.set(Array(folded.subtracting(stale)).sorted(), forKey: DefaultsKey.outlineFolded)
             }
         }
     }
 }
 
-/// Whether the outline's section shows its rows: with the pane open, and
-/// until a fold has slid the pane down to its header, so the rows ride
-/// down with it rather than collapsing up into the header first.
-@MainActor @Observable
-final class OutlineFold {
-    var rowsShown = !(UserDefaults.standard.object(forKey: NavigatorView.outlineCollapsedKey) as? Bool ?? false)
-
-    /// A fold or unfold has finished sliding.
-    func slid(folded: Bool) {
-        guard folded, UserDefaults.standard.bool(forKey: NavigatorView.outlineCollapsedKey) else { return }
-        withTransaction(Transaction(animation: nil)) { rowsShown = false }
-    }
-}
-
-/// The headings as the sidebar shows a hierarchy: native disclosure
-/// triangles on the headings with headings under them, each fold
-/// remembered (by `Outline.foldKeys`, so it survives renumbering).
+/// The headings nested, each fold remembered by `Outline.foldKeys`.
 private struct OutlineRows: View {
     struct Context {
         let project: ProjectModel
@@ -329,7 +395,7 @@ private struct OutlineRows: View {
         ForEach(nodes) { node in
             if let children = node.children {
                 DisclosureGroup(isExpanded: expansion(node.item)) {
-                    AnyView(OutlineRows(nodes: children, context: context, folded: $folded))
+                    OutlineRows(nodes: children, context: context, folded: $folded)
                 } label: {
                     row(node.item)
                 }
@@ -356,18 +422,14 @@ private struct OutlineRows: View {
     }
 }
 
-/// A heading: not a list selection, so it draws no selection capsule; the
-/// current one is in the accent colour and semibold. Choosing one scrolls
-/// it to the top of the source and leaves focus where it was. The list
-/// indents each level and draws the disclosure triangles, so the outermost
-/// headings' triangles line up with the files' and their titles start
-/// where the file icons do.
+/// A heading, the current one tinted and semibold rather than selected;
+/// choosing one scrolls the source and leaves focus where it was.
 private struct HeadingRow: View, Equatable {
     let project: ProjectModel
     let item: OutlineItem
     let isCurrent: Bool
 
-    nonisolated static func == (a: Self, b: Self) -> Bool {
+    static func == (a: Self, b: Self) -> Bool {
         a.project === b.project && a.item == b.item && a.isCurrent == b.isCurrent
     }
 
@@ -388,6 +450,8 @@ private struct HeadingRow: View, Equatable {
                              : item.isUntitled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
+            // Its focus ring in the row's shape, not the title's rectangle.
+            .contentShape(.focusEffect, SidebarRowShape())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
