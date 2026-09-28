@@ -13,30 +13,36 @@ struct SidebarSearch: View {
     }
 }
 
-/// The File Outline folded to its header, at the Files pane's foot, the status
-/// bar's height so the two read as one bar. Choosing it unfolds the outline.
-struct OutlineFoldedBar: View {
+/// The File Outline's header, the one view for it folded or not: at the Files
+/// pane's foot, so it stays put over the outline's scrolling and rides up with it
+/// as it opens. It's the system's own collapsible sidebar section, with no rows of
+/// its own, so it works as a sidebar section's header does: the whole header folds
+/// and opens the outline, its chevron shows while the pointer is over it, and
+/// VoiceOver names it and its state. Its title keeps its place under the line
+/// either way. Folded, it's the status bar's height at the window's foot, and the
+/// two read as one bar; open, it ends with its title's row, where a section's
+/// first row would start.
+struct OutlineHeader: View {
     @Environment(AppModel.self) private var app
 
+    /// A sidebar section header's row, and the room a sidebar list leaves over it
+    /// (measured, 27.2).
+    private static let headerRow: CGFloat = 19
+    private static let listTopRoom: CGFloat = 10
+
     var body: some View {
-        Button {
-            app.outlineCollapsed = false
-        } label: {
-            HStack {
+        let collapsed = app.outlineCollapsed
+        List {
+            Section(isExpanded: Binding(get: { !app.outlineCollapsed }, set: { app.outlineCollapsed = !$0 })) {
+            } header: {
                 Text("File Outline")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .imageScale(.small)
-                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, SidebarSelection.inset + SidebarSelection.leading)
-            .frame(height: BarMetrics.secondaryBarHeight)
-            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Show File Outline")
+        .listStyle(.sidebar)
+        // The sidebar's own material shows through, as behind the lists either side.
+        .scrollContentBackground(.hidden)
+        .scrollDisabled(true)
+        .frame(height: collapsed ? BarMetrics.secondaryBarHeight : Self.listTopRoom + Self.headerRow)
     }
 }
 
@@ -318,10 +324,9 @@ private func draggedFiles(_ accepts: (URL) -> Bool) -> Bool {
     return urls?.contains(where: accepts) ?? false
 }
 
-/// The open document's sections; the header's chevron folds the pane to its
-/// header (`OutlineFoldedBar`). Takes no drops: files go into the list above.
+/// The open document's sections, under `OutlineHeader`, which folds them away.
+/// Takes no drops: files go into the list above.
 struct OutlineList: View {
-    @Environment(AppModel.self) private var app
     let project: ProjectModel
     @Environment(\.sidebarRowSize) private var rowSize
     /// Folded headings, by file and `Outline.foldKeys`.
@@ -329,6 +334,9 @@ struct OutlineList: View {
     /// The line the highlight follows: the caret's or the top line, whichever
     /// changed last.
     @State private var line = 1
+
+    /// A sidebar list's room over its first row, inside its table (measured, 27.2).
+    private static let listTopRoom: CGFloat = 10
 
     /// A step under the files' rows: a table of contents under a list.
     private var outlineRowSize: SidebarRowSize {
@@ -346,17 +354,20 @@ struct OutlineList: View {
         let keys = Outline.foldKeys(outline).map { prefix + $0 }
         ScrollViewReader { proxy in
             List {
-                Section("File Outline", isExpanded: Binding(get: { !app.outlineCollapsed },
-                                                            set: { app.outlineCollapsed = !$0 })) {
-                    if outline.isEmpty {
-                        Text("No Sections").foregroundStyle(.secondary)
-                    } else {
-                        OutlineRows(nodes: Outline.tree(outline), context: OutlineRows.Context(
-                            project: project, current: current, keys: keys), folded: $folded)
-                    }
+                if outline.isEmpty {
+                    Text("No Sections").foregroundStyle(.secondary)
+                } else {
+                    OutlineRows(nodes: Outline.tree(outline), context: OutlineRows.Context(
+                        project: project, current: current, keys: keys), folded: $folded)
                 }
             }
             .listStyle(.sidebar)
+            // The header over it stands where a section's would, so the room a
+            // sidebar list leaves over its first row goes; the scroller keeps to
+            // what shows.
+            .contentMargins(.top, Self.listTopRoom, for: .scrollIndicators)
+            .padding(.top, -Self.listTopRoom)
+            .clipped()
             .environment(\.sidebarRowSize, outlineRowSize)
             .onChange(of: project.cursorLine, initial: true) { _, cursor in line = cursor }
             .onChange(of: project.topLine) { _, top in line = top }

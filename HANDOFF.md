@@ -11,7 +11,7 @@
   - Divider detents with the alignment haptic.
   - Tests in Swift Testing.
   - Files are named for what they hold.
-- **Mac CI passes** (`b5f4a69`, the runner's macOS 27.0), for the first time since the rewrite. The first run showed the layout tests had never run on the runner's small screen, or on 27.0. Two fixes came of it: `UnclampedWindow`, and Show PDF holding its kept width, which also fixed a real 27.0 bug.
+- **Mac CI passes** (`f9ed08f`, the runner's macOS 27.0), for the first time since the rewrite. The first run showed the layout tests had never run on the runner's small screen, or on 27.0. Two fixes came of it: `UnclampedWindow`, and Show PDF holding its kept width, which also fixed a real 27.0 bug.
 - **Last full check (2026-09-29):** `npm test` (87); the Mac's 51 tests; Debug and Release builds with no Swift warnings. `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` pass, and the core hasn't changed since.
 - **Windows is a work in progress** (the owner, 2026-09-29): leave `apps/windows` alone, including changes the core or the web would need there.
 
@@ -103,8 +103,8 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
   - The middle item holds source | PDF (`columns`) over the build panel, which spans both.
   - The inspector is the trailing column: `NSSplitViewItem(inspectorWithViewController:)`, AppKit's fixed 270 pt, whose divider takes no drag.
   - The sidebar opens at the same 270 pt and drags from 200 to 400 pt.
-  - Bars are split-item accessories: the sidebar's search field, the find bars, the folded outline's bar, and the status bar at the foot of source + PDF.
-  - Also here: `DetentSplitViewController` (the dividers' detents), `ColumnMetrics` (column and pane limits), `PaneSize` (sizes in the `PaneSizes` defaults dictionary) and `Hairline`.
+  - Bars are split-item accessories: the sidebar's search field, the find bars, the File Outline's header (`OutlineHeader`, at the files' foot folded or not), and the status bar at the foot of source + PDF.
+  - Also here: `DetentSplitViewController` (the dividers' detents), `OutlineSplitViewController` (files over the outline, the header's line taking the divider's drags), `CornerBar` (the status bar's ends), `ColumnMetrics` (column and pane limits), `PaneSize` (sizes in the `PaneSizes` defaults dictionary) and `Hairline`.
 - `WorkspaceToolbar`: the `NSToolbar`.
   - The sidebar section holds the toggle.
   - The source section holds back, the title, B I and Insert.
@@ -121,7 +121,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - `BuildPanel`: the build panel (issues and the log).
 - `PDFPane`: the PDF column, its find bar, the scale menu, `PDFFind` and `PDFPrefs`.
 - `PDFController`: the PDF's state, `SyncPDFView` and the `PDFView` wrapper.
-- `SidebarView`: the sidebar's search, the folded outline bar, the files and the outline.
+- `SidebarView`: the sidebar's search, the File Outline's header, the files and the outline.
 - `Outline`, `HomeView`, `SettingsView`.
 - `AppModel`: library, recents, imports, alerts; `DefaultsKey` (every defaults key, registered defaults).
 - `ProjectModel`: the open project, saves, builds, file watching; `SavedWorkspace`. `FolderWatcher` is the FSEvents watch.
@@ -139,8 +139,9 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
   - `NavigationSplitView` can't hide its last column (the PDF), can't run a panel under two of its columns, and has no split-item accessories.
   - SwiftUI's toolbar has no tracking separators, so it can't give each column its own section.
   - A SwiftUI scene's window owns its toolbar, so the window is AppKit's too.
-- **The status bar's ends** use `layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))`. SwiftUI's `containerCornerInsets` are zero inside an AppKit split item's accessory.
-- **Its hairline and the folded outline's** are a small view in the split's `dividerColor`, 1 pt like the dividers they continue.
+- **The status bar's ends** (`CornerBar`): where the corner-adapted safe area (`edgeInsets(for: .safeArea(cornerAdaptation: .horizontal))`) reports a window corner, the content sits 16 pt from the window's edge, as Xcode's bottom bars have it; the safe area's own 18 pt would hold it further in. SwiftUI's `containerCornerInsets` are zero inside an AppKit split item's accessory.
+- **Its hairline and the File Outline header's** are a small view in the split's `dividerColor`, 1 pt like the dividers they continue.
+- **The status bar and the folded header are 36 pt** (`BarMetrics.secondaryBarHeight`), Xcode's editor status bar between its hairlines (measured on 27.2), so the two lines run on as one.
 - **A plain `WKWebView` for the editor.**
   - SwiftUI's `WebView` answers Edit › Find with WebKit's own find bar, which sees only the lines CodeMirror has drawn.
   - A plain web view passes `performFindPanelAction:` on to `MainWindowController`, which sends it to the pane with the keyboard (`WorkspaceController.findAction`).
@@ -207,7 +208,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
   - Items are 8 pt apart and 8 pt from section edges; B I is one 73 pt capsule; Compile is 75 pt.
   - A column narrower than its section's tools parts the section line from the divider; that's the system's layout. The source section needs about 350 pt with the sidebar shown, and about 480 pt without it (the traffic lights, the toggle, back, the title, which keeps about 160 pt, B I and Insert).
   - Short of room window-wide, zoom goes to `>>` first, then Share; Compile and the toggles last.
-- **Window minimums:** the content goes down to 641 × 309 pt. That's source and PDF at 320 pt each, and the columns, build panel and status bar.
+- **Window minimums:** the content goes down to 641 × 317 pt. That's source and PDF at 320 pt each, and the columns, build panel and status bar.
   - Narrowing folds the sidebar once source and PDF reach their minimums, and brings it back when there's room.
   - Window › Move & Resize › Left folds it to fit half the display.
   - The projects screen stops at the same size below its toolbar.
@@ -220,7 +221,8 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
   - A toolbar configuration saved before them (after a Customize Toolbar change) could lack them, with no way to add them back.
   - The toolbar saves as "Workspace", and none was saved on the owner's Mac; the owner accepted the risk.
 - **Orphaned defaults:** split sizes are `PaneSizes` keys, and the old per-split keys are orphaned. On the owner's Mac they were deleted on 2026-09-28; other Macs keep them, unread.
-- The folded "File Outline" bar's secondary label reads a little like a disabled one.
+- **The header's drag, not yet done by hand:** `theOutlineHeadersLineTakesTheDividersDrags` checks the wiring (the line's rect, none under the header), not a real drag.
+- **Biber on macOS 27:** TeX Live 2026's `biber` 2.21 unpacks its arm64 half with `lipo -extract_family`, which Xcode 27's `lipo` no longer has ("extracting arm64 binary with lipo failed"), so biblatex with biber gets no bibliography. Replacing it with its arm64 half (`lipo -thin arm64`) works. The build panel shows it only as undefined citations.
 
 ## Deferred (not dropped)
 
@@ -267,6 +269,8 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - **Divider detents:** `NSSplitViewController` doesn't implement `splitView(_:constrainSplitPosition:ofSubviewAt:)` (`instancesRespond` is false), so there's no super to call. Swift still needs `override`.
   - The split view consults it on drags and on `setPosition(_:ofDividerAt:)`.
   - `DetentSplitViewController` snaps within 8 pt and taps `NSHapticFeedbackManager`'s `.alignment` once, as the divider arrives.
+  - Only the sidebar (at its opening 270 pt) and the source/PDF divider (at half) have detents. The File Outline's and the build panel's dividers have no size worth stopping at, and a snap there would fight fine adjustment, so they have neither snap nor haptic.
+- **No scroller while the editor resizes.** CodeMirror keeps the top line in place as lines re-wrap by scrolling, and WebKit shows its overlay scroller for any scroll, a native text view's none. The embed page marks itself `data-resizing` while its size changes and for 0.4 s after (`web/src/embed/editor.js`), and `editor.html` hides the Mac's overlay scroller meanwhile (not a scroller that takes room: hiding it would re-wrap the text). Measured with a knob detector on window captures after a divider move: the PDF and the editor each showed a scroller for about 0.7 s before, none after.
 - **The column line and the toolbar's section line are one line only while they track.**
   - A section wider than its column parts them, and the toolbar draws its own short line off the divider.
   - The column minimums are the content's: sizing them to hold the toolbar's tools would be measuring the system's layout by hand.
@@ -279,6 +283,13 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - **AppKit's inspector is fixed (270 pt minimum and maximum), yet its divider shows a resize cursor.** `WorkspaceController` overrides `splitView(_:effectiveRect:forDrawnRect:ofDividerAt:)` to give that divider no hit area.
 - **The inspector item is made before the area**, which opens in the room both side columns leave. Sized past the sidebar alone, the area pushed the sidebar to its minimum.
 - **The nested split view controllers answer `toggleSidebar:` and `toggleInspector:` before the window's split**, and they have neither. `WorkspaceToolbar.toolbarWillAddItem` points the system's toggles at the `WorkspaceController`.
+- **The File Outline's header is the files pane's foot accessory, folded or not,** so it never swaps views and its title keeps its distance from the line.
+  - The sidebar split's divider runs under it. That divider draws nothing (`QuietSplitView`) and takes no drags; the header's line takes them (`splitView(_:additionalEffectiveRectOfDividerAt:)`).
+  - The header is the system's own collapsible sidebar section (`Section(isExpanded:)` in a one-section `.sidebar` list, no rows of its own). Checked on 27.2: a click anywhere on a collapsible section's header folds it, not only on its chevron, and the chevron shows on hover. The custom header it replaced showed its chevron only while hovered and took clicks only on it, so a click on the title did nothing.
+  - Its list's own 10 pt over the header row keeps the title's distance from the line. Folded, it's 36 pt, level with the status bar; open, it ends with the header's 19 pt row (29 pt), where a section's first row would start. `scrollContentBackground(.hidden)` lets the sidebar's material through.
+  - A sidebar `List`'s 10 pt over its first row is inside its table (`NSTableView` `.sourceList`), so `contentMargins(.scrollContent)` and `safeAreaPadding` don't reach it. The outline pulls its list up by 10 pt and clips it.
+  - Clipped, the scroller's top went with it; `contentMargins(.top, 10, for: .scrollIndicators)` brings it back to the pane's top.
+  - `scrollEdgeEffectStyle(.soft, for: .top)` shows nothing there: the effect draws in the clipped 10 pt, so rows cut hard under the header.
 - **The sidebar column's minimum must be at least 140 pt.** Below that, hiding the sidebar pushes its toolbar toggle into the `>>` overflow, leaving no button to show it again.
 
 **Toolbar**
@@ -293,6 +304,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - **A toolbar item's own view** keeps the item's `.prominent` or `.plain` glass, 36 pt high, which wraps the view and passes it no clicks: the view must fill it. Customize Toolbar draws the view without the style, so its copy (`willBeInsertedIntoToolbar` false) is a title item.
 - **Customize Toolbar compresses the default set's views.** The zoom control's palette copy resists compression, or its scale reads "…". The toolbar's own copy must not, or it holds the window 50 pt wider even from the overflow menu.
 - **A segmented control's segment menu** opens on a click only in a control with no action. With one, it opens only on a press and hold, and the click sends the action. Momentary tracking resets `selectedSegment` before `mouseDown` returns, and segment frames aren't public, so the action opens the menu under the click.
+- **Xcode's bottom bars, measured on 27.2:** a corner control's glyph 16.5 pt from the window's edge, and a 1 pt × 12 pt separator 8.5 pt from what's either side of it. A borderless icon-only toggle leaves 1 pt more around its symbol than a text button does around its text (`symbolEdgeAligned`).
 - **Toolbar items at the same visibility priority overflow together**: Share went to `>>` with zoom where it still fitted. Rank the widest lowest.
 - **Closing a toolbar popover logs "Invalid attempt to open a new transaction during CA commit"** on macOS 27.2, from AppKit: a bare SwiftUI app with one toolbar popover logs it too. It is not the app's.
 
@@ -300,12 +312,15 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - **`Core` makes the blocking `tl_call` on a GCD thread**, not in a `@concurrent` function, which would block Swift's cooperative pool. `Core.Handle` is nonisolated so that thread can read it.
 - **`track` needs `nonisolated` Equatable values** (`OutlineState`, the toolbar's `State`, `SavedWorkspace`), or a main-actor conformance can't satisfy `Sendable`. It runs after the change, never inside a SwiftUI update, so collapsing a split item there is safe.
 - **An `NSMenuItem` subclass can't override its initialisers under default main-actor isolation.** The toolbar's menus are `NSHostingMenu`s over SwiftUI items instead, which also keeps them the menu bar's.
+- **A SwiftUI view at zero opacity leaves the accessibility tree.**
 - **A SwiftUI `Picker` whose selection has no matching tag logs a fault**, nil included. The inspector's pickers list the current value as a choice until the settings and the file list come.
 - **A field that appears while the editor has focus needs `focused = true` in `onAppear`.** `.defaultFocus` leaves focus in the editor's web view, so an in-place rename typed into the document. `defaultFocus` is right for sheets, which are a new focus scope.
 - **`NSBox`'s separator is 1 px, the thin split divider 1 pt.** The bars' lines are a small view (`Hairline`) in the split's `dividerColor`.
 
 **PDF**
-- **PDFKit is left to itself.** A scroll-view inset for the gap above page one, and the resize pinning it needed, fought PDFKit's own fit-width layout: a re-layout on every resize step, so the scaling stuttered. The gap is a page-break margin now, and a rebuild goes back to `currentDestination`. `hideLinkBorders` hides hyperref's boxes.
+- **PDFKit is left to itself.** A scroll-view inset for the gap above page one, and the resize pinning it needed, fought PDFKit's own fit-width layout: a re-layout on every resize step, so the scaling stuttered. A rebuild goes back to `currentDestination`. `hideLinkBorders` hides hyperref's boxes.
+- **The pages keep PDFKit's own margins.** With `pageBreakMargins` set (8 pt all round, once), PDFKit scrolled the pages on every resize step, and its overlay scroller showed throughout a divider drag or a pane's animation. With its own (4 pt at the sides, 4.75 pt between pages) it keeps them still.
+- **Command-click in the PDF jumps to the source**, as in the Mac's TeX apps; a double-click stays PDFKit's word selection. The web and Windows viewers use a double-click.
 - **Core Image filters work in linear light:** dark paper's `colorInvert` turns sRGB 0.84 grey into 0.61, not 0.16.
 
 **Files and TeX**
