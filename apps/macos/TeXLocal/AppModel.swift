@@ -15,7 +15,6 @@ enum DefaultsKey {
     static let outlineCollapsed = "OutlineCollapsed"
     static let outlineFolded = "OutlineFolded"
     static let settingsTab = "settingsTab"
-    static let appearance = "appearance"
     /// Pane sizes set by dragging a divider (`PaneSize`).
     static let paneSizes = "PaneSizes"
 
@@ -106,6 +105,8 @@ final class AppModel {
     var mainWindowIsKey = false
     /// The project the menus act on.
     var commandProject: ProjectModel? { mainWindowIsKey ? project : nil }
+    /// Offered by the list with the keyboard (`offersToTrash`).
+    var trashItem: TrashItem?
     /// Newest first, by id.
     var recentProjects: [String] {
         didSet { UserDefaults.standard.set(recentProjects, forKey: DefaultsKey.recentProjects) }
@@ -207,6 +208,16 @@ final class AppModel {
             alert = AppAlert("Couldn’t Rename “\(project.name)”", error)
         }
         await refresh()
+    }
+
+    /// Without asking, as in Finder: the Trash gives the item back (HIG, Alerts).
+    func moveToTrash(_ item: TrashItem) {
+        switch item {
+        case .project(let id):
+            if let info = projects.first(where: { $0.id == id }) { Task { await delete(info) } }
+        case .file(let path):
+            if let project { Task { await project.deleteEntry(path) } }
+        }
     }
 
     func delete(_ project: ProjectInfo) async {

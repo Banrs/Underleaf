@@ -35,11 +35,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.shared = self
     }
 
-    /// Before the first window, so it never shows in the other appearance.
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        AppAppearance.saved.apply()
-    }
-
     /// After state restoration, which may have made the window already.
     func applicationDidFinishLaunching(_ notification: Notification) {
         mainWindow.start()
@@ -77,19 +72,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app is its one window, so closing it quits (and the quit saves).
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
-    }
-}
-
-extension View {
-    /// Not destructive-styled: the Trash gives the item back (HIG, Alerts).
-    func trashConfirmation<Item: Sendable>(_ item: Binding<Item?>, name: @escaping (Item) -> String,
-                                           perform: @escaping (Item) -> Void) -> some View {
-        confirmationDialog("Move “\(item.wrappedValue.map(name) ?? "")” to the Trash?", item: item,
-                           titleVisibility: .visible) { value in
-            Button("Move to Trash") { perform(value) }
-        } message: { _ in
-            Text("You can restore it from the Trash.")
-        }
     }
 }
 
