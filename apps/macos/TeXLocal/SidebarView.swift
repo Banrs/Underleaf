@@ -107,13 +107,15 @@ struct FilesList: View {
         // it is; on the list's empty space, the list's own.
         .contextMenu(forSelectionType: String.self) { paths in
             if let path = paths.first, let node = project.tree.flattened.first(where: { $0.path == path }) {
-                if !node.isDirectory && node.path.hasSuffix(".tex") {
+                if node.isDirectory {
+                    Button(MenuCommand.fileNew.title) { app.prompt = .newFile(in: node.path) }
+                    Button(MenuCommand.fileNewFolder.title) { app.prompt = .newFolder(in: node.path) }
+                    Divider()
+                } else if node.path.hasSuffix(".tex") {
                     Button("Set as Main File") { Task { await project.setMainFile(node.path) } }
                     Divider()
                 }
-                ItemMenuItems(rename: { rename.begin(node.path, name: node.name) },
-                              showInFinder: { project.showInFinder(node.path) },
-                              moveToTrash: { Task { await project.deleteEntry(node.path) } })
+                ItemMenuItems(actions: actions(node))
             } else {
                 Button(MenuCommand.fileNew.title) { app.perform(.fileNew, on: project) }
                 Button(MenuCommand.fileNewFolder.title) { app.perform(.fileNewFolder, on: project) }
@@ -133,7 +135,15 @@ struct FilesList: View {
         }
         .onChange(of: project.openPath, initial: true) { _, path in selection = path }
         .focused($listFocused)
-        .offersToTrash(listFocused && rename.id == nil ? selection.map(TrashItem.file) : nil)
+        .offersActions(for: listFocused && rename.id == nil ? selection : nil) { path in
+            project.tree.flattened.first { $0.path == path }.map(actions)
+        }
+    }
+
+    private func actions(_ node: TreeNode) -> ItemActions {
+        ItemActions(rename: { rename.begin(node.path, name: node.name) },
+                    showInFinder: { project.showInFinder(node.path) },
+                    moveToTrash: { Task { await project.deleteEntry(node.path) } })
     }
 
     /// Choosing a hit opens it; double-clicking or Return opens the chosen one again.
@@ -158,7 +168,7 @@ struct FilesList: View {
     private var searchResults: some View {
         let groups = Dictionary(grouping: project.searchHits ?? [], by: \.file).sorted { $0.key < $1.key }
         ForEach(groups, id: \.key) { file, hits in
-            Section("\(file) — \(hits.count)") {
+            Section {
                 ForEach(hits) { hit in
                     HStack(alignment: .firstTextBaseline) {
                         Text("\(hit.before)\(Text(hit.match).bold())\(hit.after)")
@@ -173,6 +183,9 @@ struct FilesList: View {
                     // One hit, its line and where on it, as one element.
                     .accessibilityElement(children: .combine)
                 }
+            } header: {
+                // Middle truncation keeps the extension and the count, as Finder keeps a name's end.
+                Text("\(file) — \(hits.count)").truncationMode(.middle)
             }
         }
     }
@@ -188,7 +201,7 @@ struct FilesList: View {
                         rename.cancel()
                     }
                 } else {
-                    Text(node.name)
+                    Text(node.name).truncationMode(.middle)
                 }
                 if isMain {
                     Spacer()

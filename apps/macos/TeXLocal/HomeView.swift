@@ -11,12 +11,9 @@ struct HomeView: View {
     @State private var dropTargeted = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            if app.tex?.available == false {
-                texMissing
-                Divider()
-            }
-            list
+        // Over the list, which runs on under it and the toolbar with one edge effect.
+        list.safeAreaBar(edge: .top) {
+            if app.tex?.available == false { texMissing }
         }
         // Copied in, as the Open panel says; anything else is refused.
         .fileDrop(accepts: AppModel.canOpen, targeted: { dropTargeted = $0 }) { urls in
@@ -72,15 +69,21 @@ struct HomeView: View {
             if let project = app.projects.first(where: { ids.contains($0.id) }) {
                 Button("Open") { Task { await app.open(project.id) } }
                 Divider()
-                ItemMenuItems(rename: { rename.begin(project.id, name: project.name) },
-                              showInFinder: { app.revealProject(project) },
-                              moveToTrash: { Task { await app.delete(project) } })
+                ItemMenuItems(actions: actions(project))
             }
         } primaryAction: { ids in
             if let id = ids.first { Task { await app.open(id) } }
         }
         .focused($listFocused)
-        .offersToTrash(listFocused && rename.id == nil ? selection.map(TrashItem.project) : nil)
+        .offersActions(for: listFocused && rename.id == nil ? selection : nil) { id in
+            app.projects.first { $0.id == id }.map(actions)
+        }
+    }
+
+    private func actions(_ project: ProjectInfo) -> ItemActions {
+        ItemActions(rename: { rename.begin(project.id, name: project.name) },
+                    showInFinder: { app.revealProject(project) },
+                    moveToTrash: { Task { await app.delete(project) } })
     }
 
     private var templates: some View {
@@ -104,7 +107,7 @@ struct HomeView: View {
             ContentUnavailableView.search(text: query)
         } else {
             ContentUnavailableView(
-                "No Projects Yet", systemImage: "doc.text",
+                "No Projects Yet", systemImage: "text.document",
                 description: Text("Choose a template above to start writing. Your files never leave this Mac.")
             )
         }
@@ -155,9 +158,10 @@ private struct ProjectRow: View {
                     .foregroundStyle(.secondary)
             }
         } icon: {
-            Image(systemName: "doc.text")
+            // Grey, as the subtitle: the hierarchical style would tint it the accent.
+            Image(systemName: "text.document")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
         }
     }
 }

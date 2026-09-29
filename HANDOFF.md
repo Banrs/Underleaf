@@ -132,9 +132,10 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - `Commands`: menus and shortcuts.
   - Every item is a `MenuCommand`, which also lists the chords the editor page keeps from CodeMirror; WebKit hands them on to the menu, which matches them by character and validates them (the page posts them only on Windows).
   - The menus act on `app.commandProject`: the open project while the main window is key, otherwise nil.
-  - File › Move to Trash (⌘⌫, without asking, as in Finder) and Share… aren't `MenuCommand`s: the web has no ids for them. Move to Trash acts on the chosen item of the list with the keyboard, which the list passes to `AppModel.trashItem` (`offersToTrash`): a SwiftUI focused value doesn't reach the menus from an AppKit window's hosting views. A bare ⌫ does nothing.
-  - Insert sits between View and Window. Format keeps Bold, Italic, the section level and Comment.
-- `PaneBars`: bar metrics (the UI kit's), `Typography`, `FindBar`, `SearchField` and `FieldHandle`, `FindFieldEditor`, `DialogSheet`, the rename pieces, and `TrashItem` (`offersToTrash`).
+  - File › Rename, Show in Finder, Move to Trash (⌘⌫, without asking, as in Finder) and Share… aren't `MenuCommand`s: the web has no ids for them. The first three act on the chosen item of the list with the keyboard, whose actions (`ItemActions`, also its context menu's) the list passes to `AppModel.chosenItem` (`offersActions`): a SwiftUI focused value doesn't reach the menus from an AppKit window's hosting views. A bare ⌫ does nothing. Share… is a `ShareLink`, the system's item.
+  - Insert sits between View and Window, its symbols one submenu down (a section). Format keeps Bold, Italic, the section level (the caret line's ticked) and Comment.
+  - Mac chords that leave the shared table (`macAccel`): ⇧⌘W Close Project, ⌥⌘E Inline Math (Pages' Insert › Equation), ⌥⌘J Go to PDF Position; Go to Source Position has none (⌘-click, or the PDF's context menu).
+- `PaneBars`: bar metrics (the UI kit's), `Typography`, `FindBar`, `SearchField` and `FieldHandle`, `FindFieldEditor`, `DialogSheet`, the rename pieces, and `ItemActions` (`offersActions`).
 - `SyncTeXGeometry`.
 - Leaf views have `#Preview`s that need no Rust core.
 
@@ -164,7 +165,6 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
 - **The segmented zoom and Math controls open their menu segment's menu from their action** (`openMenu(of:)`). AppKit opens a segment's menu on a click only in a control with no action, and these have one for their other segments.
   - So a click opens it as the mouse goes up, and a press and hold opens AppKit's own after 0.26 s (real clicks on a prototype, 27.2).
   - Without an action AppKit opens it on the press, but the control then doesn't say which other segment was clicked (`selectedSegment` is back to -1 when `mouseDown` returns), and keyboard and VoiceOver presses send nothing. Segment frames aren't public API.
-- **`NSSharingServicePicker`**: SwiftUI opens one only from a `ShareLink`.
 - **`NSSearchField`** in the find bars, the sidebar and the log filter: SwiftUI's search field is toolbar or sidebar only.
 - **`PDFView`**: SwiftUI has no PDF view.
 - **An `NSTextView` for the build log**: a SwiftUI `Text` lays out LaTeX's megabyte logs whole on every change.
@@ -239,6 +239,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
   - The build panel's issue list clears its selection whenever the filter or Warnings change what shows (rows by position, as LaTeX repeats identical warnings).
   - The Mac works out the library folder itself (`Core.libraryFolder`, the core's rule repeated), where Windows lets the core choose (`tl_open(null)`). The core as its only source needs a small FFI getter for the path the Mac shows when it can't open it.
   - An empty-space drop on the Files list does nothing (see `SidebarView`); the Files header takes the top level.
+- **From the HIG review (2026-09-29):** the app icon is a flat PNG set (`AppIcon.appiconset`). macOS 27's layered icon with dark, clear and tinted looks needs an `AppIcon.icon` made in Icon Composer: new artwork, the owner's to make.
 - **Decided by the owner (2026-09-29):** the sidebar keeps two panes, files over the outline (one list with sections declined: the outline would scroll away under a long file list); `QLPreviewView` for file previews declined (it draws hyperref's link boxes, which no LaTeX editor shows). The rest of the review's design questions are built: see the file list and AppKit notes above.
 
 - **Rust core and web:** the core and the web's `analyzeDoc` mark an untitled heading `"(untitled)"`, which the Mac (`Analysis.untitledTitle`) and Windows (`Outline.DisplayTitle`, `Rows.Untitled`) string-match.
@@ -295,7 +296,7 @@ The editor is CodeMirror everywhere (`web/embed/editor.html`). The PDF is PDFKit
   - The window's minimum is the source and PDF's, so a narrowing window squeezes the sidebar to 144 pt, folds it, and brings it back when there's room.
   - Tiling folds it too. `setContentSize` doesn't, so the minimum test hides the sidebar first.
 - **A sidebar squeezes before it folds**, down to its minimum, and grows back as the window widens (AppKit's default). Scripted resizes (AppleScript, Return to Previous Size) don't grow it back; a drag does.
-- **Pane sizes are saved as a divider's drag resizes them,** from a synchronous `didResizeSubviews` observer while `NSApp.currentEvent` is `.leftMouseDragged`: never from a window resized in code, a collapse, a close or a quit. A live window resize is a drag too, so `saveSizes` skips `inLiveResize`. The notification's userInfo can't tell (it has a divider index on resizes and animations too), and an async notifications loop runs after the event has moved on.
+- **Pane sizes are saved as a divider's drag resizes them,** on macOS 27's `didResizeSubviews` message with `userResize`: never from a window resized in code or live, a collapse, a close or a quit.
 - **AppKit's inspector is fixed (270 pt minimum and maximum), yet its divider shows a resize cursor.** `WorkspaceController` overrides `splitView(_:effectiveRect:forDrawnRect:ofDividerAt:)` to give that divider no hit area.
 - **The inspector item is made before the area**, which opens in the room both side columns leave. Sized past the sidebar alone, the area pushed the sidebar to its minimum.
 - **The nested split view controllers answer `toggleSidebar:` and `toggleInspector:` before the window's split**, and they have neither. `WorkspaceToolbar.toolbarWillAddItem` points the system's toggles at the `WorkspaceController`.
