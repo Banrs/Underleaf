@@ -128,7 +128,8 @@ final class PDFController {
     }
 
     func documentShown() {
-        if finding { find(findText, keepingPlace: true) }
+        // The query last searched: text still being typed gets a search of its own.
+        if finding { find(query, keepingPlace: true) }
         let run = pending
         pending = []
         run.forEach { $0() }
@@ -175,32 +176,47 @@ final class SyncPDFView: PDFView {
     var onResize: () -> Void = {}
 
     override func setFrameSize(_ newSize: NSSize) {
+        // PDFKit keeps the point at the view's top, which runs on under the
+        // toolbar: at the start of the document, a new scale slid the first page
+        // under it. There it stays at the start.
+        let atStart = atDocumentStart
         super.setFrameSize(newSize)
         onResize()
-    }
-
-    /// As the web draws it (`.pdf-dark`): inverted, then turned half way round the
-    /// colour wheel so figures keep their hues. The view keeps the light appearance,
-    /// whose background and scrollers the inversion turns dark.
-    var darkPaper = false {
-        didSet {
-            guard darkPaper != oldValue else { return }
-            wantsLayer = true
-            layerUsesCoreImageFilters = true
-            appearance = darkPaper ? NSAppearance(named: .aqua) : nil
-            // The tinted under-page colour would invert to olive; a neutral near-white
-            // inverts to dark mode's under-page grey (Core Image inverts in linear light).
-            backgroundColor = darkPaper ? NSColor(srgbRed: 0.99, green: 0.99, blue: 0.99, alpha: 1)
-                                        : .underPageBackgroundColor
-            pageShadowsEnabled = !darkPaper
-            let hue = CIFilter.hueAdjust()
-            hue.angle = .pi
-            contentFilters = darkPaper ? [CIFilter.colorInvert(), hue] : []
+        if atStart, let page = document?.page(at: 0) {
+            go(to: PDFDestination(page: page, at: CGPoint(x: 0, y: page.bounds(for: displayBox).maxY)))
         }
     }
 
+    private var atDocumentStart: Bool {
+        guard let documentView, let scroll = documentView.enclosingScrollView else { return false }
+        let shown = scroll.contentView.bounds, inset = scroll.contentInsets.top
+        return documentView.isFlipped ? shown.minY <= -inset + 1 : shown.maxY >= documentView.frame.maxY + inset - 1
+    }
+
+    /// As the web draws it (`.pdf-dark`): inverted, then turned half way round the
+    /// colour wheel so figures keep their hues. Only the pages, so the view's
+    /// background and scrollers stay the window's.
+    var darkPaper = false {
+        didSet {
+            guard darkPaper != oldValue else { return }
+            pageShadowsEnabled = !darkPaper
+            paintPages()
+        }
+    }
+
+    /// Again for each document, whose pages PDFKit may put in a new view.
+    func paintPages() {
+        guard let pages = documentView else { return }
+        pages.wantsLayer = true
+        pages.layerUsesCoreImageFilters = true
+        let hue = CIFilter.hueAdjust()
+        hue.angle = .pi
+        pages.contentFilters = darkPaper ? [CIFilter.colorInvert(), hue] : []
+    }
+
     override func mouseDown(with event: NSEvent) {
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, document != nil else {
+        // Command alone of the keys held, Caps Lock aside.
+        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, document != nil else {
             super.mouseDown(with: event)
             return
         }
@@ -291,6 +307,7 @@ struct PDFRepresentable: NSViewRepresentable {
         let autoScales = view.autoScales
         let scale = view.scaleFactor
         view.document = document
+        view.paintPages()
         if autoScales { view.autoScales = true } else { view.scaleFactor = scale }
         // A reopened project's first PDF opens at the page it was left at.
         let restore = project.restorePDFPage

@@ -172,7 +172,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
 
     private enum PageMethod: String {
         case open, getDocument, currentLine, reveal, command, forget, rename
-        case setSymbols, setHostKeys, setHostFind, setFind, closeFind, setAppearance
+        case setSymbols, setHostKeys, setHostFind, setFind, closeFind, setAppearance, setTopInset
     }
 
     @discardableResult
@@ -252,6 +252,14 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         await keep(.setHostFind)
     }
 
+    /// The height of the toolbar and bars the text runs on under.
+    private var topInset: CGFloat?
+    func setTopInset(_ inset: CGFloat) async {
+        guard inset != topInset else { return }
+        topInset = inset
+        await keep(.setTopInset, ["px": inset])
+    }
+
     func setFind(_ query: FindQuery) async {
         await call(.setFind, ["q": query.dictionary])
     }
@@ -300,8 +308,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         return "rgb(\(rgb.joined(separator: " ")) / \(c.alphaComponent))"
     }
 
-    /// Keyboard focus to the text, once the web view is in a window.
+    /// Keyboard focus to the text, once the web view is in a window; never while
+    /// it's hidden under a preview, whose keys would edit a file that isn't shown.
     func focus() {
+        guard shown else { return }
         webView.window?.makeFirstResponder(webView)
     }
 
