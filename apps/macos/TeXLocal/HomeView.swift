@@ -311,10 +311,9 @@ struct NewProjectSheet: View {
 
     var body: some View {
         DialogSheet(title: "New Project", message: "Its files stay in a folder on this Mac.",
-                    action: "Create", enabled: !trimmed.isEmpty,
-                    failureTitle: "Couldn’t Create “\(trimmed)”") {
+                    action: "Create", enabled: !trimmed.isEmpty) {
             let (name, template) = (trimmed, template)
-            try await app.create(name: name, template: template)
+            Task { await app.create(name: name, template: template) }
         } fields: {
             TextField("Name", text: $name)
                 .focused($nameFocused)

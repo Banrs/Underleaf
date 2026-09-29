@@ -8,10 +8,12 @@
   min-height: 36px;
 }
 
+.pdf-find[hidden] { display: none; }
+
 /* The scroller normally reserves only the toolbar. When Find is open, reserve
    its row as well so page content and hit targets never sit underneath it. */
-.pdf-pane:has(> .pdf-find:not([hidden])) .pdf-scroll,
-.pdf-pane:has(> .pdf-find:not([hidden])) .logs {
+.pdf-pane.find-open .pdf-scroll,
+.pdf-pane.find-open .logs {
   padding-top: calc(var(--preview-toolbar-height, var(--h-toolbar)) + 36px + var(--sp-3));
 }
 
@@ -25,3 +27,4 @@
   font-size: var(--fs-small);
   line-height: var(--lh-small);
 }
+.pdf-freshness[hidden] { display: none; }

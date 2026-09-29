@@ -1,49 +1,45 @@
 import AppKit
-import SwiftUI
 import WebKit
 
 /// The maths at the caret, typeset, in the system's popover over where it
 /// starts, as the web's editor shows it: KaTeX (Resources/KaTeX, the web's
 /// build) in a web view that never takes a click or the keyboard.
-final class MathPopover {
+final class MathPopover: NSObject, WKNavigationDelegate {
     private let popover = NSPopover()
-    private let page = WebPage()
+    private let webView = PassiveWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
     private var loaded = false
     /// The maths asked for, where, and what the popover shows.
     private var wanted: (maths: MathPreview, size: CGFloat, rect: NSRect, view: NSView)?
     private var rendered: (maths: MathPreview, size: CGFloat)?
 
-    init() {
+    override init() {
+        super.init()
+        // The popover's material shows through: WebKit has no public switch for it.
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.navigationDelegate = self
         popover.behavior = .applicationDefined
-        // The popover's material shows through; not focusable, or it takes
-        // the source's keyboard as it shows.
-        popover.contentViewController = NSHostingController(rootView: WebView(page)
-            .webViewContentBackground(.hidden).allowsHitTesting(false).focusable(false))
+        popover.contentViewController = NSViewController()
+        popover.contentViewController?.view = webView
         if let folder = Bundle.main.url(forResource: "KaTeX", withExtension: nil) {
-            // A failed load leaves it unloaded: no preview.
-            _ = Task {
-                for try await _ in page.load(html: Self.html, baseURL: folder) {}
-                loaded = true
-                update()
-            }
+            webView.loadHTMLString(Self.page, baseURL: folder)
         }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded = true
+        update()
     }
 
     /// Shows `maths` at `size` points, pointing at `rect` of `view`.
     func show(_ maths: MathPreview, size: CGFloat, at rect: NSRect, of view: NSView) {
         wanted = (maths, size, rect, view)
+        // Moved only while it shows (AppKit raises otherwise).
+        if popover.isShown { popover.positioningRect = rect }
         if rendered?.maths == maths, rendered?.size == size {
-            present()
+            if !popover.isShown { popover.show(relativeTo: rect, of: view, preferredEdge: .minY) }
         } else {
             update()
         }
-    }
-
-    /// Shown, or moved while it shows. Unconditionally: `isShown` stays true
-    /// while a closed popover animates out, and a show then brings it back.
-    private func present() {
-        guard let wanted else { return }
-        popover.show(relativeTo: wanted.rect, of: wanted.view, preferredEdge: .minY)
     }
 
     func close() {
@@ -54,19 +50,20 @@ final class MathPopover {
     private func update() {
         guard loaded, let asked = wanted else { return }
         Task {
-            let box = try? await page.callJavaScript("return render(tex, display, size)",
-                arguments: ["tex": asked.maths.tex, "display": asked.maths.display, "size": asked.size]) as? [Double]
+            let box = try? await webView.callAsyncJavaScript("return render(tex, display, size)",
+                arguments: ["tex": asked.maths.tex, "display": asked.maths.display, "size": asked.size],
+                contentWorld: .page) as? [Double]
             // Superseded meanwhile, or closed.
             guard let box, box.count == 2, let wanted, wanted.maths == asked.maths, wanted.size == asked.size else { return }
             rendered = (asked.maths, asked.size)
             popover.contentSize = NSSize(width: box[0], height: box[1])
-            present()
+            if !popover.isShown { popover.show(relativeTo: wanted.rect, of: wanted.view, preferredEdge: .minY) }
         }
     }
 
     /// The typeset maths in the label colour, as wide as it is (560 pt at
     /// most, the web's), with the web tooltip's padding.
-    private static let html = """
+    private static let page = """
         <!doctype html><meta charset="utf-8">
         <link rel="stylesheet" href="katex.min.css"><script src="katex.min.js"></script>
         <style>
@@ -89,4 +86,10 @@ final class MathPopover {
           }
         </script>
         """
+}
+
+/// A web view to look at only: clicks go through it and it never has the keyboard.
+private final class PassiveWebView: WKWebView {
+    override var acceptsFirstResponder: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
