@@ -70,7 +70,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        mainWindow.workspace?.saveSizes()
         // Compiles run in their own process groups; nothing else stops them.
         Core.shared.killAll()
     }
@@ -78,13 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app is its one window, so closing it quits (and the quit saves).
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
-    }
-}
-
-extension Binding where Value == Bool {
-    /// For `fileExporter`, which takes a Bool and an item rather than an item binding.
-    init<Item: Sendable>(presenting item: Binding<Item?>) {
-        self.init(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
 }
 

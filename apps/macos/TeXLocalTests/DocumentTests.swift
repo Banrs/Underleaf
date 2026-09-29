@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import TeXLocal
 
@@ -48,10 +49,13 @@ struct OutlineTests {
 
     /// A subsection before any section has no parent: it sits flush, as does
     /// the section after it; the subsection under that section is one in.
-    @Test func depthFollowsTheNestingNotTheLevel() async throws {
+    @Test func nestingFollowsTheHeadingsNotTheirLevels() async throws {
         let outline = try await outline(
             "\\subsection{}\n\\section{First Section}\n\\subsection{Detail}\n\\subsubsection{Finer}\n\\section{Second}")
-        #expect(Outline.depths(outline) == [0, 0, 1, 2, 0])
+        let tree = Outline.tree(outline)
+        #expect(tree.map(\.item).map(Outline.displayTitle) == ["Untitled Subsection", "First Section", "Second"])
+        #expect(tree[1].children?.map(\.item.title) == ["Detail"])
+        #expect(tree[1].children?[0].children?.map(\.item.title) == ["Finer"])
     }
 
     @Test func theTreeNestsAsTheHeadingsDo() async throws {
@@ -93,5 +97,36 @@ struct FindTests {
         #expect(PDFFind.normalize("  theorem \n") == "theorem")
         #expect(PDFFind.normalize(" \t ").isEmpty)
         #expect(PDFFind.normalize(String(repeating: "a", count: 300)).count == PDFFind.maxQuery)
+    }
+}
+
+/// The PDF view's fits, off screen.
+@MainActor
+struct PDFFitTests {
+    /// Fit Height shows the whole page, its page-break margins too, and keeps it
+    /// whole as the view resizes.
+    @Test func fitHeightKeepsTheWholePageInView() throws {
+        let view = SyncPDFView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
+        view.displayMode = .singlePageContinuous
+        view.displaysPageBreaks = true
+        let image = NSImage(size: NSSize(width: 612, height: 792), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            return true
+        }
+        let document = PDFDocument()
+        document.insert(try #require(PDFPage(image: image)), at: 0)
+        view.document = document
+        let controller = PDFController()
+        controller.view = view
+        controller.fitHeight()
+        for height in [500.0, 380] {
+            view.setFrameSize(NSSize(width: 600, height: height))
+            view.layoutDocumentView()
+            // In page space, magnified by the scale.
+            let shown = try #require(view.documentView).frame.height * view.scaleFactor
+            #expect(isClose(shown, height, within: 1), "pages \(shown) in \(height)")
+            #expect(controller.fit == .height)
+        }
     }
 }
