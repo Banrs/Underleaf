@@ -583,17 +583,16 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
    there the sidebar only needs to stay out of the way. */
 .mac .sidebar { background: transparent; }
 
-.sidebar.collapsed { width: 0 !important; opacity: 0; }   /* and inert (workspace.js) */
+.sidebar.collapsed { width: 0 !important; opacity: 0; }   /* and inert (workspace-layout.js) */
 .sidebar.collapsed + .divider { display: none; }
 
-/* Preserve the kit's compact 20px desktop section band and accessories.
-   The overlay below uses larger controls for narrow/touch layouts. */
+/* Section headers share the existing 4px rhythm and 28px action targets. */
 .section-header {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   width: 100%;
-  height: 20px;
+  min-height: 36px;
   margin: 0;
   padding: 0 var(--sp-2) 0 var(--sp-3);
   color: var(--label-2);
@@ -606,8 +605,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .section-header.disclosure { margin-top: var(--sp-4); }   /* section-to-section gap */
 .section-header.disclosure .twisty { margin-left: auto; justify-content: center; }
 .section-header.disclosure:hover { color: var(--label); }
-.section-actions { display: flex; gap: 1px; }
-.section-actions .icon-btn { width: 20px; height: 20px; border-radius: var(--r-control); }
+.section-actions { display: flex; gap: var(--sp-1); }
+.section-actions .icon-btn { width: 28px; height: 28px; border-radius: var(--r-control); }
 .section-actions .icon-btn svg { width: 14px; height: 14px; }
 
 .twisty { display: inline-flex; width: 16px; flex: none; color: var(--label-3); }
@@ -1327,7 +1326,6 @@ html:not(.mac) .menu, html:not(.mac) .toast:not(.error) { background: var(--bg-r
 /* Responsive workspace: preserve the desktop preferences while space is tight.
    Classes use the shell's CSS width, so interface zoom follows the same rules. */
 .workspace-switcher { display: flex; flex: none; gap: var(--sp-1); padding: var(--sp-2); background: var(--bg-content); border-bottom: 1px solid var(--separator); }
-.workspace-switcher[hidden] { display: none; }
 .workspace-switcher .btn { flex: 1; }
 .workspace-switcher [aria-pressed="true"] { background: var(--fill-2); color: var(--label); }
 .sidebar-backdrop { position: absolute; inset: 0; z-index: 20; background: rgb(0 0 0 / 20%); }
@@ -1340,14 +1338,10 @@ html:not(.mac) .menu, html:not(.mac) .toast:not(.error) { background: var(--bg-r
 .layout-compact .workspace:not(.preview-active) > .pdf-pane { display: none; }
 .layout-compact .titlebar > .icon-btn { flex: none; }
 .layout-compact .titlebar { flex-wrap: wrap; height: auto; min-height: var(--h-titlebar); padding-block: var(--sp-1); }
-.layout-compact .window-title { flex: 1; min-width: 0; }
+.layout-compact .window-title { flex: 1; min-width: 120px; }
 .pdf-pane > .toolbar { flex-wrap: wrap; height: auto; min-height: var(--h-toolbar); row-gap: var(--sp-1); padding-block: var(--sp-2); }
 .layout-compact .pdf-pane .toolbar .spacer { display: none; }
 .divider:focus-visible, .pane-resize-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; z-index: 2; }
 .pane-resize-handle { position: absolute; inset: 0 -4px; cursor: col-resize; }
 .divider-sync::before { content: none; }
 .divider:has(.pane-resize-handle.dragging) { background: var(--accent); }
-
-.layout-overlay .section-header { height: 36px; }
-.layout-overlay .section-actions { gap: var(--sp-1); }
-.layout-overlay .section-actions .icon-btn { width: 28px; height: 28px; }
