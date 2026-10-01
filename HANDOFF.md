@@ -3,7 +3,7 @@
 ## Status (2026-10-01)
 
 - **Branch `claude/native-finish`:** a PR on `main` after PR #16 (Codex's `codex/finish-native-workflows`, merged). It keeps #16's fixes, rewrites the features it kept at their smallest, and drops the rest.
-- Last full check: TBD
+- **Last full check (2026-10-01, `claude/native-finish`):** the Mac's 64 tests in 17 suites and the CI typecheck, with no Swift warnings; `npm test` (116) and `npm run build`; `cargo fmt --check`, clippy `-D warnings` and 148 Rust tests. On screen (check copies): the toolbar glass, PDF scrolling, rebuilds and find, outline jumps and folding, the build panel, the creation sheets, Find and Replace, zoom limits; the web against `main` at every width (#15's states included).
 - **Windows is a work in progress** (the owner's). It may change in the same commit as the core or the web; CI is its only check, since it can't be built here.
 - **The native frontend study:** https://claude.ai/artifact/7ZvNe2J8nNvsG8vBxTxVVm.
 - **Owner decisions are marked "(owner's decision)".** Don't reverse one without asking.
@@ -176,7 +176,7 @@ The editor is native on the Mac (TextKit 2 over `crates/texlocal-syntax`; the Ma
 - **Toolbar:** the zoom group shrinking as the toolbar runs short (owner's decision to defer; to try: `NSToolbarItemGroup`'s segmented constructor with `controlRepresentation = .automatic`, keeping the hairlines). A Feedback on the inspector's section ending half a point inside the window (Gotchas › Split view), shown by a plain AppKit scroll view as the last column before an inspector.
 - **The app icon** is a flat PNG set; macOS 27's layered icon (dark, clear, tinted) needs an `AppIcon.icon` from Icon Composer: new artwork, the owner's to make.
 - **The native editor:** the web could run `texlocal-syntax` through wasm and drop its copies (the fixtures keep them equal meanwhile). One caret: typing over several selections replaces the first. Quotes aren't paired (LaTeX's are two backticks and two apostrophes). The session (open files, undo, saves) stays in each host until a second native host would share it.
-- **Untitled headings:** the core and `analyzeDoc` send `"(untitled)"`, which the Mac (`Outline.untitledTitle`) and Windows (`Outline.DisplayTitle`, `Rows.Untitled`) string-match. The fix: an empty title (the fixture, `analyze.rs`, `state.js`), each client naming it by its kind; the web shows the title as it comes. Windows' side must change in the same commit.
+- **Untitled headings:** the core and `analyzeDoc` send `"(untitled)"`, which the Mac (`Analysis.untitledTitle`) and Windows (`Outline.DisplayTitle`, `Rows.Untitled`) string-match. The fix: an empty title (the fixture, `analyze.rs`, `state.js`), each client naming it by its kind; the web shows the title as it comes. Windows' side must change in the same commit.
 - **Core and build:**
   - The root `Cargo.toml`'s `[profile.release.build-override] strip = false` is justified by "a macOS 26.0 target", but the Mac app targets 27.0: recheck whether it's still needed.
   - `CoreError.status` (`error.rs`) reaches no UI decision: the browser client uses it only as a fallback message, and Tauri drops it.
@@ -254,7 +254,8 @@ The editor is native on the Mac (TextKit 2 over `crates/texlocal-syntax`; the Ma
 - **In a test, a file's undo steps are one group:** `groupsByEvent` closes a group only as the run loop turns. Check one step per opened file.
 
 **PDF**
-- **PDFKit is left to itself:** no insets of the app's round its fit-width layout. A rebuild goes back to `currentDestination`; `loadDocument` hides hyperref's boxes.
+- **PDFKit is left to itself:** no insets of the app's round its fit-width layout. `loadDocument` hides hyperref's boxes.
+- **A rebuild goes back to `SyncPDFView.shownDestination`,** the point under the toolbar and find bar, where `go(to:)` puts a destination. `currentDestination` is the view's top, behind them, so a round trip through it moved the pages down by their height on every build.
 - **The pages keep PDFKit's own margins** (set ones scroll the pages on every resize step). They scale with the page, so Fit Height counts them, and PDFView keeps a set scale as it resizes, so `SyncPDFView.onResize` fits the height again.
 - **Command-click in the PDF jumps to the source,** as in the Mac's TeX apps; a double-click stays PDFKit's word selection. The web and Windows viewers use a double-click.
 - **Dark paper is PDFView's `draw(_:to:)` (`drawPage:toContext:`),** which PDFKit calls per tile on its tile queue: the override is `nonisolated` (a main-actor one crashes) and reads the paper from an `Atomic`. Filters on `documentView` render at one pixel per page point, soft over 50% zoom.

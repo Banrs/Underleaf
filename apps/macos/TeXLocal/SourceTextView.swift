@@ -42,9 +42,7 @@ final class SourceTextView: FindPassingTextView, NSTextStorageDelegate {
 
     // MARK: edits reach the core
 
-    /// The range the text view is about to change, which the storage's
-    /// edited range runs past: that takes in the attributes it fixes, to the
-    /// paragraph's end.
+    /// The range the text view is about to change; the storage's edited range runs past it.
     private var changing: NSRange?
 
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
@@ -129,7 +127,9 @@ final class SourceTextView: FindPassingTextView, NSTextStorageDelegate {
         let width = (CGFloat(lineCountDigits) * digit + 16).rounded(.up)
         guard width != gutterWidth else { return }
         gutterWidth = width
-        setFrameSize(frame.size)
+        // The view sizes its container, less the inset either side: the gutter and
+        // 4 pt, and 8 pt at the end, shared out.
+        textContainerInset.width = (textContainerOrigin.x + 8) / 2
         needsDisplay = true
     }
 
@@ -138,11 +138,39 @@ final class SourceTextView: FindPassingTextView, NSTextStorageDelegate {
         NSPoint(x: gutterWidth + 4, y: textContainerInset.height)
     }
 
+    // The top paragraph stays put: TextKit 2 keeps the offset, over heights a new width re-estimates (27.2).
     override func setFrameSize(_ size: NSSize) {
-        super.setFrameSize(size)
-        let width = max(0, size.width - textContainerOrigin.x - 8)
-        if textContainer?.size.width != width {
-            textContainer?.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+        guard size.width != frame.width else { return super.setFrameSize(size) }
+        keepingTopLine { super.setFrameSize(size) }
+    }
+
+    /// A live resize wraps the lines again as it ends.
+    override func viewDidEndLiveResize() {
+        keepingTopLine { super.viewDidEndLiveResize() }
+    }
+
+    private func keepingTopLine(_ change: () -> Void) {
+        // From the fragments last laid out: asked by point, TextKit answers from its new estimates.
+        guard let clip = enclosingScrollView?.contentView,
+              let top = fragments.first(where: { $0.fragment.layoutFragmentFrame.maxY + textContainerOrigin.y > clip.bounds.minY + clip.contentInsets.top })?.fragment
+        else { return change() }
+        let offset = top.layoutFragmentFrame.minY + textContainerOrigin.y - clip.bounds.minY
+        change()
+        scroll(top.rangeInElement.location) { $0.minY - offset }
+    }
+
+    /// Scrolls to where `y` puts the clip for the location's paragraph (its frame in the view),
+    /// laying out only that paragraph, in two passes; only in a window (27.2).
+    func scroll(_ location: any NSTextLocation, to y: (NSRect) -> CGFloat) {
+        guard let manager = textLayoutManager, let scroll = enclosingScrollView, window != nil else { return }
+        let clip = scroll.contentView
+        for _ in 0..<2 {
+            manager.ensureLayout(for: NSTextRange(location: location))
+            guard let fragment = manager.textLayoutFragment(for: location) else { return }
+            let origin = NSPoint(x: 0, y: y(fragment.layoutFragmentFrame.offsetBy(dx: 0, dy: textContainerOrigin.y)))
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+            scroll.reflectScrolledClipView(clip)
+            manager.textViewportLayoutController.layoutViewport()
         }
     }
 
