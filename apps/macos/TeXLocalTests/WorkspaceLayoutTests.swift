@@ -299,28 +299,26 @@ final class WorkspaceLayoutTests {
         #expect(zoom.label(forSegment: 1) == workspace.pdf.zoomLabel)
     }
 
-    /// Format, Math and Insert share a capsule, as do the PDF and Inspector toggles. Share is
-    /// in Customize Toolbar only: File › Share has it.
+    /// Format, Math and Insert sit side by side, which shares a capsule, as Notes' tools do; the
+    /// PDF and Inspector toggles are a group. Share is in Customize Toolbar only: File › Share has it.
     @Test func theToolbarGroupsItsTools() throws {
         let toolbar = try #require(open().toolbar), bar = toolbar.toolbar
         let shown = toolbar.toolbarDefaultItemIdentifiers(bar)
-        #expect(shown.contains(.formatMathInsert) && shown.contains(.pdfInspector) && !shown.contains(.share))
+        let format = try #require(shown.firstIndex(of: .format))
+        #expect(Array(shown[format...].prefix(3)) == [.format, .math, .insert])
+        #expect(shown.contains(.pdfInspector) && !shown.contains(.share))
         #expect(toolbar.toolbarAllowedItemIdentifiers(bar).contains(.share))
-        let items = { (id: NSToolbarItem.Identifier) in
-            (toolbar.toolbar(bar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: true) as? NSToolbarItemGroup)?
-                .subitems.map(\.itemIdentifier)
-        }
-        #expect(items(.formatMathInsert) == [.format, .math, .insert])
-        #expect(items(.pdfInspector) == [.togglePDF, .inspectorToggle])
+        let group = toolbar.toolbar(bar, itemForItemIdentifier: .pdfInspector, willBeInsertedIntoToolbar: true) as? NSToolbarItemGroup
+        #expect(group?.subitems.map(\.itemIdentifier) == [.togglePDF, .inspectorToggle])
     }
 
-    /// The grouped items follow the window: Format, Math and Insert are off outside LaTeX, and
-    /// so are their menus' items, which the overflow menu opens either way; the toggles' help
-    /// says what they'll do, and the Inspector's shows the window's inspector.
+    /// The editing tools and the toggles follow the window: Format, Math and Insert are off outside
+    /// LaTeX, and so are their menus' items, which the overflow menu opens either way; the toggles'
+    /// help says what they'll do, and the Inspector's shows the window's inspector.
     @Test func theGroupedItemsFollowTheWindow() async throws {
         let workspace = open(), project = workspace.project
-        let subitems = try showToolbar(workspace).items.compactMap { $0 as? NSToolbarItemGroup }.flatMap(\.subitems)
-        let item = { (id: NSToolbarItem.Identifier) in try #require(subitems.first { $0.itemIdentifier == id }) }
+        let items = try showToolbar(workspace).items.flatMap { [$0] + (($0 as? NSToolbarItemGroup)?.subitems ?? []) }
+        let item = { (id: NSToolbarItem.Identifier) in try #require(items.first { $0.itemIdentifier == id }) }
         let editing = try [NSToolbarItem.Identifier.format, .math, .insert].map(item)
         let format = try #require((editing[0] as? NSMenuToolbarItem)?.menu)
         let bold = { format.update(); return format.item(withTitle: MenuCommand.editBold.title)?.isEnabled }
@@ -357,8 +355,8 @@ final class WorkspaceLayoutTests {
         try await waitUntil { fitWidth() == true }
     }
 
-    /// A narrowing window overflows the least-used items first: Zoom, then Format, Math and
-    /// Insert; Back, Compile and the toggles stay down to the window's minimum.
+    /// A narrowing window overflows the least-used items first: Zoom, then Insert, Math and
+    /// Format; Back, Compile and the toggles stay down to the window's minimum.
     @Test func theToolbarOverflowsTheLeastUsedFirst() async throws {
         let workspace = open(sidebar: false)
         let window = try #require(window), toolbar = try showToolbar(workspace)
@@ -369,21 +367,39 @@ final class WorkspaceLayoutTests {
             let shown = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
             left += toolbar.items.map(\.itemIdentifier).filter { !shown.contains($0) && !left.contains($0) }
         }
-        #expect(left.filter { !$0.rawValue.hasPrefix("NSToolbar") } == [.zoom, .formatMathInsert])
+        #expect(left.filter { !$0.rawValue.hasPrefix("NSToolbar") } == [.zoom, .insert, .math, .format])
         #expect(!left.contains(.toggleSidebar))
     }
 
-    /// Zoom out | scale | zoom in, the scale in tabular digits whatever font the toolbar gives
-    /// the control, so the capsule keeps its width as the scale changes.
-    @Test func theZoomControlKeepsItsSegmentsAndWidth() throws {
-        let workspace = open()
+    /// Zoom out | scale | zoom in, one width from the PDFView's smallest scale to its largest, as
+    /// a pop-up keeps its widest item's, and the same before the first PDF.
+    @Test func theZoomControlKeepsItsSegmentsAndWidth() async throws {
+        let workspace = open(), pdf = workspace.pdf
         let zoom = try #require(showToolbar(workspace).items.first { $0.itemIdentifier == .zoom }?.view as? NSSegmentedControl)
         window?.layoutIfNeeded()
         #expect(zoom.segmentCount == 3 && zoom.image(forSegment: 0) != nil && zoom.image(forSegment: 2) != nil)
-        #expect(zoom.label(forSegment: 1) == workspace.pdf.zoomLabel)
-        let font = try #require(zoom.font)
-        let width = { (label: String) in NSAttributedString(string: label, attributes: [.font: font]).size().width }
-        #expect(width("111%") == width("888%"))
+        let width = zoom.intrinsicContentSize.width
+        let page = NSTextView(frame: NSRect(x: 0, y: 0, width: 612, height: 792))
+        workspace.project.pdfURL = FileManager.default.temporaryDirectory.appending(path: "main.pdf")
+        pdf.show(try #require(PDFDocument(data: page.dataWithPDF(inside: page.bounds))))
+        // Fitted to the column once it has its width.
+        try await waitUntil { pdf.zoomLabel != "100%" }
+        // A document keeps the cap: three digits at most.
+        #expect(pdf.widestZoomLabel == "999%")
+        for scale in [pdf.view.minScaleFactor, 0.5, 0.95, 1, pdf.view.maxScaleFactor] {
+            pdf.setScale(scale)
+            try await waitUntil { abs(pdf.scale - scale) < 0.001 && zoom.label(forSegment: 1) == pdf.zoomLabel } state: {
+                "\(pdf.scale), toolbar \(zoom.label(forSegment: 1) ?? "")"
+            }
+            window?.layoutIfNeeded()
+            #expect(zoom.intrinsicContentSize.width == width, "\(pdf.zoomLabel)")
+        }
+        // Zoom In stops there.
+        pdf.setScale(9.5)
+        try await waitUntil { pdf.zoomLabel == "950%" }
+        pdf.zoom(in: true)
+        try await waitUntil { pdf.zoomLabel != "950%" }
+        #expect(pdf.zoomLabel == "999%")
     }
 }
 
