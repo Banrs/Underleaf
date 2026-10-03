@@ -79,6 +79,14 @@ final class WorkspaceLayoutTests {
         guard !view.isHidden else { return [] }
         return [view as? NSOutlineView].compactMap(\.self) + view.subviews.flatMap(lists)
     }
+    /// The workspace's toolbar in its window, its layout not saved over the app's.
+    private func showToolbar(_ workspace: WorkspaceController) throws -> NSToolbar {
+        let window = try #require(window)
+        let toolbar = workspace.toolbar.toolbar
+        toolbar.autosavesConfiguration = false
+        window.toolbar = toolbar
+        return toolbar
+    }
     private func width(_ item: NSSplitViewItem) -> CGFloat { pane(item).frame.width }
     private func height(_ item: NSSplitViewItem) -> CGFloat { pane(item).frame.height }
 
@@ -272,7 +280,7 @@ final class WorkspaceLayoutTests {
     @Test func theZoomLabelFollowsThePDFInTheSamePass() async throws {
         let workspace = open()
         let window = try #require(window)
-        window.toolbar = workspace.toolbar.toolbar
+        _ = try showToolbar(workspace)
         let page = NSTextView(frame: NSRect(x: 0, y: 0, width: 612, height: 792))
         page.string = "Introduction"
         // The pane shows the PDF's view once the project has one.
@@ -289,6 +297,93 @@ final class WorkspaceLayoutTests {
         window.layoutIfNeeded()
         #expect(workspace.pdf.zoomLabel != label)
         #expect(zoom.label(forSegment: 1) == workspace.pdf.zoomLabel)
+    }
+
+    /// Format, Math and Insert share a capsule, as do the PDF and Inspector toggles. Share is
+    /// in Customize Toolbar only: File › Share has it.
+    @Test func theToolbarGroupsItsTools() throws {
+        let toolbar = try #require(open().toolbar), bar = toolbar.toolbar
+        let shown = toolbar.toolbarDefaultItemIdentifiers(bar)
+        #expect(shown.contains(.formatMathInsert) && shown.contains(.pdfInspector) && !shown.contains(.share))
+        #expect(toolbar.toolbarAllowedItemIdentifiers(bar).contains(.share))
+        let items = { (id: NSToolbarItem.Identifier) in
+            (toolbar.toolbar(bar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: true) as? NSToolbarItemGroup)?
+                .subitems.map(\.itemIdentifier)
+        }
+        #expect(items(.formatMathInsert) == [.format, .math, .insert])
+        #expect(items(.pdfInspector) == [.togglePDF, .inspectorToggle])
+    }
+
+    /// The grouped items follow the window: Format, Math and Insert are off outside LaTeX, and
+    /// so are their menus' items, which the overflow menu opens either way; the toggles' help
+    /// says what they'll do, and the Inspector's shows the window's inspector.
+    @Test func theGroupedItemsFollowTheWindow() async throws {
+        let workspace = open(), project = workspace.project
+        let subitems = try showToolbar(workspace).items.compactMap { $0 as? NSToolbarItemGroup }.flatMap(\.subitems)
+        let item = { (id: NSToolbarItem.Identifier) in try #require(subitems.first { $0.itemIdentifier == id }) }
+        let editing = try [NSToolbarItem.Identifier.format, .math, .insert].map(item)
+        let format = try #require((editing[0] as? NSMenuToolbarItem)?.menu)
+        let bold = { format.update(); return format.item(withTitle: MenuCommand.editBold.title)?.isEnabled }
+        project.openPath = "refs.bib"
+        #expect(editing.allSatisfy { !$0.isEnabled })
+        try await waitUntil { bold() == false }
+        project.openPath = "main.tex"
+        #expect(editing.allSatisfy { $0.isEnabled })
+        try await waitUntil { bold() == true }
+
+        let pdf = try item(.togglePDF), inspector = try item(.inspectorToggle)
+        #expect(pdf.toolTip == "Hide PDF" && inspector.toolTip == "Show Inspector")
+        workspace.app.showPDF = false
+        #expect(pdf.toolTip == "Show PDF")
+        NSApp.sendAction(try #require(inspector.action), to: inspector.target, from: inspector)
+        try await waitUntil { workspace.app.inspectorVisible && !workspace.inspectorItem.isCollapsed }
+        #expect(inspector.toolTip == "Hide Inspector")
+    }
+
+    /// Off in the toolbar, off in its overflow menu: Share, which the menu asks, and Zoom's
+    /// scales, under a submenu that stays available (HIG, Menus).
+    @Test func theOverflowMenuFollowsTheItems() async throws {
+        let workspace = open(), toolbar = try #require(workspace.toolbar), bar = toolbar.toolbar
+        let share = try #require(toolbar.toolbar(bar, itemForItemIdentifier: .share, willBeInsertedIntoToolbar: true))
+        let scales = try #require(toolbar.toolbar(bar, itemForItemIdentifier: .zoom, willBeInsertedIntoToolbar: true)?
+            .menuFormRepresentation?.submenu)
+        let fitWidth = { scales.update(); return scales.item(withTitle: "Fit Width")?.isEnabled }
+        // The overflow menu's own item for Share, which AppKit's validation turns on whatever the item's state.
+        let overflow = NSMenuItem(title: "Share…", action: Selector(("_simpleOverflowMenuItemClicked:")), keyEquivalent: "")
+        // No PDF yet.
+        #expect(!share.isEnabled && !share.validateMenuItem(overflow))
+        try await waitUntil { fitWidth() == false }
+        workspace.project.pdfURL = FileManager.default.temporaryDirectory.appending(path: "main.pdf")
+        try await waitUntil { fitWidth() == true }
+    }
+
+    /// A narrowing window overflows the least-used items first: Zoom, then Format, Math and
+    /// Insert; Back, Compile and the toggles stay down to the window's minimum.
+    @Test func theToolbarOverflowsTheLeastUsedFirst() async throws {
+        let workspace = open(sidebar: false)
+        let window = try #require(window), toolbar = try showToolbar(workspace)
+        var left: [NSToolbarItem.Identifier] = []
+        for width in stride(from: Self.size.width, through: ColumnMetrics.contentMinimum.width, by: -5) {
+            window.setContentSize(NSSize(width: width, height: Self.size.height))
+            window.layoutIfNeeded()
+            let shown = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
+            left += toolbar.items.map(\.itemIdentifier).filter { !shown.contains($0) && !left.contains($0) }
+        }
+        #expect(left.filter { !$0.rawValue.hasPrefix("NSToolbar") } == [.zoom, .formatMathInsert])
+        #expect(!left.contains(.toggleSidebar))
+    }
+
+    /// Zoom out | scale | zoom in, the scale in tabular digits whatever font the toolbar gives
+    /// the control, so the capsule keeps its width as the scale changes.
+    @Test func theZoomControlKeepsItsSegmentsAndWidth() throws {
+        let workspace = open()
+        let zoom = try #require(showToolbar(workspace).items.first { $0.itemIdentifier == .zoom }?.view as? NSSegmentedControl)
+        window?.layoutIfNeeded()
+        #expect(zoom.segmentCount == 3 && zoom.image(forSegment: 0) != nil && zoom.image(forSegment: 2) != nil)
+        #expect(zoom.label(forSegment: 1) == workspace.pdf.zoomLabel)
+        let font = try #require(zoom.font)
+        let width = { (label: String) in NSAttributedString(string: label, attributes: [.font: font]).size().width }
+        #expect(width("111%") == width("888%"))
     }
 }
 

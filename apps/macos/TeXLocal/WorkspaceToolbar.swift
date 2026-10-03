@@ -5,6 +5,8 @@ extension NSToolbarItem.Identifier {
     static let back = Self("back")
     static let undo = Self("undo")
     static let redo = Self("redo")
+    /// Format, Math and Insert in one capsule.
+    static let formatMathInsert = Self("formatMathInsert")
     static let format = Self("sectionLevel")
     static let bold = Self("bold")
     static let italic = Self("italic")
@@ -15,16 +17,24 @@ extension NSToolbarItem.Identifier {
     static let zoom = Self("zoom")
     static let share = Self("share")
     static let compile = Self("compile")
+    /// The PDF and Inspector toggles in one capsule.
+    static let pdfInspector = Self("pdfInspector")
     static let togglePDF = Self("togglePDF")
+    /// The app's own: the system's Inspector toggle draws blank inside a group (27.2).
+    static let inspectorToggle = Self("inspectorToggle")
 
     static func template(_ template: Template) -> Self { Self("template." + template.title) }
 }
 
 /// Pane-aligned tools, with PDF tools following the source/PDF divider and window toggles trailing.
-/// Editing tools and Share overflow before Zoom; Compile and window toggles take priority.
+/// Related tools share a capsule, as Pages groups its own (HIG, Toolbars), and a group moves and
+/// overflows as one. Items overflow from the least used in TeX editors: Zoom, then the editing
+/// tools (equal priorities leave from the right), then Back, and Compile and the toggles last.
 final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePickerToolbarItemDelegate,
                               NSToolbarItemValidation, NSMenuItemValidation {
-    let toolbar = NSToolbar(identifier: "Workspace")
+    /// Renamed with the groups: a layout saved under "Workspace" lists the separate items,
+    /// which would come back ungrouped.
+    let toolbar = NSToolbar(identifier: "Workspace 2")
     private let app: AppModel
     private let project: ProjectModel
     private var pdf: PDFController { project.pdf }
@@ -52,13 +62,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
     // ---------- items ----------
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .back, .flexibleSpace, .format, .math, .insert,
-         .pdfSeparator, .zoom, .share, .flexibleSpace, .compile,
-         .inspectorTrackingSeparator, .flexibleSpace, .togglePDF, .toggleInspector]
+        [.toggleSidebar, .sidebarTrackingSeparator, .back, .flexibleSpace, .formatMathInsert,
+         .pdfSeparator, .zoom, .flexibleSpace, .compile,
+         .inspectorTrackingSeparator, .flexibleSpace, .pdfInspector]
     }
 
+    /// Share is here only: File › Share has it.
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.undo, .redo, .format, .bold, .italic, .math, .insert]
+        [.undo, .redo, .formatMathInsert, .bold, .italic]
             + Self.buttonTemplates.map(NSToolbarItem.Identifier.template)
             + [.zoom, .share, .space, .flexibleSpace]
             + toolbarImmovableItemIdentifiers(toolbar)
@@ -67,14 +78,13 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
     private static let buttonTemplates = (referenceTemplates + insertTemplates + listTemplates).filter { $0.symbol != nil }
 
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
-        [.toggleSidebar, .sidebarTrackingSeparator, .back, .pdfSeparator, .compile, .togglePDF,
-         .inspectorTrackingSeparator, .toggleInspector]
+        [.toggleSidebar, .sidebarTrackingSeparator, .back, .pdfSeparator, .compile,
+         .inspectorTrackingSeparator, .pdfInspector]
     }
 
-    /// The system's toggles go to the window's split, not the nested ones, which would answer first.
+    /// The system's toggle goes to the window's split, not the nested ones, which would answer first.
     func toolbarWillAddItem(_ notification: Notification) {
-        guard let item = notification.userInfo?["item"] as? NSToolbarItem,
-              [.toggleSidebar, .toggleInspector].contains(item.itemIdentifier) else { return }
+        guard let item = notification.userInfo?["item"] as? NSToolbarItem, item.itemIdentifier == .toggleSidebar else { return }
         item.target = workspace
     }
 
@@ -95,26 +105,26 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             item = button(id, "Redo", "arrow.uturn.forward", Selector(("redo:")))
             item.target = nil
             item.visibilityPriority = .low
-        case .format:
-            item = formatItem()
+        case .formatMathInsert:
+            item = group(id, "Format/Math/Insert", [
+                formatItem(),
+                menuItem(.math, "Math", "radicand.squareroot", MathMenuItems(project: project, inlineMath: inlineMath)),
+                menuItem(.insert, "Insert", "plus", InsertMenuItems(project: project)),
+            ])
+            item.visibilityPriority = .low
         case .bold:
             item = button(id, MenuCommand.editBold.title, "bold", #selector(bold))
             item.visibilityPriority = .low
         case .italic:
             item = button(id, MenuCommand.editItalic.title, "italic", #selector(italic))
             item.visibilityPriority = .low
-        case .math:
-            item = menuItem(id, "Math", "radicand.squareroot",
-                            NSHostingMenu(rootView: MathMenuItems(project: project, inlineMath: inlineMath)))
-        case .insert:
-            item = menuItem(id, "Insert", "plus", NSHostingMenu(rootView: InsertMenuItems(project: project)))
         case .pdfSeparator:
             guard let split = workspace?.columns.splitView else { return nil }
             return NSTrackingSeparatorToolbarItem(identifier: id, splitView: split, dividerIndex: 0)
         case .zoom:
             item = zoomItem()
         case .share:
-            let share = NSSharingServicePickerToolbarItem(itemIdentifier: id)
+            let share = ShareItem(itemIdentifier: id)
             share.delegate = self
             share.toolTip = "Share PDF"
             share.visibilityPriority = .low
@@ -131,9 +141,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             item.menuFormRepresentation = form
             item.style = .prominent
             item.visibilityPriority = .high
-        case .togglePDF:
+        case .pdfInspector:
             // A document's symbol: the PDF is the source's peer, not a sidebar or an inspector.
-            item = button(id, "PDF", "richtext.page", #selector(togglePDF))
+            let pdfToggle = button(.togglePDF, MenuCommand.viewTogglePdf.title, "richtext.page", #selector(togglePDF))
+            // The system toggle's symbol and action, to the window's split.
+            let inspectorToggle = button(.inspectorToggle, MenuCommand.viewToggleInspector.title, "sidebar.right",
+                                         #selector(NSSplitViewController.toggleInspector(_:)))
+            inspectorToggle.target = workspace
+            item = group(id, "PDF/Inspector", [pdfToggle, inspectorToggle])
             item.visibilityPriority = .high
         default:
             guard let template = Self.buttonTemplates.first(where: { .template($0) == id }),
@@ -142,12 +157,18 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             item.visibilityPriority = .low
         }
         // Plain buttons and their overflow copies validate through their targets.
-        // Other controls take their state from the models (`apply`).
-        if (item.target !== self && ![.undo, .redo].contains(id)) || item.view != nil {
+        // Other controls take their state from the models (`configure`).
+        for item in Self.withSubitems(item)
+        where (item.target !== self && ![.undo, .redo].contains(item.itemIdentifier)) || item.view != nil {
             item.autovalidates = false
         }
-        if flag { configure(item, state) }
+        if flag { Self.withSubitems(item).forEach { configure($0, state) } }
         return item
+    }
+
+    /// An item and, for a group, its items, which the toolbar doesn't list.
+    private static func withSubitems(_ item: NSToolbarItem) -> [NSToolbarItem] {
+        [item] + ((item as? NSToolbarItemGroup)?.subitems ?? [])
     }
 
     private func symbol(_ name: String, _ description: String) -> NSImage? {
@@ -169,7 +190,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
     private func zoomItem() -> NSToolbarItem {
         let form = NSMenuItem(title: "Zoom", action: nil, keyEquivalent: "")
         form.image = symbol("plus.magnifyingglass", "Zoom")
-        let menu = NSHostingMenu(rootView: Group { [app, project, pdf] in
+        let menu = NSHostingMenu(rootView: ToolbarMenuItems(isEnabled: { [project] in project.hasPDF }) { [app, project, pdf] in
             // The menu bar's items carry the shortcuts.
             ForEach([MenuCommand.viewZoomIn, .viewZoomOut], id: \.self) { command in
                 Button(command.title) { app.perform(command, on: project) }
@@ -179,11 +200,13 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             ScaleMenuItems(pdf: pdf)
         })
         form.submenu = menu
-        let control = NSSegmentedControl(images: [symbol("minus.magnifyingglass", "Zoom Out"), NSImage(),
-                                                  symbol("plus.magnifyingglass", "Zoom In")].compactMap(\.self),
-                                         trackingMode: .momentary, target: nil, action: nil)
+        // Three segments whatever the symbols: `zoom` reads them by index.
+        let control = ZoomControl()
+        control.segmentCount = 3
+        control.trackingMode = .momentary
         control.addTarget(self, action: #selector(zoom(_:)), for: .primaryActionTriggered)
-        control.setImage(nil, forSegment: 1)
+        control.setImage(symbol("minus.magnifyingglass", "Zoom Out"), forSegment: 0)
+        control.setImage(symbol("plus.magnifyingglass", "Zoom In"), forSegment: 2)
         control.setLabel(pdf.zoomLabel, forSegment: 1)
         control.setMenu(NSHostingMenu(rootView: ScaleMenuItems(pdf: pdf)), forSegment: 1)
         control.setShowsMenuIndicator(true, forSegment: 1)
@@ -195,28 +218,42 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
         item.label = "Zoom"
         item.view = control
         item.menuFormRepresentation = form
-        return item
-    }
-
-    private func menuItem(_ id: NSToolbarItem.Identifier, _ title: String, _ image: String,
-                          _ menu: NSMenu) -> NSMenuToolbarItem {
-        let item = NSMenuToolbarItem(itemIdentifier: id)
-        item.label = title
-        item.toolTip = title
-        item.image = symbol(image, title)
-        item.menu = menu
         item.visibilityPriority = .low
         return item
     }
 
+    /// An editing menu, off with its items outside LaTeX (`configure`).
+    private func menuItem(_ id: NSToolbarItem.Identifier, _ title: String, _ image: String,
+                          _ items: some View) -> NSMenuToolbarItem {
+        let item = NSMenuToolbarItem(itemIdentifier: id)
+        item.label = title
+        item.toolTip = title
+        item.image = symbol(image, title)
+        item.menu = NSHostingMenu(rootView: ToolbarMenuItems(isEnabled: { [project] in project.isLaTeX }) { items })
+        // No chevrons: with them, the group draws a capsule for each menu (27.2); without, one
+        // for all three, as Pages' insert tools.
+        item.showsIndicator = false
+        return item
+    }
+
     private func formatItem() -> NSToolbarItem {
-        menuItem(.format, "Format", "textformat", NSHostingMenu(rootView: Group { [app, project] in
+        menuItem(.format, "Format", "textformat", Group { [app, project] in
             ForEach([MenuCommand.editBold, .editItalic], id: \.self) { command in
                 Button(command.title) { app.perform(command, on: project) }
             }
             Divider()
             SectionLevelItems(project: project)
-        }))
+        })
+    }
+
+    /// One capsule for its items. Unlabelled, it shows their labels, and the overflow menu
+    /// lists their menus at its top level; a group's label would nest them a menu down.
+    private func group(_ id: NSToolbarItem.Identifier, _ paletteLabel: String,
+                       _ items: [NSToolbarItem]) -> NSToolbarItemGroup {
+        let group = NSToolbarItemGroup(itemIdentifier: id)
+        group.subitems = items
+        group.paletteLabel = paletteLabel
+        return group
     }
 
     /// Inline Math for the toolbar's menus; the menu bar's carries the shortcut.
@@ -236,6 +273,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
         let compiling: Bool
         let canCompile: Bool
         let pdfTitle: String
+        let inspectorTitle: String
     }
 
     private var state: State {
@@ -243,7 +281,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
               hasPDF: project.hasPDF, showsPDF: app.showPDF,
               zoomLabel: pdf.zoomLabel, canZoomIn: pdf.canZoomIn, canZoomOut: pdf.canZoomOut,
               compiling: project.compiling, canCompile: canCompile,
-              pdfTitle: app.title(.viewTogglePdf, on: project))
+              pdfTitle: app.title(.viewTogglePdf, on: project),
+              inspectorTitle: app.title(.viewToggleInspector, on: project))
     }
 
     /// Applies the state as it changes, in the same pass. A column resizing refits the PDF
@@ -255,7 +294,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             MainActor.assumeIsolated { self?.watch() }
         }
         guard state != applied else { return }
-        for item in toolbar.items { configure(item, state, from: applied) }
+        for item in toolbar.items.flatMap(Self.withSubitems) { configure(item, state, from: applied) }
         applied = state
     }
 
@@ -270,11 +309,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             if changed(\.isLaTeX) { item.isEnabled = state.isLaTeX }
         case .zoom:
             let control = item.view as? NSSegmentedControl
-            if changed(\.zoomLabel) {
-                // Reapply tabular digits during updates; otherwise Share shifts with the scale.
-                if let font = control?.font { control?.font = .monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular) }
-                control?.setLabel(state.zoomLabel, forSegment: 1)
-            }
+            if changed(\.zoomLabel) { control?.setLabel(state.zoomLabel, forSegment: 1) }
             if changed(\.hasPDF) || changed(\.canZoomOut) { control?.setEnabled(state.hasPDF && state.canZoomOut, forSegment: 0) }
             if changed(\.hasPDF) {
                 control?.setEnabled(state.hasPDF, forSegment: 1)
@@ -295,6 +330,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
             if changed(\.canCompile) { item.isEnabled = state.canCompile }
         case .togglePDF:
             if changed(\.pdfTitle) { item.toolTip = state.pdfTitle }
+        case .inspectorToggle:
+            if changed(\.inspectorTitle) { item.toolTip = state.inspectorTitle }
         default:
             break
         }
@@ -346,6 +383,34 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate, NSSharingServicePicke
 
     func items(for pickerToolbarItem: NSSharingServicePickerToolbarItem) -> [Any] {
         project.pdfURL.map { [$0] } ?? []
+    }
+}
+
+/// Share, off in the overflow menu as in the toolbar: the menu asks the item, and AppKit's
+/// answer for it ignores `isEnabled` (27.2).
+private final class ShareItem: NSSharingServicePickerToolbarItem {
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        isEnabled && super.validateMenuItem(menuItem)
+    }
+}
+
+/// Zoom's segments, whose percentage keeps tabular digits in whatever font the toolbar gives
+/// it as it sizes the control: otherwise the capsule, and the items after it, move with the scale.
+private final class ZoomControl: NSSegmentedControl {
+    override var font: NSFont? {
+        get { super.font }
+        set { super.font = newValue.map { .monospacedDigitSystemFont(ofSize: $0.pointSize, weight: .regular) } }
+    }
+}
+
+/// A toolbar menu's items, off while its item is: the overflow menu still opens the menu,
+/// which stays available with its items dimmed (HIG, Menus).
+private struct ToolbarMenuItems<Content: View>: View {
+    let isEnabled: () -> Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content().disabled(!isEnabled())
     }
 }
 
