@@ -4,7 +4,7 @@
 
 Work is consolidated on `main`. All 13 other local branches were verified as
 ancestors and pruned. GitHub `main` was fast-forwarded to the verified implementation
-commit `409d83f`; the three merged remote branches and their stale tracking references
+commit `dcfbc15`; the three merged remote branches and their stale tracking references
 were then removed. Only `main` remains locally and on GitHub. Existing detached
 Claude worktrees were left alone, and no commit history was discarded.
 
