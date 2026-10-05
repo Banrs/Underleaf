@@ -14,12 +14,35 @@ Claude worktrees were left alone, and no commit history was discarded.
   TextKit rendering attributes now supply fragment colours without editing text
   storage or forcing viewport restoration for colour-only updates. Visible fragments
   are refreshed when the theme or appearance changes.
-- The build header is a bottom accessory of the source/PDF columns. It uses
-  SwiftUI's system toolbar material across its full width. An accessory effect
-  preference alone did not diffuse the source text behind this nested header.
-- With the panel closed, source/PDF extend under the clear bottom status bar and
-  its native soft scroll edge. With the panel open, its contents stop above the
-  solid status strip. Status reservation lasts until collapse completes.
+- The build header is a bottom accessory of the source/PDF columns with AppKit's
+  automatic scroll edge, no material of its own. It's built visible and hidden once
+  the area loads: an accessory hidden as it's added gets no edge when it later
+  shows (27.2). Its Filter is the stock search field at the regular size, the tabs' height.
+- With the panel closed, source/PDF extend under the clear status bar and its
+  automatic edge, as Xcode's. While the panel shows, the area ends above the bars,
+  so the panel rises from the status bar's top, and the bar is solid in the
+  panel's text background. Both switch at the rise's start and after the collapse.
+  `setBarsSolid` deactivates the outgoing bottom constraint before activating the
+  incoming one (#45): both active at once broke a safe-area constraint on every close.
+- The status bar has Xcode's hairline (a SwiftUI `Divider`, 12 pt, the toggle symbol's
+  height) between the caret's place and the panel toggle; its spacing and insets are
+  otherwise unchanged from c77cde3 (pixel-identical captures, panel open and closed).
+- The PDF hidden at launch is collapsed in `viewDidAppear`, not as the columns load:
+  with the PDF collapsed as the window first lays out the columns, the source never got
+  the toolbar's scroll edge (its text ran sharp under the toolbar, in every build back
+  to c77cde3; uncollapsing and re-collapsing later doesn't bring it back). The autosave's
+  collapse is undone in `columns.loaded` for the same reason.
+- Known AppKit edge quirk (27.2), not fixed: bottom accessories (panel header, status bar)
+  normally draw one frosted pocket of their own over source and PDF. A PDF collapse while
+  the panel header shows gives the source its own scroll pocket instead, and the PDF,
+  shown again, gets none, so the PDF runs clear under the header. Seen on any PDF
+  hide/show with the panel open (also before this change) and, now, on showing a PDF
+  that was hidden at launch with the panel open. Re-adding the accessory blanks the
+  columns; nudging safe areas, collapsing in `viewWillAppear` (loses the toolbar edge)
+  and hiding the header around the collapse don't help.
+- Source and PDF share one background, the system text background (TextEdit, Notes,
+  Xcode in Light; Preview's canvas is the same colour, wallpaper-tinted). PDFKit
+  tints a system colour it's given, so the PDF view gets it resolved per appearance.
 - The workspace representable returns its proposed size. This fixes a reproducible
   compact-window layout recursion crash. Pane minima are independent of window
   minima; the supported window content minimum is now 960 × 600 points.
