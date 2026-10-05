@@ -111,8 +111,9 @@ private struct BuildPanelHeader: View {
         .lineLimit(1)
         .buttonStyle(.accessoryBar)
         .labelStyle(.iconOnly)
+        // The status bar's height, whichever tab's controls show: one bar height in the window.
+        .frame(height: StatusBar.height)
         .padding(.horizontal)
-        .padding(.vertical, 8)
     }
 }
 
