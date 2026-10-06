@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Status below source and PDF, the same whether the build panel shows or not. Page uses
-/// PDFKit numbering, which can differ from LaTeX; save failures and the engine appear elsewhere.
+/// Status below source and PDF, which scroll on beneath it, the same whether the build panel
+/// shows or not. Page uses PDFKit numbering, which can differ from LaTeX; save failures and the
+/// engine appear elsewhere.
 struct StatusBar: View {
     /// The bar's height, which the folded File Outline's header shares (`OutlineHeader`).
     static let height: CGFloat = 36
@@ -10,19 +11,17 @@ struct StatusBar: View {
     @Bindable var project: ProjectModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Over the bar, as the folded File Outline's line is over its header.
-            Divider()
-            ViewThatFits(in: .horizontal) {
-                content(showsCounts: true).labelStyle(.titleAndIcon)
-                content(showsCounts: false).labelStyle(.iconOnly)
-            }
-            // Xcode's bar, measured (2026-10-06): 36 pt under its hairline, 14 pt in to the first
-            // item, the toggle's symbol 17.5 pt from the right edge.
-            .padding(.leading, 14)
-            .padding(.trailing, 16.5)
-            .frame(height: Self.height)
+        ViewThatFits(in: .horizontal) {
+            content(showsCounts: true).labelStyle(.titleAndIcon)
+            content(showsCounts: false).labelStyle(.iconOnly)
         }
+        // Xcode's bar, measured (2026-10-06): 36 pt under its hairline, 14 pt in to the first
+        // item, the toggle's symbol 17.5 pt from the right edge.
+        .padding(.leading, 14)
+        .padding(.trailing, 16.5)
+        .frame(height: Self.height)
+        // No ground or hairline of its own: the panes draw SwiftUI's hard scroll edge under it,
+        // the editors' colour with the system's hairline over it (`StatusBarGround`).
         .font(.subheadline)
         .monospacedDigit()
         .controlSize(.small)
@@ -79,8 +78,11 @@ struct StatusBar: View {
             .fixedSize()
             if project.editsText || pages { hairline }
             Toggle(isOn: $project.showLogs) {
-                // Only as tall as the HIG's least target: its symbol sits at Xcode's gaps.
-                Label("Build Panel", systemImage: "inset.filled.bottomthird.square").frame(minHeight: 20)
+                // Only as tall as the HIG's least target: its symbol sits at Xcode's gaps, at the body
+                // size, the nearest to Xcode's 12.5 pt symbol beside 11 pt text (measured 2026-10-06).
+                Label("Build Panel", systemImage: "inset.filled.bottomthird.square")
+                    .font(.body)
+                    .frame(minHeight: 20)
             }
             .labelStyle(.iconOnly)
             .toggleStyle(.button)
