@@ -88,17 +88,22 @@ final class ProjectModel {
         chooseIssue(place, focus: true)
     }
 
-    /// The open file's lines with issues, for the editor's gutter.
+    /// The open file's lines with issues, for the editor to mark: each line's first, and what its
+    /// others say.
     private func markIssues() {
-        var lines: [Int: Bool] = [:], messages: [Int: String] = [:]
+        var lines: [Int: Bool] = [:], messages: [Int: String] = [:], others: [Int: [String]] = [:]
         if let openPath, lastEdit[openPath, default: 0] <= resultEdits {
             // Errors last: a line with both is an error's.
             for item in issues.reversed() where item.file == openPath {
-                if let line = item.line { lines[line] = item.isError; messages[line] = item.message }
+                guard let line = item.line else { continue }
+                if let message = messages[line] { others[line, default: []].insert(message, at: 0) }
+                lines[line] = item.isError
+                messages[line] = item.message
             }
         }
         editor.textView.issueLines = lines
         editor.textView.issueMessages = messages
+        editor.textView.issueOthers = others
     }
 
     /// The open file on disk, for the window's document icon and the preview of a file the editor doesn't edit.
@@ -656,6 +661,11 @@ final class ProjectModel {
 
     private func showDiskText(_ text: String, of path: String) {
         let top = topLine
+        // The last build's lines were the text's it replaces: they go as on an edit, which this
+        // is to the file, and stay gone until a build has read it.
+        edits += 1
+        lastEdit[path] = edits
+        if !editor.textView.issueLines.isEmpty { editor.textView.issueLines = [:] }
         editor.open(path: path, text: text, focus: false)
         analyze()
         editor.reveal(line: top, atTop: true, focus: false)
