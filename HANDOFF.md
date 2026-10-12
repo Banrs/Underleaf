@@ -27,7 +27,16 @@ into it and deleted on 12 October.
 - **Compile** is a hosted SwiftUI button in the toolbar's prominent item (`CompileButton`),
   drawn as AppKit draws its own item, which can't show a spinner: Stop has the build's
   spinner beside its word, or round its stop symbol where Compile is its symbol, at the width
-  Compile has there. The status bar's Compiling has none of its own.
+  Compile has there. The status bar's Compiling has none of its own. It changes form
+  as AppKit's own compact change does, measured on `NSSearchToolbarItem` going to its button
+  and back (27.2, in the unit-test host): the width in one step, the symbol fading in, or out
+  over the word, in 0.2 s on Core Animation's default curve. A change through the widths
+  between, tried the same day, was dropped for this at Daniel's word ("ensure the icon change
+  animation is same as apple app's compact"). The fade itself was not watched on screen
+  (Daniel, 12 October: "no more on-screen tests"), nor could the suite read it. A sidebar
+  that folds for a narrow window gives its width to the toolbar, so tools come back from the
+  overflow menu and leave again further on: both are AppKit's, and stay (Daniel: "if this is
+  normal, leave as is").
 - **Source**: one TextKit 2 `NSTextView` (`SourceTextView`), shared across files, in an
   `NSScrollView` of its own (`EditorView`). Xcode's metrics for the font, gutter and current
   line; the completion list (`CompletionList`) is a copy of Xcode 27's, an opaque panel in a
