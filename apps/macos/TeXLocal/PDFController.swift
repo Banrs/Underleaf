@@ -406,7 +406,7 @@ final class PDFController: NSObject, @MainActor PDFDocumentDelegate {
         let place = restorePage == nil ? shownPlace : nil
         let autoScales = view.autoScales
         let scale = view.scaleFactor
-        view.removeMarks()
+        view.removeMark()
         if view.document != nil {
             // The matches and the selection are on the pages going.
             cancelSearch()
@@ -466,7 +466,7 @@ final class PDFController: NSObject, @MainActor PDFDocumentDelegate {
         liveBacklog = nil
         view.removeLive()
         (finding, findText) = (false, "")
-        view.removeMarks()
+        view.removeMark()
         cancelSearch()
         view.document = nil
         (query, matches, matchIndex, limited, startFrom) = ("", [], 0, false, nil)
@@ -583,7 +583,7 @@ final class PDFController: NSObject, @MainActor PDFDocumentDelegate {
         guard !gone.isEmpty else { return }
         clearLiveLater()
         if view.currentSelection?.pages.contains(where: gone.contains) == true { view.clearSelection() }
-        if view.marks.contains(where: { gone.contains($0.page) }) { view.removeMarks() }
+        if let mark = view.mark, gone.contains(mark.page) { view.removeMark() }
         pageChanged()
         let kept = matches.filter { !$0.pages.contains(where: gone.contains) }
         if kept.count != matches.count {
@@ -650,7 +650,7 @@ final class PDFController: NSObject, @MainActor PDFDocumentDelegate {
         // A destination lands below the toolbar, a rect under it.
         view.go(to: PDFDestination(page: page, at: CGPoint(x: rect.minX, y: rect.maxY + view.shownHeight / 3 / view.scaleFactor)))
         if let selection = match?.selection, !finding {
-            view.removeMarks()
+            view.removeMark()
             selection.color = .findHighlightColor
             // PDFKit's bounce, which Reduce Motion leaves out.
             view.setCurrentSelection(selection, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
@@ -866,9 +866,9 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         liveLayers.removeAll()
     }
 
-    /// Forward search's marks, in the pages' overlays rather than on the pages: an
+    /// Forward search's mark, in its page's overlay rather than on the page: an
     /// annotation would be printed and read by VoiceOver.
-    private(set) var marks: [(page: PDFPage, rect: CGRect, view: NSView)] = []
+    private(set) var mark: (page: PDFPage, rect: CGRect, view: NSView)?
     /// The overlays PDFKit has asked for, which it keeps while their pages show.
     private let overlays = NSMapTable<PDFPage, NSView>.weakToWeakObjects()
 
@@ -885,24 +885,24 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
     /// Marks `rect` on `page` for 2.2 seconds, then fades it out, as Find's indicator goes. A fade
     /// is what the HIG puts in motion's place, so Reduce Motion keeps it.
     func flash(_ rect: CGRect, on page: PDFPage) {
-        removeMarks()
+        removeMark()
         let view = MarkView(onDarkPaper: darkPaper)
-        marks.append((page, rect, view))
+        mark = (page, rect, view)
         if let overlay = overlays.object(forKey: page) { place(view, at: rect, on: page, in: overlay) }
         fading = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
             await NSAnimationContext.runAnimationGroup { _ in view.animator().alphaValue = 0 }
             guard !Task.isCancelled else { return }
-            self?.removeMarks()
+            self?.removeMark()
         }
     }
 
     /// A new search's or document's place is elsewhere: the last mark goes at once.
-    func removeMarks() {
+    func removeMark() {
         fading?.cancel()
         fading = nil
-        for mark in marks { mark.view.removeFromSuperview() }
-        marks.removeAll()
+        mark?.view.removeFromSuperview()
+        mark = nil
     }
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> NSView? {
@@ -926,7 +926,7 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
     }
 
     func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlay: NSView, for page: PDFPage) {
-        for mark in marks where mark.page === page { place(mark.view, at: mark.rect, on: page, in: overlay) }
+        if let mark, mark.page === page { place(mark.view, at: mark.rect, on: page, in: overlay) }
     }
 
     /// An overlay spans the page's box, unrotated (PDFKit rotates the overlay itself).
@@ -991,24 +991,12 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         if abs(up.x - down.x) <= 4, abs(up.y - down.y) <= 4 { goToSource(at: convert(down, from: nil)) }
     }
 
-    /// Edit › Find › Jump to Selection, which PDFKit leaves to text views: the selection in the
-    /// middle of what shows, as a text view centres its own.
-    override func centerSelectionInVisibleArea(_ sender: Any?) {
+    /// Edit › Find › Jump to Selection, which the window answers for the pages (`MainWindowController`):
+    /// the selection in the middle of what shows, as a text view centres its own.
+    func jumpToSelection() {
         guard let selection = currentSelection, let page = selection.pages.first else { return }
         let box = selection.bounds(for: page)
         go(to: PDFDestination(page: page, at: CGPoint(x: box.minX, y: box.midY + shownHeight / 2 / scaleFactor)))
-    }
-
-    /// Jump to Selection only with one; PDFKit's own items as PDFKit has them. Its
-    /// `validateMenuItem:` isn't in its interface, so it is asked for as a method, which a
-    /// PDFKit without one doesn't have: asked for an implementation, the runtime gives its
-    /// forwarding in place of a missing one, and calling that raises.
-    @objc(validateMenuItem:) func validate(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(centerSelectionInVisibleArea(_:)) { return currentSelection?.pages.isEmpty == false }
-        let selector = #selector(NSMenuItemValidation.validateMenuItem(_:))
-        guard let inherited = class_getInstanceMethod(PDFView.self, selector) else { return true }
-        typealias Validate = @convention(c) (AnyObject, Selector, NSMenuItem) -> Bool
-        return unsafeBitCast(method_getImplementation(inherited), to: Validate.self)(self, selector, item)
     }
 
     /// Go to Source Position for the clicked point, above PDFKit's own items.

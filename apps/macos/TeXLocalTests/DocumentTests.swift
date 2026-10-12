@@ -254,9 +254,9 @@ struct PDFFitTests {
         controller.reveal(ForwardLoc(page: 1, h: 72, v: 150, width: 180, height: 10), word: nil)
         #expect(document.page(at: 0)?.annotations.isEmpty == true)
         controller.reveal(ForwardLoc(page: 2, h: 72, v: 300, width: 180, height: 10), word: nil)
-        #expect(controller.view.marks.count == 1)
+        #expect(controller.view.mark != nil)
         controller.show(try pages(2))
-        #expect(controller.view.marks.isEmpty)
+        #expect(controller.view.mark == nil)
     }
 
     private func pages(_ count: Int) throws -> PDFDocument {
@@ -308,6 +308,18 @@ struct PDFFindTests {
         controller.useSelectionForFind()
         try await waitUntil(timeout: .seconds(5)) { controller.query == "target" && controller.matches.count == 3 }
         #expect(controller.matchIndex == 1 && controller.finding && PDFFind.shared == "target")
+    }
+
+    /// Jump to Selection brings a selection on a page out of view into view.
+    @Test func jumpToSelectionShowsTheSelection() throws {
+        let controller = try targets(), view = controller.view
+        view.layoutDocumentView()
+        try select("gamma", onPage: 2, in: controller)
+        let selection = try #require(view.currentSelection), page = try #require(selection.pages.first)
+        func shows() -> Bool { view.bounds.intersects(view.convert(selection.bounds(for: page), from: page)) }
+        #expect(!shows())
+        view.jumpToSelection()
+        #expect(shows() && view.currentPage === page)
     }
 
     /// Find Next with nothing searched yet searches for the system's find text, going on from
