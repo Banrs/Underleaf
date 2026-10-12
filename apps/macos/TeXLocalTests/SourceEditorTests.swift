@@ -794,7 +794,7 @@ struct SourceEditorTests {
         let window = inWindow()
         open("one\ntwo\nthree", caret: 0)
         text.layoutSubtreeIfNeeded()
-        text.issueLines = [2: true]
+        text.issueLines = [2: .init(isError: true, message: "Missing $ inserted")]
         var asked: [Int] = []
         text.issueClicked = { asked.append($0) }
         func click(line: Int, shift: Bool = false) throws {
@@ -823,7 +823,7 @@ struct SourceEditorTests {
     @Test func anIssuesMessageFitsItsRoom() {
         let font = NSFont.systemFont(ofSize: 12)
         func width(_ string: String) -> CGFloat { (string as NSString).size(withAttributes: [.font: font]).width }
-        var label = IssueLabel("Paragraph ended before \\section was complete", others: 0, font: font)
+        let label = IssueLabel("Paragraph ended before \\section was complete", others: 0, font: font)
         #expect(abs(label.width - width("Paragraph ended before \\section was complete")) < 0.01)
         let whole = label.line(in: label.width)
         #expect(whole?.cut == false && whole?.width == label.width)
@@ -833,10 +833,10 @@ struct SourceEditorTests {
         #expect(twelve?.cut == true && abs((twelve?.width ?? 0) - width("Paragraph en…")) < 0.5)
         #expect(label.line(in: width("Paragra…") + 1) == nil && label.line(in: 0) == nil && label.line(in: -40) == nil)
         // A short message has room or it hasn't.
-        var short = IssueLabel("Bad math", others: 0, font: font)
+        let short = IssueLabel("Bad math", others: 0, font: font)
         #expect(short.line(in: short.width)?.cut == false && short.line(in: short.width - 1) == nil)
         // The line's other issues are counted after it, and the count is kept where it is cut.
-        var counted = IssueLabel("Missing number, treated as zero", others: 2, font: font)
+        let counted = IssueLabel("Missing number, treated as zero", others: 2, font: font)
         #expect(abs(counted.width - width("Missing number, treated as zero  +2")) < 0.01)
         let both = counted.line(in: width("Missing number, treated…  +2") + 1)
         #expect(both?.cut == true && abs((both?.width ?? 0) - width("Missing number, treated…  +2")) < 0.5)
@@ -847,14 +847,14 @@ struct SourceEditorTests {
                     - width("There's no line here to end.")) < 0.01)
         // An undefined command's name is at its message's end, which a cut would take first: with
         // no room for all of it, fewer words and the name, and the cut is theirs.
-        var undefined = IssueLabel("Undefined control sequence: \\undefinedmacro", others: 0, font: font)
+        let undefined = IssueLabel("Undefined control sequence: \\undefinedmacro", others: 0, font: font)
         #expect(undefined.line(in: undefined.width)?.cut == false)
         let named = undefined.line(in: undefined.width - 1)
         #expect(named?.cut == true && abs((named?.width ?? 0) - width("Undefined: \\undefinedmacro")) < 0.01)
         let part = undefined.line(in: width("Undefined: \\undefin…") + 1)
         #expect(part?.cut == true && abs((part?.width ?? 0) - width("Undefined: \\undefin…")) < 0.5)
         #expect(undefined.line(in: width("Undefin…") + 1) == nil)
-        var several = IssueLabel("Undefined control sequence: \\foo", others: 2, font: font)
+        let several = IssueLabel("Undefined control sequence: \\foo", others: 2, font: font)
         #expect(abs((several.line(in: several.width - 1)?.width ?? 0) - width("Undefined: \\foo  +2")) < 0.01)
     }
 
@@ -892,9 +892,8 @@ struct SourceEditorTests {
         let window = inWindow()
         defer { withExtendedLifetime(window) {} }
         open("one\nUse \\foo here, and \\foo there.\n\n", caret: 0)
-        text.issueLines = [1: false, 2: true, 4: true]
-        text.issueMessages = [1: "Marked", 2: "Undefined control sequence: \\foo", 4: "Emergency stop"]
-        text.issueOthers = [4: ["Missing \\begin{document}"]]
+        text.issueLines = [1: .init(isError: false, message: "Marked"), 2: .init(isError: true, message: "Undefined control sequence: \\foo"),
+                           4: .init(isError: true, message: "Emergency stop", others: ["Missing \\begin{document}"])]
         try layOut()
         let padding = try #require(text.textContainer).lineFragmentPadding
         let digit = ("0" as NSString).size(withAttributes: [.font: try #require(text.font)]).width
@@ -951,9 +950,7 @@ struct SourceEditorTests {
         #expect(abs(wrapped.rect.minY - (rows[1].band.minY + rows[0].band.height)) < 0.01)
         // No room: the band and the gutter's symbol are left, and the help tag's words.
         open("one\nUse \\foo here, and \\foo there, to the edge\n", caret: 0)
-        text.issueLines = [2: true]
-        text.issueMessages = [2: "Undefined control sequence: \\foo"]
-        text.issueOthers = [:]
+        text.issueLines = [2: .init(isError: true, message: "Undefined control sequence: \\foo")]
         try layOut(width: 440)
         rows = text.issueRows
         #expect(rows.count == 1 && rows[0].message == nil && rows[0].tip == "Undefined control sequence: \\foo" && rows[0].tokens.count == 2)
@@ -971,8 +968,7 @@ struct SourceEditorTests {
     @Test func aClickOnAnIssuesMessageShowsTheIssue() throws {
         let window = inWindow()
         open("one\ntwo\nthree", caret: 5)
-        text.issueLines = [2: true]
-        text.issueMessages = [2: "Missing $ inserted"]
+        text.issueLines = [2: .init(isError: true, message: "Missing $ inserted")]
         try layOut()
         var asked: [Int] = []
         text.issueClicked = { asked.append($0) }
@@ -1003,12 +999,11 @@ struct SourceEditorTests {
     }
 
     /// VoiceOver's rotors step through the file's headings and the lines with build issues, either
-    /// way; an issue is named with what it says, where that's known, and found by it.
+    /// way; an issue is named with what it says, and found by it.
     @Test func theRotorsStepThroughHeadingsAndIssues() throws {
         open("a\n\\section{One}\nb\n\\section{Two}\nc", caret: 0)
         text.headings = { [(2, "One"), (4, "Two")] }
-        text.issueLines = [3: true, 5: false]
-        text.issueMessages = [3: "Undefined control sequence"]
+        text.issueLines = [3: .init(isError: true, message: "Undefined control sequence"), 5: .init(isError: false, message: "Marked")]
         let rotors = text.accessibilityCustomRotors()
         let headings = try #require(rotors.first { $0.type == .heading }), issues = try #require(rotors.first { $0.type == .custom })
         #expect(issues.label == "Issues")
@@ -1027,7 +1022,7 @@ struct SourceEditorTests {
         #expect(step(headings, from: two, next: false)?.customLabel == "One")
         let error = try #require(step(issues, from: nil))
         #expect(error.customLabel == "Error on line 3: Undefined control sequence")
-        #expect(step(issues, from: error)?.customLabel == "Warning on line 5")
+        #expect(step(issues, from: error)?.customLabel == "Warning on line 5: Marked")
         #expect(step(issues, from: nil, filter: "undefined")?.targetRange == error.targetRange && step(issues, from: nil, filter: "missing") == nil)
     }
 
