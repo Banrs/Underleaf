@@ -276,15 +276,15 @@ final class ProjectFlowTests {
     func onlyCompileMovesThePanel() async throws {
         let project = try await openedWithTeX("\\documentclass{article}\\begin{document}\\undefinedmacro x\\end{document}")
         await project.compile(auto: true)
-        #expect(project.result?.failed == true && project.result?.pdf != nil && !project.showLogs)
+        #expect(project.result?.failed == true && project.result?.pdf != nil && !project.panel.shown)
         await project.compile()
-        #expect(project.showLogs && project.panelTab == .issues)
+        #expect(project.panel.shown && project.panel.tab == .issues)
         let text = project.editor.textView
         text.insertText("", replacementRange: (text.string as NSString).range(of: "\\undefinedmacro"))
         await project.compile(auto: true)
-        #expect(project.result?.ok == true && project.showLogs)
+        #expect(project.result?.ok == true && project.panel.shown)
         await project.compile()
-        #expect(project.result?.ok == true && !project.showLogs)
+        #expect(project.result?.ok == true && !project.panel.shown)
         await app.close()
     }
 
@@ -318,8 +318,18 @@ final class ProjectFlowTests {
     func aSyncTeXMissIsNoAlert() async throws {
         let (project, _) = try await opened()
         await project.forwardSync()
-        #expect(project.notice == "No compiled PDF yet" && app.alert == nil)
+        #expect(project.notices.current == "No compiled PDF yet" && app.alert == nil)
         await app.close()
+    }
+
+    /// A notice is in the status bar at once, the later of two, and goes by itself.
+    @Test(.timeLimit(.minutes(1)))
+    func aNoticeGoesByItself() async throws {
+        let notices = ProjectNotices()
+        notices.note("One")
+        notices.note("Two")
+        #expect(notices.current == "Two")
+        try await waitUntil(timeout: .seconds(5)) { notices.current == nil }
     }
 
     /// A project that can't be read doesn't open on an empty workspace: the alert says why over Home.
@@ -397,7 +407,7 @@ final class ProjectFlowTests {
         }
         #expect(project.editor.textView.forwardSync(false) != nil)
         await project.forwardSync()
-        #expect(project.notice?.contains("TeXpresso") == true, "Notice: \(String(describing: project.notice))")
+        #expect(project.notices.current?.contains("TeXpresso") == true, "Notice: \(String(describing: project.notices.current))")
         project.stopTeXpresso()
         try await waitUntil(timeout: .seconds(10)) { !project.livePDF }
         #expect(!project.hasPDF && project.pdf.view.document == nil && project.pdf.pageCount == 0)
@@ -408,15 +418,48 @@ final class ProjectFlowTests {
     @Test(.timeLimit(.minutes(1)))
     func aNoOpBuildKeepsThePDFDocumentAndThePanel() async throws {
         let project = try await openedWithTeX("\\documentclass{article}\\begin{document}x\\end{document}")
-        (project.showLogs, project.panelTab) = (true, .log)
+        (project.panel.shown, project.panel.tab) = (true, .log)
         await project.compile()
-        #expect(project.result?.ok == true && project.result?.pdfChanged == true && project.showLogs)
+        #expect(project.result?.ok == true && project.result?.pdfChanged == true && project.panel.shown)
         let shown = project.pdf.shownVersion
-        project.panelTab = .issues
+        project.panel.tab = .issues
         await project.compile()
         #expect(project.result?.ok == true && project.result?.pdfChanged == false)
         #expect(project.pdf.shownVersion == shown)
-        #expect(project.showLogs)
+        #expect(project.panel.shown)
+        await app.close()
+    }
+
+    /// A clean build closes the panel only where a failed one opened it and it still shows the
+    /// issues: not one the person opened, before the failure or again after closing it. The live
+    /// preview's log is followed while the panel shows it, and no longer.
+    @Test(.timeLimit(.minutes(1)))
+    func aCleanBuildClosesOnlyThePanelAFailureOpened() async throws {
+        let project = try await opened().project, panel = project.panel
+        panel.openForFailedBuild()
+        #expect(panel.shown && panel.tab == .issues)
+        panel.tab = .log
+        panel.closeAfterCleanBuild()
+        #expect(panel.shown)
+        panel.tab = .issues
+        panel.closeAfterCleanBuild()
+        #expect(!panel.shown)
+        panel.show(.log)
+        panel.openForFailedBuild()
+        panel.closeAfterCleanBuild()
+        #expect(panel.shown && panel.tab == .issues)
+        panel.shown = false
+        panel.openForFailedBuild()
+        panel.shown = false
+        panel.show(.texpresso)
+        #expect(project.texpresso.showsLog)
+        panel.tab = .issues
+        #expect(!project.texpresso.showsLog)
+        panel.closeAfterCleanBuild()
+        #expect(panel.shown)
+        panel.tab = .texpresso
+        panel.shown = false
+        #expect(!project.texpresso.showsLog)
         await app.close()
     }
 
@@ -523,7 +566,7 @@ final class ProjectFlowTests {
     @Test(.timeLimit(.minutes(1)))
     func anotherAppsFilesComeAndGo() async throws {
         let (project, folder) = try await opened()
-        let paths = { Set(project.tree.flattened.map(\.path)) }
+        let paths = { Set(project.tree.nodes.flattened.map(\.path)) }
 
         try "x".write(to: folder.appending(path: "notes.tex"), atomically: false, encoding: .utf8)
         try await waitUntil(timeout: .seconds(5)) { paths().contains("notes.tex") }
@@ -652,12 +695,12 @@ final class ProjectFlowTests {
         let (project, folder) = try await opened()
         let notes = folder.appending(path: "notes.tex")
         try "notes".write(to: notes, atomically: false, encoding: .utf8)
-        try await waitUntil(timeout: .seconds(5)) { project.tree.flattened.contains { $0.path == "notes.tex" } }
+        try await waitUntil(timeout: .seconds(5)) { project.tree.nodes.flattened.contains { $0.path == "notes.tex" } }
         let drop = project.editor.textView.fileDrop
 
         let plot = folder.appending(path: "plot.png")
         try Data().write(to: plot)
-        try await waitUntil(timeout: .seconds(5)) { project.tree.flattened.contains { $0.path == "plot.png" } }
+        try await waitUntil(timeout: .seconds(5)) { project.tree.nodes.flattened.contains { $0.path == "plot.png" } }
         guard case .insert("\\includegraphics{plot.png}") = drop(plot) else {
             Issue.record("An image dropped on LaTeX is a figure")
             return
@@ -705,14 +748,34 @@ final class ProjectFlowTests {
     func aSearchListsItsHitsByFile() async throws {
         let project = try await opened("needle\nhay\nNeedle").project
         try await Core.shared.perform("write_file", ["id": project.id, "path": "appendix.tex", "text": "a needle"])
-        project.searchQuery = "needle"
-        await project.search()
-        #expect(project.searchHits?.count == 3 && project.searchFailure == nil)
-        #expect(project.searchGroups.map(\.file) == ["appendix.tex", "main.tex"] && project.searchGroups.map(\.hits.count) == [1, 2])
-        project.searchQuery = " "
-        await project.search()
-        #expect(project.searchHits == nil && project.searchFailure == nil && project.searchGroups.isEmpty)
+        project.search.query = "needle"
+        await project.search.run()
+        #expect(project.search.hits?.count == 3 && project.search.failure == nil)
+        #expect(project.search.groups.map(\.file) == ["appendix.tex", "main.tex"] && project.search.groups.map(\.hits.count) == [1, 2])
+        project.search.query = " "
+        await project.search.run()
+        #expect(project.search.hits == nil && project.search.failure == nil && project.search.groups.isEmpty)
         await app.close()
+    }
+
+    /// The tree tells its project of a read only when the files have changed, and takes none
+    /// once the project has closed.
+    @Test(.timeLimit(.minutes(1)))
+    func theTreeTellsOfAChangeOnly() async throws {
+        let info = try await project().info, tree = FileTree(id: info.id)
+        var changes = 0
+        tree.onChange = { _ in changes += 1 }
+        try await tree.read()
+        #expect(changes == 1 && tree.node(at: info.mainFile)?.isDirectory == false)
+        await tree.reload()
+        #expect(changes == 1)
+        try await Core.shared.perform("write_file", ["id": info.id, "path": "notes.tex", "text": "x"])
+        await tree.reload()
+        #expect(changes == 2 && tree.node(at: "notes.tex") != nil)
+        tree.close()
+        try await Core.shared.perform("write_file", ["id": info.id, "path": "more.tex", "text": "x"])
+        await tree.reload()
+        #expect(changes == 2 && tree.node(at: "more.tex") == nil)
     }
 
     /// A project's open folders and folded headings come back the next time it opens.
@@ -783,7 +846,7 @@ final class ProjectFlowTests {
         #expect(await project.createEntry(in: "", directory: true) == "untitled folder")
         #expect(await project.createEntry(in: "", directory: true) == "untitled folder 2")
         #expect(await project.createEntry(in: "untitled folder", directory: false) == "untitled folder/untitled.tex")
-        #expect(project.tree.flattened.contains { $0.path == "untitled folder/untitled.tex" })
+        #expect(project.tree.nodes.flattened.contains { $0.path == "untitled folder/untitled.tex" })
         #expect(exists(folder.appending(path: "untitled folder 2")) && exists(folder.appending(path: "untitled folder/untitled.tex")))
         #expect(".latexmkrc".numbered(2) == ".latexmkrc 2")
         #expect(app.alert == nil)
@@ -797,7 +860,7 @@ final class ProjectFlowTests {
         let (project, folder) = try await opened()
         try files.createDirectory(at: folder.appending(path: "parts"), withIntermediateDirectories: false)
         try "notes".write(to: folder.appending(path: "notes.tex"), atomically: false, encoding: .utf8)
-        try await waitUntil(timeout: .seconds(5)) { project.tree.flattened.contains { $0.path == "notes.tex" } }
+        try await waitUntil(timeout: .seconds(5)) { project.tree.nodes.flattened.contains { $0.path == "notes.tex" } }
         let url = { (path: String) in try #require(project.url(path)) }
 
         await project.dropFiles([try url("notes.tex")], into: "parts")

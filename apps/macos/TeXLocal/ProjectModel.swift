@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 final class ProjectModel {
     let id: String
     var settings: ProjectSettings?
-    var tree: [TreeNode] = []
+    /// The project's files, as the sidebar lists them.
+    let tree: FileTree
     /// The first file and its outline are ready for the workspace to appear.
     private(set) var initialLoadComplete = false
     var openPath: String?
@@ -49,23 +50,10 @@ final class ProjectModel {
     /// The last build's PDF, which is the one to save or share: the live document is TeXpresso's
     /// working file, rewritten as its pages come.
     private(set) var buildPDF: URL?
-    var showLogs = false {
-        didSet {
-            if !showLogs { panelOpenedByBuild = false }
-            texpresso.showsLog = showLogs && panelTab == .texpresso
-        }
-    }
-    /// A failed build opened the panel, so the next clean one closes it; one the person opened stays.
-    @ObservationIgnored private var panelOpenedByBuild = false
     /// The PDF view's page, scale and find, for the menus and the window.
     let pdf = PDFController()
-    var panelTab: PanelTab = .issues {
-        didSet { texpresso.showsLog = showLogs && panelTab == .texpresso }
-    }
-    /// The panel bar's filters over the issues and over the logs' lines, and whether warnings show.
-    var issueFilter = ""
-    var logFilter = ""
-    var showsWarnings = true
+    /// The build panel: whether it shows, and what.
+    let panel: BuildPanelModel
     /// TeXpresso's live preview, in the PDF pane or its own window; the last build's PDF comes back after it.
     let texpresso: TeXpressoSession
     @ObservationIgnored private var liveRestartTask: Task<Void, Never>?
@@ -74,12 +62,6 @@ final class ProjectModel {
     @ObservationIgnored private var liveIntent = 0
     /// Changes under way that end the live session in the core and start it again after.
     @ObservationIgnored private var liveChanges = 0
-
-    /// Show issues, including the core's fallback issue for a failed build.
-    func showBuildPanel() {
-        panelTab = .issues
-        showLogs = true
-    }
 
     /// The build's errors, then its warnings.
     var issues: [LogItem] { (result?.errors ?? []) + (result?.warnings ?? []) }
@@ -102,7 +84,7 @@ final class ProjectModel {
         } else {
             next ? first : last
         }
-        showBuildPanel()
+        panel.show(.issues)
         chooseIssue(place, focus: true)
     }
 
@@ -137,10 +119,6 @@ final class ProjectModel {
     @ObservationIgnored private var diskText: String?
     /// Has the project's folder too, so it is observed: the window's document icon follows `openURL`.
     private var folderWatcher: FolderWatcher?
-    @ObservationIgnored private var treeReload: Task<Void, Never>?
-    /// The tree's reads, numbered as they start: the latest started, and the latest taken.
-    @ObservationIgnored private var treeReads = 0
-    @ObservationIgnored private var treeTaken = 0
 
     var importClash: ImportClash?
 
@@ -168,15 +146,8 @@ final class ProjectModel {
         for name in sidebarKeys { UserDefaults.standard.removeObject(forKey: key(name, id)) }
     }
 
-    var searchQuery = ""
-    var isSearching: Bool { !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty }
-    /// The latest finished search's hits: nil until the first for a query ends,
-    /// so its results pane doesn't read No Results while it runs.
-    private(set) var searchHits: [SearchHit]?
-    /// Why the latest search found nothing, when it couldn't be run.
-    private(set) var searchFailure: String?
-    /// `searchHits` by file, in the order of the files' names.
-    private(set) var searchGroups: [SearchGroup] = []
+    /// Find in Project, in the sidebar.
+    let search: ProjectSearch
 
     let editor = SourceEditor()
     @ObservationIgnored private weak var app: AppModel?
@@ -207,6 +178,8 @@ final class ProjectModel {
     init(id: String, app: AppModel) {
         self.id = id
         self.app = app
+        search = ProjectSearch(id: id)
+        tree = FileTree(id: id)
         let defaults = UserDefaults.standard
         expandedFolders = Set(defaults.stringArray(forKey: Self.key("expandedFolders", id)) ?? [])
         foldedHeadings = Set(defaults.stringArray(forKey: Self.key("foldedHeadings", id)) ?? [])
@@ -216,8 +189,10 @@ final class ProjectModel {
             update: { try await core.perform("texpresso_update", $0) },
             now: { try core.now($0, $1) },
             wait: core.waiting("texpresso_wait", as: TeXpressoEvents.self)))
-        texpresso.onFailure = { [weak self] in self?.showTeXpressoLog() }
+        panel = BuildPanelModel(texpresso: texpresso)
+        texpresso.onFailure = { [weak self] in self?.panel.show(.texpresso) }
         texpresso.onOwnershipLost = { [weak self] in self?.cancelTeXpressoWork() }
+        tree.onChange = { [weak self] in self?.filesChanged($0) }
         texpresso.showDocument = { [weak self] in self?.showLive($0) }
         texpresso.showPage = { [weak self] page, index in
             if self?.livePDF == true { self?.pdf.showLive(page, at: index) }
@@ -231,7 +206,7 @@ final class ProjectModel {
             if restartable, !closed {
                 let start = liveStart
                 texpresso.restart(files: start.files, caret: start.caret)
-                if texpresso.active { return note(String(localized: "Live Preview Restarted")) }
+                if texpresso.active { return notices.note(String(localized: "Live Preview Restarted")) }
             }
             // The last build's PDF comes back, and automatic builds paused for it resume.
             Task { await self.endLivePDF() }
@@ -264,33 +239,8 @@ final class ProjectModel {
         app?.alert = AppAlert(title, error)
     }
 
-    /// News that interrupts nothing, in the status bar for a few seconds and spoken by VoiceOver.
-    private(set) var notice: String?
-    @ObservationIgnored private var noticeTask: Task<Void, Never>?
-
-    private func note(_ text: String) {
-        notice = text
-        announce(text)
-        noticeTask?.cancel()
-        noticeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled { self?.notice = nil }
-        }
-    }
-
-    @ObservationIgnored private var announced: (text: String, at: ContinuousClock.Instant)?
-
-    /// Not within 0.3 s of the last announcement, nor the same one again within a few seconds:
-    /// VoiceOver would cut one short or repeat itself. `queued`, it waits for what VoiceOver is
-    /// saying instead of interrupting it.
-    private func announce(_ text: String, queued: Bool = false) {
-        let now = ContinuousClock.now
-        if let announced, now - announced.at < (text == announced.text ? .seconds(3) : .milliseconds(300)) { return }
-        announced = (text, now)
-        var speech = AttributedString(text)
-        if queued { speech.accessibilitySpeechAnnouncementPriority = .low }
-        AccessibilityNotification.Announcement(speech).post()
-    }
+    /// The status bar's notice, and what VoiceOver is told.
+    let notices = ProjectNotices()
 
     /// A SyncTeX search that finds no match is ordinary (a comment, the preamble, a figure): a
     /// sound, and the core's word for what it missed in the status bar. Anything else is a
@@ -298,14 +248,11 @@ final class ProjectModel {
     private func reportSync(_ error: Error, _ title: String) {
         guard (error as? CoreError)?.status == 404 else { return report(error, title) }
         NSSound.beep()
-        note(error.localizedDescription)
+        notices.note(error.localizedDescription)
     }
 
-    /// The tree's entry at a project path.
-    func node(at path: String) -> TreeNode? { tree.flattened.first { $0.path == path } }
-
     var saved: SavedWorkspace {
-        SavedWorkspace(project: id, file: openPath, line: cursorLine, buildPanel: showLogs, pdfPage: pdf.restorePage ?? pdf.page,
+        SavedWorkspace(project: id, file: openPath, line: cursorLine, buildPanel: panel.shown, pdfPage: pdf.restorePage ?? pdf.page,
                        pdfZoom: pdf.restoreZoom ?? pdf.zoom)
     }
 
@@ -334,7 +281,7 @@ final class ProjectModel {
         editor.textView.fileDrop = { [weak self] in self?.dropped($0) }
         editor.textView.issueClicked = { [weak self] line in
             guard let self, let place = issues.firstIndex(where: { $0.file == self.openPath && $0.line == line }) else { return }
-            showBuildPanel()
+            panel.show(.issues)
             chosenIssue = place
         }
         editor.textView.headings = { [weak self] in
@@ -346,18 +293,18 @@ final class ProjectModel {
         }
         do {
             settings = try await core.call("get_settings", ["id": id], as: ProjectSettings.self)
-            try await readTree()
+            try await tree.read()
             let root = try await core.call("project_root", ["id": id], as: String.self)
             guard !closed else { return }
             // Watched for other apps' edits and files, rather than saving over them.
             folderWatcher = FolderWatcher(folder: URL(fileURLWithPath: root)) { [weak self] in self?.folderChanged($0) }
             refreshSymbols()
             if let saved {
-                showLogs = saved.buildPanel
+                panel.shown = saved.buildPanel
                 pdf.restorePage = saved.pdfPage
                 pdf.restoreZoom = saved.pdfZoom
             }
-            let restored = saved?.file.flatMap { node(at: $0) == nil ? nil : $0 }
+            let restored = saved?.file.flatMap { tree.node(at: $0) == nil ? nil : $0 }
             if let file = restored ?? settings?.mainFile { await open(file, line: restored == nil ? nil : saved?.line) }
             // The workspace is installed only after its first outline is ready.
             await analysis?.value
@@ -376,29 +323,14 @@ final class ProjectModel {
         if !hasPDF, autoCompile { await compile(auto: true) }
     }
 
-    /// A failed read keeps the tree as it was, and the folder's next change reads again.
-    private func reloadTree() async {
-        try? await readTree()
-    }
-
-    /// A read that started before the last one taken is dropped: a folder change's read ending
-    /// after a new file's would take away the row its name is being typed in.
-    private func readTree() async throws {
-        treeReads += 1
-        let read = treeReads
-        let files = try await core.call("file_tree", ["id": id], as: [TreeNode].self)
-        guard read > treeTaken else { return }
-        treeTaken = read
-        // A save's temporary file can trigger an unchanged tree reload.
-        if files != tree, !closed, !Task.isCancelled {
-            tree = files
-            analyze()
-            // TeXpresso keeps the texts it was sent through a rescan, so only a new session drops
-            // one whose file has gone or moved; any other change it finds by looking again.
-            if initialLoadComplete, texpresso.active {
-                let paths = Set(files.flattened.map(\.path))
-                if texpresso.files.isSubset(of: paths) { texpresso.rescan() } else { restartTeXpresso() }
-            }
+    /// The tree has other files: the outline is read again, and TeXpresso looks again.
+    private func filesChanged(_ files: [TreeNode]) {
+        analyze()
+        // TeXpresso keeps the texts it was sent through a rescan, so only a new session drops
+        // one whose file has gone or moved; any other change it finds by looking again.
+        if initialLoadComplete, texpresso.active {
+            let paths = Set(files.flattened.map(\.path))
+            if texpresso.files.isSubset(of: paths) { texpresso.rescan() } else { restartTeXpresso() }
         }
     }
 
@@ -510,7 +442,7 @@ final class ProjectModel {
     /// A file of the project dropped on the source opens in the editor, and an image or a PDF
     /// dropped on LaTeX goes in as a figure; one from elsewhere goes on the sidebar.
     private func dropped(_ url: URL) -> SourceTextView.FileDrop? {
-        guard let path = projectPath(url), node(at: path)?.isDirectory == false else { return nil }
+        guard let path = projectPath(url), tree.node(at: path)?.isDirectory == false else { return nil }
         let type = UTType(filenameExtension: url.pathExtension)
         if isLaTeX, type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true {
             return .insert("\\includegraphics{\(path)}")
@@ -578,7 +510,7 @@ final class ProjectModel {
             if diskText == text { diskText = previous }
             dirty = true
             let title = String(localized: "“\(path.fileName)” Wasn’t Saved")
-            if saveFailure == nil { announce(title) }
+            if saveFailure == nil { notices.announce(title) }
             saveFailure = error.localizedDescription
             if reporting { report(error, title) }
             return false
@@ -639,7 +571,7 @@ final class ProjectModel {
     /// it shows; what it shows (not hidden files or the build's) is the core's.
     private func folderChanged(_ changes: [FolderWatcher.Change]) {
         guard let watcher = folderWatcher else { return }
-        let folders = Set(tree.flattened.filter(\.isDirectory).map(\.path))
+        let folders = Set(tree.nodes.flattened.filter(\.isDirectory).map(\.path))
         var openFileChanged = false, treeChanged = false
         for change in changes {
             guard let path = watcher.relativePath(change.path) else {
@@ -655,7 +587,7 @@ final class ProjectModel {
                 || change.structural && openPath?.hasPrefix(path + "/") == true
             let parent = path.parentFolder
             treeChanged = treeChanged || change.structural && (parent.isEmpty || folders.contains(parent))
-            if texpresso.active, node(at: path) != nil { liveDiskPaths.insert(path) }
+            if texpresso.active, tree.node(at: path) != nil { liveDiskPaths.insert(path) }
         }
         if openFileChanged {
             // In the mutation lane, so our own rename or write is never read as another app's change.
@@ -664,14 +596,7 @@ final class ProjectModel {
                 await compile(auto: true)
             }
         }
-        // A newer reload replaces one that hasn't started.
-        if treeChanged {
-            treeReload?.cancel()
-            treeReload = Task { [weak self] in
-                guard !Task.isCancelled else { return }
-                await self?.reloadTree()
-            }
-        }
+        if treeChanged { tree.reloadSoon() }
         if texpresso.active, !liveDiskPaths.isEmpty { refreshTeXpressoDisk() }
     }
 
@@ -788,7 +713,7 @@ final class ProjectModel {
         // Counted after the save, which has everything typed until now.
         let built = edits
         if saved, !stopRequested, !closed, !auto || !livePreviewing {
-            // The toolbar's Stop says so to the eye only. Not through `announce`: the result of a
+            // The toolbar's Stop says so to the eye only. Not through `notices.announce`: the result of a
             // short build isn't held back for it.
             if !auto { AccessibilityNotification.Announcement(String(localized: "Compiling")).post() }
             let result: CompileResult
@@ -836,13 +761,11 @@ final class ProjectModel {
 
     private func finishedManualBuild(_ result: CompileResult) {
         if result.failed {
-            let opens = !showLogs
-            showBuildPanel()
-            if opens { panelOpenedByBuild = true }
+            panel.openForFailedBuild()
             // The Dock says so while another app is in front.
             if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
-        } else if result.ok, panelOpenedByBuild, panelTab == .issues, issues.isEmpty {
-            showLogs = false
+        } else if result.ok, issues.isEmpty {
+            panel.closeAfterCleanBuild()
         }
         announceResult(result)
     }
@@ -850,10 +773,10 @@ final class ProjectModel {
     /// A stopped build says nothing.
     private func announceResult(_ result: CompileResult, queued: Bool = false) {
         if result.failed {
-            announce(errorCount == 0 ? String(localized: "Build failed")
+            notices.announce(errorCount == 0 ? String(localized: "Build failed")
                      : String(AttributedString(localized: "Build failed, ^[\(errorCount) error](inflect: true)").characters), queued: queued)
         } else if result.ok {
-            announce(String(localized: "Build succeeded"), queued: queued)
+            notices.announce(String(localized: "Build succeeded"), queued: queued)
         }
     }
 
@@ -876,11 +799,11 @@ final class ProjectModel {
         trashed = []
         folderWatcher = nil
         removeExport()
-        noticeTask?.cancel()
+        notices.cancel()
         saveTask?.cancel()
         analysis?.cancel()
         symbolsTask?.cancel()
-        treeReload?.cancel()
+        tree.close()
         openTask?.cancel()
         syncTask?.cancel()
         pdfLoad?.cancel()
@@ -1014,11 +937,6 @@ final class ProjectModel {
         liveDiskPaths.removeAll()
     }
 
-    func showTeXpressoLog() {
-        panelTab = .texpresso
-        showLogs = true
-    }
-
     private func restartTeXpresso() {
         liveRestartTask?.cancel()
         liveRestartTask = Task { [weak self] in
@@ -1130,7 +1048,7 @@ final class ProjectModel {
             return false
         }
         guard let made, !closed else { return nil }
-        await reloadTree()
+        await tree.reload()
         if !directory { await open(made, focus: false) }
         return made
     }
@@ -1183,7 +1101,7 @@ final class ProjectModel {
                 clearOpenFile()
                 await open(reopen, focus: false)
             }
-            await reloadTree()
+            await tree.reload()
             return renaming
         }
         guard !closed else { return nil }
@@ -1197,11 +1115,11 @@ final class ProjectModel {
         let item = UndoableTrash(
             original: original, name: path.fileName, undoManager: app?.undoManager,
             trash: { [weak self] item in await self?.trashEntry(path, item) ?? false },
-            changed: { [weak self] in await self?.reloadTree() },
+            changed: { [weak self] in await self?.tree.reload() },
             failed: { [weak self] title, error in self?.report(error, title) })
         trashed.append(item)
         await item.moveToTrash()
-        if !closed { await reloadTree() }
+        if !closed { await tree.reload() }
     }
 
     /// In the lane, so it follows the saves and renames asked for before it.
@@ -1276,7 +1194,7 @@ final class ProjectModel {
             report(error, "Couldn’t Add the Files")
         }
         // After a failure too: the files copied before it are there.
-        await reloadTree()
+        await tree.reload()
     }
 
     // ---------- export ----------
@@ -1305,24 +1223,6 @@ final class ProjectModel {
     private func removeExport() {
         if let exportFolder { try? FileManager.default.removeItem(at: exportFolder) }
         exportFolder = nil
-    }
-
-    // ---------- search ----------
-
-    /// Hits for the current query, unless the calling task is cancelled by a newer one; without a
-    /// query, none yet.
-    func search() async {
-        var hits: [SearchHit]?, failure: String?
-        if isSearching {
-            do {
-                hits = try await core.call("search_project", ["id": id, "query": searchQuery], as: [SearchHit].self)
-            } catch {
-                (hits, failure) = ([], error.localizedDescription)
-            }
-            guard !Task.isCancelled else { return }
-        }
-        (searchHits, searchFailure) = (hits, failure)
-        searchGroups = Dictionary(grouping: hits ?? [], by: \.file).map { SearchGroup(file: $0.key, hits: $0.value) }.sorted { $0.file < $1.file }
     }
 
     // ---------- editor commands ----------
