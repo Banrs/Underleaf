@@ -7,7 +7,8 @@ enum BarMetrics {
     /// A toolbar control's height, which the status bar, the build panel's bar and the folded
     /// File Outline's header share.
     static let height: CGFloat = 36
-    /// The line over a bar, a point as the window's dividers: a row of its own above the bar's height.
+    /// The line over a bar: a point, as the window's splits' dividers and as Xcode's (27.1), in a
+    /// row of its own above the bar's height.
     static let line: CGFloat = 1
     /// The status bar's edges: 14 pt in to its first item, and the toggle's symbol 17.5 pt from
     /// the right edge, 3.5 pt of which its target beyond the glyph makes up.
@@ -30,7 +31,6 @@ enum BarMetrics {
 /// shows or not. Page uses PDFKit numbering, which can differ from LaTeX; the engine appears
 /// elsewhere.
 struct StatusBar: View {
-    static let height = BarMetrics.height
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorScheme) private var colorScheme
@@ -54,13 +54,8 @@ struct StatusBar: View {
             content(.symbols).labelStyle(.iconOnly)
             content(.short).labelStyle(.iconOnly)
         }
-        // Xcode's bar: 36 pt under its line.
-        .padding(.leading, BarMetrics.leading)
-        .padding(.trailing, BarMetrics.trailing)
-        .frame(height: Self.height)
-        // The window's lines are a point, as its splits' dividers and as Xcode's (27.1); this one
-        // in a row of its own over the bar, the row of the line over the File Outline's header
-        // beside it (`HeaderEdge`).
+        .barRow(leading: BarMetrics.leading, trailing: BarMetrics.trailing)
+        // Its line's row, the row of the line over the File Outline's header beside it (`HeaderEdge`).
         .padding(.top, BarMetrics.line)
         // The system's bar material: the source and the pages scroll on beneath it as a soft
         // ghost, as under Xcode's bar, so it is the editors' colour only where nothing is under
@@ -68,10 +63,7 @@ struct StatusBar: View {
         .background(.textSurface.opacity(wash))
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
-        .font(.subheadline)
         .monospacedDigit()
-        .controlSize(.small)
-        .lineLimit(1)
         .buttonStyle(.borderless)
         .contextMenu {
             Button(app.title(.viewToggleWordCount, on: project)) { app.perform(.viewToggleWordCount, on: project) }
@@ -238,8 +230,15 @@ struct StatusBar: View {
     }
 }
 
-private extension View {
-    func hitTarget() -> some View {
+extension View {
+    /// A bar's row, as Xcode's: small controls and subheadline text on one line, in from the
+    /// bar's edges, 36 pt high under its line (8 + a small control + 8).
+    func barRow(leading: CGFloat, trailing: CGFloat) -> some View {
+        font(.subheadline).controlSize(.small).lineLimit(1)
+            .padding(.leading, leading).padding(.trailing, trailing).frame(height: BarMetrics.height)
+    }
+
+    fileprivate func hitTarget() -> some View {
         frame(minWidth: BarMetrics.target, minHeight: BarMetrics.target).contentShape(.rect)
     }
 }

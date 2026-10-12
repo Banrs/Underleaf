@@ -277,7 +277,7 @@ private struct TemplateButtonStyle: ButtonStyle {
     }
 }
 
-/// A template's card: a drawing of its first page, then its name.
+/// A template's card: a drawing of its first page with its name under it, as in a template chooser.
 private struct TemplateCard: View {
     let template: ProjectTemplate
     /// A US Letter page, 120 pt wide; its corner is drawn to look like paper, not to the kit.
@@ -288,28 +288,23 @@ private struct TemplateCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        // The page with its name under it, as in a template chooser.
         VStack(spacing: 8) {
-            page
+            PagePreview(page: template.page)
+                .frame(width: Self.page.width, height: Self.page.height)
+                // White paper in either appearance, dimmed a little in dark mode;
+                // the drawing in light colours, which are made for paper.
+                .background(Color.white.opacity(colorScheme == .dark ? 0.88 : 1),
+                            in: .rect(cornerRadius: Self.corner, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
+                        .strokeBorder(.separator)
+                }
+                .environment(\.colorScheme, .light)
+                // The card reads as its name ("Blank", not "Add, Blank").
+                .accessibilityHidden(true)
             Text(template.title)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private var page: some View {
-        PagePreview(page: template.page)
-            .frame(width: Self.page.width, height: Self.page.height)
-            // White paper in either appearance, dimmed a little in dark mode;
-            // the drawing in light colours, which are made for paper.
-            .background(Color.white.opacity(colorScheme == .dark ? 0.88 : 1),
-                        in: .rect(cornerRadius: Self.corner, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-                    .strokeBorder(.separator)
-            }
-            .environment(\.colorScheme, .light)
-            // The card reads as its name ("Blank", not "Add, Blank").
-            .accessibilityHidden(true)
     }
 }
 
@@ -384,7 +379,7 @@ struct NewProjectSheet: View {
     private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
-        DialogSheet(title: "New Project", message: "Saved in \((Core.libraryFolder.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath).",
+        DialogSheet(title: "New Project", message: "Saved in \(Core.libraryPath).",
                     action: "Create", enabled: !trimmed.isEmpty, failure: { "Couldn’t Create “\(trimmed)”" }) {
             try await app.create(name: trimmed, template: template)
         } fields: {

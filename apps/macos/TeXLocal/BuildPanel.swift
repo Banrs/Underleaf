@@ -39,9 +39,8 @@ final class BuildPanelModel {
 
     /// A build the person asked for failed: the panel opens on its issues.
     func openForFailedBuild() {
-        let opens = !shown
+        if !shown { openedByBuild = true }
         show(.issues)
-        if opens { openedByBuild = true }
     }
 
     /// A build the person asked for came out clean: the panel a failure opened closes, unless
@@ -128,8 +127,8 @@ struct BuildPanel: View {
 
 /// The bar at the panel's foot, as Xcode's console bar: what the panel shows, chosen from a
 /// pop-up as Xcode's console chooses its output, then that view's controls and filter. The panel's
-/// content ends at the line over it (`BuildPanel`), and it paints the panel's surface. Its controls are small
-/// and its text subheadline, as the status bar's above it: 8 + 20 + 8 is its 36 pt.
+/// content ends at the line over it (`BuildPanel`), and it paints the panel's surface. Its row is
+/// the status bar's above it (`barRow`).
 struct BuildPanelBar: View {
     let project: ProjectModel
 
@@ -171,14 +170,9 @@ struct BuildPanelBar: View {
                 filter($panel.logFilter)
             }
         }
-        .font(.subheadline)
-        .controlSize(.small)
-        .lineLimit(1)
         .buttonStyle(.accessoryBar)
         .labelStyle(.iconOnly)
-        .frame(height: BarMetrics.height)
-        .padding(.leading, BarMetrics.consoleLeading)
-        .padding(.trailing, BarMetrics.consoleTrailing)
+        .barRow(leading: BarMetrics.consoleLeading, trailing: BarMetrics.consoleTrailing)
         .background(.textSurface)
     }
 
@@ -329,8 +323,6 @@ struct LogTextView: NSViewRepresentable {
         view.isIncrementalSearchingEnabled = true
         view.font = .monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .subheadline).pointSize,
                                           weight: .regular)
-        // A text view has no title of its own for VoiceOver.
-        view.setAccessibilityLabel(title)
         return scroll
     }
 
@@ -344,6 +336,7 @@ struct LogTextView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let view = scroll.documentView as! NSTextView
+        // A text view has no title of its own for VoiceOver.
         view.setAccessibilityLabel(title)
         if scroll.contentInsets.bottom != bottomInset {
             let atEnd = scroll.documentVisibleRect.maxY >= view.bounds.maxY - 1
