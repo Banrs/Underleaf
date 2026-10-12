@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import SwiftUI
 
@@ -62,31 +63,62 @@ struct PDFPane: View {
     }
 }
 
+/// The PDF's find bar. Its pane accessory keeps the field ready to focus.
 struct PDFFindBar: View {
     @Bindable var controller: PDFController
+    /// The count's announcement, waiting out the typing and stepping that change it.
+    @State private var announcement: Task<Void, Never>?
 
     var body: some View {
-        FindBar(query: $controller.findText, prompt: "Find in PDF", field: controller.findField,
-                matches: FindMatches(index: controller.matchIndex + 1, total: controller.matches.count,
-                                     limited: controller.limited),
-                searched: controller.query, step: controller.findNext, close: controller.closeFind)
-            .task(id: controller.findText) {
-                try? await Task.sleep(for: PDFFind.debounce)
-                if !Task.isCancelled { controller.findTyped() }
+        // For the query the matches are for, which the field can be ahead of.
+        let label = PDFFind.count(controller.matchIndex + 1, of: controller.matches.count, limited: controller.limited, for: controller.query)
+        HStack {
+            SearchField(text: $controller.findText, prompt: "Find in PDF", handle: controller.findField,
+                        step: controller.findNext, close: controller.closeFind)
+                .frame(minWidth: 100, maxWidth: .infinity)
+            ControlGroup {
+                Button("Previous Match", systemImage: "chevron.backward") { controller.findNext(-1) }
+                    .help("Go to the previous match")
+                Button("Next Match", systemImage: "chevron.forward") { controller.findNext(1) }
+                    .help("Go to the next match")
             }
+            .disabled(controller.matches.isEmpty)
+            .fixedSize()
+            // The first to give way in a narrow pane.
+            Text(label)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .layoutPriority(-1)
+            Button("Done") { controller.closeFind() }
+        }
+        .lineLimit(1)
+        // VoiceOver's focus stays in the field, so it hears the count, or that there is none,
+        // from here, once it has settled.
+        .onChange(of: label) { _, label in
+            announcement?.cancel()
+            guard !label.isEmpty else { return }
+            restart(&announcement, after: .milliseconds(500)) {
+                var spoken = AttributedString(label)
+                spoken.accessibilitySpeechAnnouncementPriority = .low
+                AccessibilityNotification.Announcement(spoken).post()
+            }
+        }
+        .task(id: controller.findText) {
+            try? await Task.sleep(for: PDFFind.debounce)
+            if !Task.isCancelled { controller.findTyped() }
+        }
     }
 }
 
 /// Toolbar scale choices; no preset is checked between the listed scales.
 struct ScaleMenuItems: View {
     let pdf: PDFController
-    private static let presets = [50, 75, 100, 125, 150, 200]
 
     var body: some View {
         Toggle("Fit Width", isOn: choice(pdf.fit == .width) { pdf.fitWidth() })
         Toggle("Fit Page", isOn: choice(pdf.fit == .page) { pdf.fitPage() })
         Divider()
-        ForEach(Self.presets, id: \.self) { percent in
+        ForEach([50, 75, 100, 125, 150, 200], id: \.self) { percent in
             Toggle((Double(percent) / 100).formatted(.percent),
                    isOn: choice(pdf.fit == nil && Int((pdf.scale * 100).rounded()) == percent) {
                 pdf.setScale(CGFloat(percent) / 100)
@@ -107,6 +139,15 @@ enum PDFFind {
 
     static func normalize(_ query: String) -> String {
         String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxQuery))
+    }
+
+    /// The find bar's count for `query`'s matches: the chosen one, from 1, of all of them, with a
+    /// plus where more exist than were kept (`limited`).
+    static func count(_ index: Int, of total: Int, limited: Bool, for query: String) -> String {
+        if query.isEmpty { return "" }
+        if total == 0 { return String(localized: "Not found") }
+        let count = "\(total.formatted())\(limited ? "+" : "")"
+        return String(localized: "\(index) of \(count)")
     }
 
     /// The find text every app shares (the find pasteboard), which Use Selection for Find sets and
@@ -141,4 +182,9 @@ enum PDFPaper: String, CaseIterable, Identifiable {
 enum PDFPrefs {
     static let paperKey = "pdfPaper"
     static let paper = PDFPaper.white
+}
+
+#Preview("Find bar") {
+    PDFFindBar(controller: PDFController())
+        .frame(width: 480)
 }
