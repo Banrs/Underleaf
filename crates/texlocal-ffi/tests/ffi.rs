@@ -1,14 +1,14 @@
 // Round trips through the C ABI exactly as a native host drives it.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use texlocal_ffi::{
-    tl_call, tl_close, tl_free, tl_open, tl_source_call, tl_source_edit, tl_source_free,
-    tl_source_free_runs, tl_source_highlights, tl_source_line_at, tl_source_line_count,
-    tl_source_line_start, tl_source_new, TlHandle, TlSource,
+    TlHandle, TlSource, tl_call, tl_close, tl_free, tl_open, tl_source_call, tl_source_edit,
+    tl_source_free, tl_source_free_runs, tl_source_highlights, tl_source_line_at,
+    tl_source_line_count, tl_source_line_start, tl_source_new,
 };
 
 /// The JSON a call answered, read and handed back to the library to free; None
@@ -17,8 +17,8 @@ unsafe fn take_json(out: *mut c_char) -> Option<Value> {
     if out.is_null() {
         return None;
     }
-    let value = serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
-    tl_free(out);
+    let value = serde_json::from_str(unsafe { CStr::from_ptr(out) }.to_str().unwrap()).unwrap();
+    unsafe { tl_free(out) };
     Some(value)
 }
 
@@ -26,7 +26,7 @@ unsafe fn take_json(out: *mut c_char) -> Option<Value> {
 unsafe fn source_call(source: *mut TlSource, command: &str, args: Value) -> Option<Value> {
     let command = CString::new(command).unwrap();
     let args = CString::new(args.to_string()).unwrap();
-    take_json(tl_source_call(source, command.as_ptr(), args.as_ptr()))
+    unsafe { take_json(tl_source_call(source, command.as_ptr(), args.as_ptr())) }
 }
 
 fn call(handle: *const TlHandle, command: &str, args: Option<Value>) -> Value {
