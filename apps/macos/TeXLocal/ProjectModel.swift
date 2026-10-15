@@ -2,7 +2,6 @@ import Accessibility
 import AppKit
 import Observation
 import PDFKit
-import UniformTypeIdentifiers
 
 /// A project's window state over the core's session for it (docs/core-api.md), which owns its documents' text, saves,
 /// builds, conflicts with other apps, the folder's watcher and Live Preview, and says what changed in events.
@@ -12,15 +11,27 @@ final class ProjectModel {
     var settings: ProjectSettings?
     let tree: FileTree
     private(set) var initialLoadComplete = false
-    var openPath: String?
+    var openPath: String? {
+        didSet { if openPath != oldValue { openKindChanged() } }
+    }
+    /// The open file's, from the tree; kept while the tree hasn't the file yet (a rename) or has it no longer (gone).
+    private(set) var openKind: FileKind?
     var outline: [OutlineItem] = []
+    private(set) var outlineTree: [OutlineNode] = []
+    /// `outline` as `outline_current` takes it.
+    @ObservationIgnored private var headings: [[String: any Sendable]] = []
     var documentClass: DocumentClass?
     @ObservationIgnored private var classFile: String?
     var words: Int?
     var cursorLine = 1
     var cursorColumn = 0
     @ObservationIgnored var topLine = 1
-    private(set) var topHeading: Int?
+    @ObservationIgnored private(set) var topHeading: Int?
+    /// The outline's row for where the writer is: the caret's heading, or the top line's once a scroll passes a heading.
+    private(set) var currentHeading: Int?
+    @ObservationIgnored private var currentLine = 1
+    @ObservationIgnored private var caretMoved = false
+    @ObservationIgnored private(set) var findingHeadings: Task<Void, Never>?
 
     @ObservationIgnored private(set) var session: UInt64?
     @ObservationIgnored private var root: URL?
@@ -57,27 +68,14 @@ final class ProjectModel {
 
     var importClash: ImportClash?
 
-    var expandedFolders: Set<String> {
-        didSet { UserDefaults.standard.set(expandedFolders.sorted(), forKey: Self.key("expandedFolders", id)) }
+    /// The sidebar's, which the core keeps in the project's settings and moves with a rename (`get_ui_state`, `set_ui_state`).
+    var expandedFolders: Set<String> = [] {
+        didSet { if expandedFolders != oldValue { saveUIState(["expandedFolders": expandedFolders.sorted()]) } }
     }
-    var foldedHeadings: Set<String> {
-        didSet { UserDefaults.standard.set(foldedHeadings.sorted(), forKey: Self.key("foldedHeadings", id)) }
+    var foldedHeadings: Set<String> = [] {
+        didSet { if foldedHeadings != oldValue { saveUIState(["foldedHeadings": foldedHeadings.sorted()]) } }
     }
-    private static let sidebarKeys = ["expandedFolders", "foldedHeadings"]
-    private static func key(_ name: String, _ id: String) -> String { "\(name).\(id)" }
-
-    static func moveSidebarState(from id: String, to new: String) {
-        let defaults = UserDefaults.standard
-        for name in sidebarKeys {
-            guard let value = defaults.object(forKey: key(name, id)) else { continue }
-            defaults.set(value, forKey: key(name, new))
-            defaults.removeObject(forKey: key(name, id))
-        }
-    }
-
-    static func forgetSidebarState(of id: String) {
-        for name in sidebarKeys { UserDefaults.standard.removeObject(forKey: key(name, id)) }
-    }
+    @ObservationIgnored private var showingUIState = false
 
     let search: ProjectSearch
 
@@ -100,9 +98,6 @@ final class ProjectModel {
         self.app = app
         search = ProjectSearch(id: id)
         tree = FileTree(id: id)
-        let defaults = UserDefaults.standard
-        expandedFolders = Set(defaults.stringArray(forKey: Self.key("expandedFolders", id)) ?? [])
-        foldedHeadings = Set(defaults.stringArray(forKey: Self.key("foldedHeadings", id)) ?? [])
         panel = BuildPanelModel(texpresso: texpresso)
         texpresso.onAlert = { [weak self] in self?.panel.show(.texpresso) }
         texpresso.onEnded = { [weak self] in Task { await self?.endLivePDF() } }
@@ -110,7 +105,10 @@ final class ProjectModel {
             guard let self, let session else { return nil }
             return try? await core.session("session_live_status", ["session": session], as: TeXpressoStatus.self)
         }
-        tree.onChange = { [weak self] in self?.analyze() }
+        tree.onChange = { [weak self] in
+            self?.openKindChanged()
+            self?.analyze()
+        }
         texpresso.showDocument = { [weak self] in self?.showLive($0) }
         texpresso.showPage = { [weak self] page, index in
             if self?.livePDF == true { self?.pdf.showLive(page, at: index) }
@@ -120,7 +118,7 @@ final class ProjectModel {
         pdf.buildBehindLive = { [weak self] in self.flatMap { $0.livePDF ? $0.buildPDF : nil } }
     }
 
-    var isLaTeX: Bool { openPath.map(isLaTeXFile) ?? false }
+    var isLaTeX: Bool { openKind == .tex }
     var headingStyles: [HeadingStyle] {
         HeadingStyle.styles(of: documentClass, hasChapters: outline.contains { $0.level == 1 })
     }
@@ -128,7 +126,17 @@ final class ProjectModel {
     var headingLevel: HeadingLevel {
         outline.first { $0.file == openPath && $0.line == cursorLine }.flatMap { HeadingLevel.atDepth($0.level) } ?? .normalText
     }
-    var editsText: Bool { openPath.map(isTextFile) ?? false }
+    var editsText: Bool { openKind?.isText == true }
+
+    private func openKindChanged() {
+        guard let openPath else {
+            openKind = nil
+            return
+        }
+        if let kind = tree.node(at: openPath)?.kind, kind != openKind { openKind = kind }
+    }
+
+    private func isText(_ path: String) -> Bool { tree.node(at: path)?.kind?.isText == true }
 
     /// After a save that failed, or Cancel in an alert about the file on disk: the status bar's Not Saved.
     var saveFailure: String? {
@@ -173,13 +181,15 @@ final class ProjectModel {
             guard let self else { return }
             cursorLine = line
             cursorColumn = column
+            (currentLine, caretMoved) = (line, true)
+            findHeadings()
             liveCaret()
         }
         editor.textView.composing = { [weak self] composing in self?.composing(composing) }
         editor.onScroll = { [weak self] line in
             guard let self else { return }
             topLine = line
-            topHeading = Outline.current(outline, file: openPath, line: line)
+            findHeadings()
         }
         editor.textView.fileDrop = { [weak self] in self?.dropped($0) }
         editor.textView.issueClicked = { [weak self] line in
@@ -203,6 +213,7 @@ final class ProjectModel {
         async let pdfShown = showPDFOnDisk()
         do {
             settings = try await core.call("get_settings", ["id": id], as: ProjectSettings.self)
+            await readUIState()
             // With automatic builds and no PDF, the session starts one.
             let auto = autoCompile
             guard let opened = try await core.session("session_open", ["id": id, "autoCompile": auto], as: SessionOpened.self) else {
@@ -273,6 +284,19 @@ final class ProjectModel {
         pdf.showLive(live.document, changed: live.changed, complete: live.complete)
     }
 
+    /// In the order changed: on the session's queue, as a read of it is.
+    private func saveUIState(_ patch: [String: any Sendable]) {
+        guard !showingUIState, !closed else { return }
+        core.send("set_ui_state", ["id": id, "patch": patch])
+    }
+
+    private func readUIState() async {
+        guard let state = try? await core.session("get_ui_state", ["id": id], as: UIState.self), !closed else { return }
+        showingUIState = true
+        (expandedFolders, foldedHeadings) = (Set(state.expandedFolders), Set(state.foldedHeadings))
+        showingUIState = false
+    }
+
     // MARK: - The session's events
 
     private func handle(_ type: String, _ event: Data) {
@@ -339,7 +363,7 @@ final class ProjectModel {
     }
 
     private func markIssues(_ event: IssuesEvent) {
-        let lines = Dictionary(event.lines.map { ($0.line, SourceTextView.LineIssue(isError: $0.error, message: $0.message, others: $0.others)) }) { $1 }
+        let lines = Dictionary(event.lines.map { ($0.line, SourceTextView.LineIssue(isError: $0.error, message: $0.message, short: $0.short, others: $0.others)) }) { $1 }
         lineIssues[event.path] = lines.isEmpty ? nil : lines
         if editor.path == event.path { editor.textView.issueLines = lines }
     }
@@ -352,7 +376,7 @@ final class ProjectModel {
 
     private func filesChanged(_ event: PathsEvent) {
         if let openPath, !editsText, event.paths.contains(openPath) { previewVersion += 1 }
-        if event.paths.contains(where: isLaTeXFile) { analyze() }
+        if event.paths.contains(where: { tree.node(at: $0)?.kind == .tex }) { analyze() }
     }
 
     @discardableResult
@@ -374,12 +398,14 @@ final class ProjectModel {
             if path != openPath {
                 guard let session else { return }
                 do {
+                    // A file made a moment ago may not be in the tree yet.
+                    if tree.node(at: path) == nil { await tree.reload() }
                     // Read first and closed last, with nothing awaited between the close and the switch.
-                    if isTextFile(path) {
+                    if isText(path) {
                         _ = try await core.session("session_open_document", ["session": session, "path": path], as: FileText.self)
                     }
                     guard !Task.isCancelled, !closed else { return }
-                    if let was = openPath, isTextFile(was) {
+                    if let was = openPath, editsText {
                         guard await closeDocument(was), !closed else { return }
                     }
                     show(path, focus: focus)
@@ -395,8 +421,9 @@ final class ProjectModel {
     /// Its text as the session's document has it now, whatever reloads came while it opened.
     private func show(_ path: String, focus: Bool) {
         openPath = path
+        openKind = tree.node(at: path)?.kind
         analyze()
-        guard isTextFile(path) else { return }
+        guard editsText else { return }
         guard let session, let source = SourceDocument(session: session, path: path) else {
             openPath = nil
             return
@@ -437,9 +464,8 @@ final class ProjectModel {
     }
 
     private func dropped(_ url: URL) -> SourceTextView.FileDrop? {
-        guard let path = projectPath(url), tree.node(at: path)?.isDirectory == false else { return nil }
-        let type = UTType(filenameExtension: url.pathExtension)
-        if isLaTeX, type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true {
+        guard let path = projectPath(url), let node = tree.node(at: path), !node.isDirectory else { return nil }
+        if isLaTeX, node.kind == .image || node.kind == .pdf {
             return .insert("\\includegraphics{\(path)}")
         }
         return .open { [weak self] in Task { await self?.open(path) } }
@@ -465,7 +491,10 @@ final class ProjectModel {
         analysis?.cancel()
         guard isLaTeX, let path = openPath else {
             outline = []
+            outlineTree = []
+            headings = []
             words = nil
+            findHeadings()
             return
         }
         analysis = Task {
@@ -476,7 +505,10 @@ final class ProjectModel {
                 item.id = index
                 return item
             }
+            outlineTree = doc.tree
+            headings = doc.outline.map(\.heading)
             words = doc.words
+            findHeadings()
             // The class changes with the main file only.
             guard let main = settings?.mainFile, main == path || main != classFile,
                   let text = main == path ? editor.document?.text
@@ -485,6 +517,30 @@ final class ProjectModel {
             documentClass = DocumentClass(in: text)
             classFile = main
         }
+    }
+
+    /// A scroll makes the top line's heading the current one only as it passes a heading, and a caret's move wins over a
+    /// scroll at the same time.
+    private func findHeadings() {
+        let top = topLine
+        findingHeadings?.cancel()
+        findingHeadings = Task {
+            let atTop = await heading(at: top)
+            guard !Task.isCancelled else { return }
+            if atTop != topHeading {
+                topHeading = atTop
+                if !caretMoved { currentLine = top }
+            }
+            caretMoved = false
+            var current = atTop
+            if currentLine != top { current = await heading(at: currentLine) }
+            if !Task.isCancelled, current != currentHeading { currentHeading = current }
+        }
+    }
+
+    private func heading(at line: Int) async -> Int? {
+        guard !headings.isEmpty else { return nil }
+        return try? await core.answer("outline_current", ["outline": headings, "file": openPath, "line": line], as: Int.self)
     }
 
     private func readText(_ path: String) async throws -> String {
@@ -745,7 +801,7 @@ final class ProjectModel {
 
     func forwardSync(quietly: Bool = false) async {
         guard let path = openPath else { return }
-        let (line, column, word) = (editor.currentLine, editor.currentColumn, editor.currentSyncWord)
+        let (line, column) = (editor.currentLine, editor.currentColumn)
         let live = livePDF, args = syncArguments(["id": id, "file": path, "line": line, "column": column])
         await restart(&syncTask) { [self] in
             guard await save(reporting: !quietly), !Task.isCancelled, !closed, openPath == path else { return }
@@ -754,7 +810,7 @@ final class ProjectModel {
             do {
                 let loc = try await core.call("synctex_forward", args, as: ForwardLoc.self)
                 guard !Task.isCancelled, !closed, openPath == path, pdf.shownVersion == shown, livePDF == live else { return }
-                app?.requestPDF(.reveal(loc, word))
+                app?.requestPDF(.reveal(loc, SyncSource(id: id, file: path, line: line, column: column)))
             } catch {
                 if !quietly, !Task.isCancelled, !closed { reportSync(error, "Couldn’t Find This Line in the PDF") }
             }
@@ -766,12 +822,12 @@ final class ProjectModel {
         return arguments.merging(["live": true, "session": token]) { $1 }
     }
 
-    func inverseSync(page: Int, x: Double, y: Double, word: SyncTeXWord? = nil) async {
+    /// With the click, the core finds the clicked word in the source lines round SyncTeX's.
+    func inverseSync(page: Int, x: Double, y: Double, click: PageClick? = nil) async {
         await restart(&syncTask) { [self] in
             do {
-                // A nil word bridges as null, which the core reads as none.
-                let args = syncArguments(["id": id, "page": page, "x": x, "y": y, "word": word?.text, "offset": word?.offset,
-                                          "context": word?.context, "contextOffset": word?.contextOffset])
+                // A nil click bridges as null, which the core reads as none.
+                let args = syncArguments(["id": id, "page": page, "x": x, "y": y, "text": click?.text, "at": click?.at])
                 let loc = try await core.call("synctex_inverse", args, as: InverseLoc.self)
                 guard !Task.isCancelled, !closed else { return }
                 await open(loc.file, line: loc.line, column: loc.column)
@@ -785,24 +841,16 @@ final class ProjectModel {
 
     func createEntry(in folder: String, directory: Bool) async -> String? {
         let name = directory ? "untitled folder" : "untitled.tex"
-        var made: String?
+        let made: String
         do {
-            for number in 1... {
-                let free = number == 1 ? name : name.numbered(number)
-                let path = folder.isEmpty ? free : "\(folder)/\(free)"
-                do {
-                    try await core.perform("create_entry", ["id": id, "path": path, "dir": directory])
-                    made = path
-                    break
-                } catch let error as CoreError where error.status == 409 {
-                    continue
-                }
-            }
+            // A taken name is numbered on ("untitled 2.tex").
+            made = try await core.call("create_entry", ["id": id, "path": folder.isEmpty ? name : "\(folder)/\(name)", "dir": directory,
+                                                        "free": true], as: PathEvent.self).path
         } catch {
             if !closed { report(error, "Couldn’t Create “\(name)”") }
             return nil
         }
-        guard let made, !closed else { return nil }
+        guard !closed else { return nil }
         await tree.reload()
         if !directory { await open(made, focus: false) }
         return made
@@ -827,7 +875,7 @@ final class ProjectModel {
     /// The session saves first and moves its open documents; the editor keeps its text and undo under the new name.
     private func performRename(_ from: String, to: String) async -> RenameResult? {
         guard to != from, let session, !closed else { return nil }
-        let before = openPath
+        let (before, wasText) = (openPath, editsText)
         let renamed: RenameResult?
         do {
             renamed = try await core.session("session_rename", ["session": session, "from": from, "to": to], as: RenameResult.self)
@@ -837,21 +885,24 @@ final class ProjectModel {
         }
         guard let result = renamed, !closed else { return nil }
         editor.rename(from: result.from, to: result.to)
-        if let before, case let now = remapPath(before, from: result.from, to: result.to), now != before,
-           openPath == before || openPath == now {
-            openPath = now
+        let now = before.map { remapPath($0, from: result.from, to: result.to) }
+        let moved = now != before && (openPath == before || openPath == now)
+        if moved { openPath = now }
+        let mainChanged = result.mainFile != settings?.mainFile
+        settings?.mainFile = result.mainFile
+        // The new name's kind is the tree's; the sidebar's state moved with it.
+        await tree.reload()
+        await readUIState()
+        if moved, let now, openPath == now, !closed {
             // A text file now previewed, or the other way: shown afresh.
-            if isTextFile(now) != isTextFile(before) {
-                if isTextFile(before) { _ = await closeDocument(now) }
+            if isText(now) != wasText {
+                if wasText { _ = await closeDocument(now) }
                 if openPath == now { clearOpenFile() }
                 await open(now, focus: false)
             } else {
                 analyze()
             }
         }
-        let mainChanged = result.mainFile != settings?.mainFile
-        settings?.mainFile = result.mainFile
-        await tree.reload()
         if mainChanged, !closed { mainFileChanged() }
         return result
     }
@@ -1003,6 +1054,7 @@ nonisolated struct SessionOpened: Decodable, Sendable {
 }
 
 nonisolated struct Located: Decodable, Sendable { let id, path: String }
+nonisolated struct UIState: Decodable, Sendable { let expandedFolders, foldedHeadings: [String] }
 nonisolated struct Saved: Decodable, Sendable { let saved: Bool }
 nonisolated struct Closed: Decodable, Sendable { let closed: Bool }
 nonisolated struct Ready: Decodable, Sendable { let ready: Bool }
@@ -1015,7 +1067,7 @@ nonisolated struct DocumentState: Decodable, Equatable {
 }
 
 nonisolated struct ReloadEvent: Decodable { let path, text: String }
-nonisolated struct PathEvent: Decodable { let path: String }
+nonisolated struct PathEvent: Decodable, Sendable { let path: String }
 nonisolated struct RenamedEvent: Decodable { let from, to: String }
 nonisolated struct ConflictEvent: Decodable { let path, kind: String }
 nonisolated struct TreeEvent: Decodable { let tree: [TreeNode] }
@@ -1032,6 +1084,8 @@ nonisolated struct IssuesEvent: Decodable {
         let line: Int
         let error: Bool
         let message: String
+        /// On one line, without LaTeX's words for what the symbol says already.
+        let short: String
         let others: [String]
     }
 

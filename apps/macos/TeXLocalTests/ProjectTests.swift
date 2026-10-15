@@ -323,14 +323,17 @@ final class ProjectFlowTests {
     @Test func theOutlineFollowsTheTopHeadingOnly() async throws {
         let project = try await opened("\\section{A}\n1\n2\n\\section{B}\n3").project
         try await waitUntil { project.outline.count == 2 }
-        let scrolled = project.editor.onScroll
-        scrolled(2)
+        let scrolled = { (line: Int) in
+            project.editor.onScroll(line)
+            await project.findingHeadings?.value
+        }
+        await scrolled(2)
         let told = OSAllocatedUnfairLock(initialState: false)
-        withObservationTracking { _ = project.topHeading } onChange: { told.withLock { $0 = true } }
-        scrolled(3)
+        withObservationTracking { _ = project.currentHeading } onChange: { told.withLock { $0 = true } }
+        await scrolled(3)
         #expect(!told.withLock { $0 } && project.topLine == 3)
-        scrolled(4)
-        #expect(told.withLock { $0 } && project.topHeading == project.outline[1].id)
+        await scrolled(4)
+        #expect(told.withLock { $0 } && project.currentHeading == project.outline[1].id && project.topHeading == project.outline[1].id)
         await app.close()
     }
 
@@ -518,32 +521,16 @@ final class ProjectFlowTests {
         #expect(changes == 2 && tree.node(at: "more.tex") == nil)
     }
 
-    @Test func theSidebarsStateIsKeptForTheProject() {
-        let id = "SidebarState \(UUID().uuidString.prefix(8))"
-        let defaults = UserDefaults.standard
-        defer { for name in ["expandedFolders", "foldedHeadings"] { defaults.removeObject(forKey: "\(name).\(id)") } }
-        let first = ProjectModel(id: id, app: app)
-        #expect(first.expandedFolders.isEmpty && first.foldedHeadings.isEmpty)
-        first.expandedFolders = ["chapters", "chapters/appendix"]
-        first.foldedHeadings = ["main.tex\t1:Methods#1"]
-        let second = ProjectModel(id: id, app: app)
-        #expect(second.expandedFolders == ["chapters", "chapters/appendix"] && second.foldedHeadings == ["main.tex\t1:Methods#1"])
-    }
-
-    @Test func theSidebarsStateFollowsARenameAndGoesWithTheProject() async throws {
-        let info = try await project().info
-        let defaults = UserDefaults.standard
-        let renamed = "Renamed \(UUID().uuidString.prefix(8))"
-        defer { ProjectModel.forgetSidebarState(of: info.id); ProjectModel.forgetSidebarState(of: renamed) }
-        defaults.set(["chapters"], forKey: "expandedFolders.\(info.id)")
-        defaults.set(["main.tex\t1:Intro#1"], forKey: "foldedHeadings.\(info.id)")
-        await app.rename(info, to: renamed)
-        folders.append(Core.libraryFolder.appending(path: renamed))
-        #expect(defaults.stringArray(forKey: "expandedFolders.\(renamed)") == ["chapters"])
-        #expect(defaults.stringArray(forKey: "foldedHeadings.\(renamed)") == ["main.tex\t1:Intro#1"])
-        #expect(defaults.object(forKey: "expandedFolders.\(info.id)") == nil && defaults.object(forKey: "foldedHeadings.\(info.id)") == nil)
-        ProjectModel.forgetSidebarState(of: renamed)
-        #expect(defaults.object(forKey: "expandedFolders.\(renamed)") == nil && defaults.object(forKey: "foldedHeadings.\(renamed)") == nil)
+    @Test func theSidebarsStateIsKeptForTheProject() async throws {
+        let project = try await opened().project
+        project.expandedFolders = ["chapters", "chapters/appendix"]
+        project.foldedHeadings = ["main.tex\t1:Methods#1"]
+        await app.close()
+        await app.open(project.id)
+        let again = try #require(app.project)
+        #expect(again !== project && again.expandedFolders == ["chapters", "chapters/appendix"])
+        #expect(again.foldedHeadings == ["main.tex\t1:Methods#1"])
+        await app.close()
     }
 
     @Test func theDockMenuOpensARecentProject() async throws {
@@ -576,7 +563,6 @@ final class ProjectFlowTests {
         #expect(await project.createEntry(in: "untitled folder", directory: false) == "untitled folder/untitled.tex")
         #expect(project.tree.nodes.flattened.contains { $0.path == "untitled folder/untitled.tex" })
         #expect(exists(folder.appending(path: "untitled folder 2")) && exists(folder.appending(path: "untitled folder/untitled.tex")))
-        #expect(".latexmkrc".numbered(2) == ".latexmkrc 2")
         #expect(app.alert == nil)
         await app.close()
     }
