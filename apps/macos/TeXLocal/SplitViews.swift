@@ -62,6 +62,8 @@ class DetentSplitViewController: NSSplitViewController {
     var fixed: (_ divider: Int) -> Bool = { _ in false }
     /// As a divider's drag starts, and as it ends.
     var dragging: (Bool) -> Void = { _ in }
+    /// Where a divider takes drags, from where AppKit would have it.
+    var grip: (_ divider: Int, _ rect: NSRect) -> NSRect = { $1 }
 
     init(splitView: DraggedSplitView = DraggedSplitView()) {
         super.init(nibName: nil, bundle: nil)
@@ -94,7 +96,8 @@ class DetentSplitViewController: NSSplitViewController {
     override func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
                             forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int) -> NSRect {
         fixed(dividerIndex) ? .zero
-            : super.splitView(splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect, ofDividerAt: dividerIndex)
+            : grip(dividerIndex, super.splitView(splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect,
+                                                 ofDividerAt: dividerIndex))
     }
 }
 
@@ -128,7 +131,7 @@ final class SidebarSplitViewController: DetentSplitViewController {
 final class ColumnsSplitView: DraggedSplitView {
     override func drawDivider(in rect: NSRect) {
         var shown = rect
-        // Short of the bar and the line over it, at its foot: a split view is flipped.
+        // Short of the bar, at its foot: a split view is flipped.
         shown.size.height -= BarMetrics.height + BarMetrics.line
         super.drawDivider(in: shown)
     }
@@ -146,6 +149,30 @@ final class ColumnsSplitView: DraggedSplitView {
     var openingPosition: CGFloat {
         ((bounds.width - dividerThickness) * (1 - ColumnMetrics.pdfShare)).rounded()
     }
+}
+
+/// The rest of a point line under the device pixel AppKit's scroll edge draws over a bar, so the line is Xcode's point:
+/// nothing at 1x. It sets its own height, and says when the screen's scale changes it.
+final class LineRest: NSView {
+    var changed: (CGFloat) -> Void = { _ in }
+    private(set) lazy var height = heightAnchor.constraint(equalToConstant: Self.rest(NSScreen.main?.backingScaleFactor))
+
+    static func rest(_ scale: CGFloat?) -> CGFloat { BarMetrics.line - 1 / (scale ?? 2) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        bounds.fill(using: .sourceOver)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let window else { return }
+        height.constant = Self.rest(window.backingScaleFactor)
+        needsDisplay = true
+        changed(height.constant)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 extension NSView {

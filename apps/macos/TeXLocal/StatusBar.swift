@@ -2,6 +2,7 @@ import SwiftUI
 
 enum BarMetrics {
     static let height: CGFloat = 36
+    /// The line over the bar, as Xcode's: a point, where the splits' vertical dividers are a device pixel.
     static let line: CGFloat = 1
     static let leading: CGFloat = 14
     static let trailing: CGFloat = 16.5
@@ -26,10 +27,8 @@ struct StatusBar: View {
             content(.short).labelStyle(.iconOnly)
         }
         .barRow(leading: BarMetrics.leading, trailing: BarMetrics.trailing)
-        // Its line's row, the row of the line over the File Outline's header beside it (`HeaderEdge`).
-        .padding(.top, BarMetrics.line)
-        // No ground of its own: AppKit's scroll edge lies under the bar (`buildArea`), and draws no line, so the bar has its own.
-        .overlay(alignment: .top) { Divider() }
+        // No ground of its own: AppKit's scroll edge lies under the bar and draws a device pixel of its line over it, and a
+        // `LineRest` the rest of the point (`WorkspaceController.buildStatusBar`), level with the File Outline header's.
         // Clicks between its controls stay with the bar, not the text or pages scrolled beneath it.
         .contentShape(.rect)
         .monospacedDigit()
