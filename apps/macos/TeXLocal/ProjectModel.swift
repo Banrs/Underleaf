@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 
 /// A project's window state over the core's session for it (docs/core-api.md), which owns its documents' text, saves,
 /// builds, conflicts with other apps, the folder's watcher and Live Preview, and says what changed in events.
@@ -25,9 +26,10 @@ final class ProjectModel {
     @ObservationIgnored private(set) var topHeading: Int?
     /// The outline's row for where the writer is: the caret's heading, or the top line's once a scroll passes a heading.
     private(set) var currentHeading: Int?
+    /// The line `currentHeading` is for: the caret's, or the top line's once a scroll passed a heading.
     @ObservationIgnored private var currentLine = 1
+    /// For the rest of the turn the caret moved in, so a scroll that move made leaves the caret's heading current.
     @ObservationIgnored private var caretMoved = false
-    @ObservationIgnored private(set) var findingHeadings: Task<Void, Never>?
 
     @ObservationIgnored private(set) var session: UInt64?
     @ObservationIgnored private var root: URL?
@@ -35,7 +37,7 @@ final class ProjectModel {
     private var documents: [String: DocumentState] = [:]
     /// Why a document held after Cancel in an alert isn't saved, for the status bar.
     private var heldReasons: [String: String] = [:]
-    @ObservationIgnored private var lineIssues: [String: [Int: SourceTextView.LineIssue]] = [:]
+    @ObservationIgnored private var lineIssues: [String: [Int: IssuesEvent.Line]] = [:]
     @ObservationIgnored private var composingPath: String?
     /// A `tree` event came before the answer to the session's open, whose tree is older.
     @ObservationIgnored private var treeChanged = false
@@ -84,8 +86,11 @@ final class ProjectModel {
     @ObservationIgnored weak var app: AppModel?
     let core = Core.shared
     @ObservationIgnored private var analysis: Task<Void, Never>?
+    /// Files open one at a time, and only the latest asked for carries on: the editor never shows one file while
+    /// `openPath` names another, and no open leaves the session a document it doesn't show.
+    @ObservationIgnored private var opens: Task<Void, Never>?
+    @ObservationIgnored private var openRequests = 0
     // Each of these is cancelled by the next request of its kind, which then has the editor or viewer.
-    @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored var syncTask: Task<Void, Never>?
     @ObservationIgnored var pdfLoad: Task<Bool, Never>?
     /// The build's events in turn: a finished build's PDF is shown before the next event says what follows it.
@@ -121,7 +126,7 @@ final class ProjectModel {
     var editsText: Bool { openKind?.isText == true }
 
     private func openKindChanged() {
-        guard let openPath else { openKind = nil; return }
+        guard let openPath else { return openKind = nil }
         if let kind = tree.node(at: openPath)?.kind, kind != openKind { openKind = kind }
     }
 
@@ -179,11 +184,7 @@ final class ProjectModel {
             // With automatic builds and no PDF, the session starts one.
             let opened = try await core.call("session_open", ["id": id, "session": session, "autoCompile": app?.autoCompile ?? false],
                                              as: SessionOpened.self)
-            guard !closed else {
-                core.forget(session)
-                core.send("session_close", ["session": session])
-                return
-            }
+            guard !closed else { throw CancellationError() }
             self.session = session
             root = URL(filePath: opened.root, directoryHint: .isDirectory)
             settings = opened.settings
@@ -194,6 +195,8 @@ final class ProjectModel {
             await analysis?.value
         } catch {
             core.forget(session)
+            // Left meanwhile, or the core may have opened it and failed only in its answer; one it never opened is a 404, logged.
+            core.send("session_close", ["session": session])
             // Home stays, with the alert over it: a workspace would have no files to show.
             guard !closed else { return }
             report(error, "Couldn’t Open “\(id)”")
@@ -211,7 +214,11 @@ final class ProjectModel {
             guard let self, line != cursorLine || column != cursorColumn else { return }
             cursorLine = line
             cursorColumn = column
-            (currentLine, caretMoved) = (line, true)
+            currentLine = line
+            if !caretMoved {
+                caretMoved = true
+                Task { [weak self] in self?.caretMoved = false }
+            }
             findHeadings()
             liveCaret()
         }
@@ -289,13 +296,12 @@ final class ProjectModel {
         }
     }
 
-    /// Another app's text, or the disk's after Revert: shown without an edit, as the session waits for to save the file again.
+    /// Another app's text, or the disk's after Revert: shown without an edit, which the session waits for before it saves
+    /// the file again.
     private func reload(_ event: ReloadEvent) {
         if editor.path == event.path {
-            let top = topLine
             editor.reload(text: event.text)
             analyze()
-            editor.reveal(line: top, atTop: true, focus: false)
         } else if let session, let source = SourceDocument(session: session, path: event.path) {
             source.reload(event.text)
         }
@@ -324,12 +330,9 @@ final class ProjectModel {
     }
 
     private func markIssues(_ event: IssuesEvent) {
-        let lines = Dictionary(event.lines.map { line in
-            (line.line, SourceTextView.LineIssue(isError: line.error, message: line.message, short: line.short, compact: line.compact,
-                                                 tokens: line.tokens.map(\.range), others: line.others))
-        }) { $1 }
+        let lines = Dictionary(event.lines.map { ($0.line, $0) }) { $1 }
         lineIssues[event.path] = lines.isEmpty ? nil : lines
-        if editor.path == event.path { editor.textView.issueLines = lines }
+        if editor.path == event.path { editor.textView.issues.lines = lines }
     }
 
     private func showTree(_ event: TreeEvent) {
@@ -349,39 +352,47 @@ final class ProjectModel {
 
     // MARK: - Editing
 
-    /// Only the latest open carries on, so the editor can't show one file while `openPath` names another.
+    /// After the opens asked for before it; one superseded meanwhile stops, closing the document it opened.
     func open(_ path: String, line: Int? = nil, column: Int? = nil, atTop: Bool = false, focus: Bool = true) async {
-        await restart(&openTask) { [self] in
+        openRequests += 1
+        let request = openRequests
+        let latest = { request == self.openRequests && !self.closed }
+        await enqueue(&opens) { [self] in
+            guard latest() else { return }
             if path != openPath {
                 guard let session else { return }
+                let text: Bool
                 do {
                     // A file made a moment ago may not be in the tree yet.
                     if tree.node(at: path) == nil { await tree.reload() }
-                    // Read first and closed last, with nothing awaited between the close and the switch.
-                    if isText(path) { try await core.call("session_open_document", ["session": session, "path": path]) }
-                    guard !Task.isCancelled, !closed else { return }
-                    if let was = openPath, editsText {
-                        guard await closeDocument(was), !closed else { return }
-                    }
-                    show(path, focus: focus)
+                    text = isText(path)
+                    if text { try await core.call("session_open_document", ["session": session, "path": path]) }
                 } catch {
-                    if !Task.isCancelled, !closed { report(error, "Couldn’t Open “\(path.fileName)”") }
+                    if latest() { report(error, "Couldn’t Open “\(path.fileName)”") }
                     return
                 }
+                // Read first and closed last, with nothing awaited between the close and the switch.
+                var shows = latest()
+                if shows, let was = openPath, editsText { shows = await closeDocument(was) && latest() }
+                guard shows else {
+                    // The session keeps no document the editor doesn't show; a later open of it opens it again.
+                    if text, path != openPath, !closed { core.send("session_close_document", ["session": session, "path": path]) }
+                    return
+                }
+                show(path, focus: focus)
             }
-            if let line, editsText, !Task.isCancelled, !closed { editor.reveal(line: line, column: column, atTop: atTop, focus: focus) }
+            if let line, editsText, latest() { editor.reveal(line: line, column: column, atTop: atTop, focus: focus) }
         }.value
     }
 
     /// Its text as the session's document has it now, whatever reloads came while it opened.
     private func show(_ path: String, focus: Bool) {
         openPath = path
-        openKind = tree.node(at: path)?.kind
         analyze()
         guard editsText else { return }
         guard let session, let source = SourceDocument(session: session, path: path) else { openPath = nil; return }
         editor.open(path: path, text: source.text, source: source, focus: focus)
-        editor.textView.issueLines = lineIssues[path] ?? [:]
+        editor.textView.issues.lines = lineIssues[path] ?? [:]
     }
 
     /// Saved first; false, staying open, if that failed or asks about the disk.
@@ -447,54 +458,39 @@ final class ProjectModel {
     }
 
     /// A scroll makes the top line's heading the current one only as it passes a heading, and a caret's move wins over a
-    /// scroll at the same time.
+    /// scroll in the same turn.
     private func findHeadings() {
-        let top = topLine
-        findingHeadings?.cancel()
-        findingHeadings = Task {
-            let atTop = await heading(at: top)
-            guard !Task.isCancelled else { return }
-            if atTop != topHeading {
-                topHeading = atTop
-                if !caretMoved { currentLine = top }
-            }
-            caretMoved = false
-            var current = atTop
-            if currentLine != top { current = await heading(at: currentLine) }
-            if !Task.isCancelled, current != currentHeading { currentHeading = current }
+        let atTop = heading(at: topLine)
+        if atTop != topHeading {
+            topHeading = atTop
+            if !caretMoved { currentLine = topLine }
         }
+        let current = currentLine == topLine ? atTop : heading(at: currentLine)
+        if current != currentHeading { currentHeading = current }
     }
 
-    private func heading(at line: Int) async -> Int? {
+    /// At once: the core answers it from the outline it keeps, without the session's queue (docs/core-api.md).
+    private func heading(at line: Int) -> Int? {
         guard let session, let openPath, !outline.isEmpty else { return nil }
-        return try? await core.call("session_outline_current", ["session": session, "path": openPath, "line": line], as: Int?.self)
+        return try? core.now("session_outline_current", ["session": session, "path": openPath, "line": line], as: Int?.self)
     }
 
     // MARK: - Changes on disk
 
-    /// Changed on Disk's answers are `keep` and `revert`, Moved or Deleted's `saveMissing` and `closeMissing`. Cancel in
-    /// either, `leave`: the edits stay unsaved, and the autosave quiet, until a save is asked for, which asks again.
-    enum ConflictAnswer { case keep, revert, saveMissing, closeMissing, leave(reason: String) }
-
-    func resolve(_ path: String, _ answer: ConflictAnswer) {
-        let sent: String
-        switch answer {
-        case .keep: (diskConflict, sent) = (nil, "save")
-        case .revert: (diskConflict, sent) = (nil, "revert")
-        case .saveMissing: (missingFile, sent) = (nil, "save")
-        case .closeMissing: (missingFile, sent) = (nil, "close")
-        case .leave(let reason):
-            (diskConflict, missingFile, sent) = (nil, nil, "cancel")
-            heldReasons[path] = reason
-        }
-        if let session {
-            Task {
-                await alerting(String(localized: "“\(path.fileName)” Wasn’t Saved")) {
-                    try await core.call("session_resolve", ["session": session, "path": path, "answer": sent])
-                }
+    /// The question about `path` is answered (`save`, `revert`, `close`, or `cancel` with the reason it is held: the edits
+    /// stay unsaved, and the autosave quiet, until a save is asked for, which asks again); one about another file still
+    /// waits for its alert.
+    func answer(_ path: String, _ answer: String, holding reason: String? = nil) {
+        if diskConflict == path { diskConflict = nil }
+        if missingFile == path { missingFile = nil }
+        if let reason { heldReasons[path] = reason }
+        if answer == "close", openPath == path { clearOpenFile() }
+        guard let session else { return }
+        Task {
+            await alerting(String(localized: "“\(path.fileName)” Wasn’t Saved")) {
+                try await core.call("session_resolve", ["session": session, "path": path, "answer": answer])
             }
         }
-        if case .closeMissing = answer, openPath == path { clearOpenFile() }
     }
 
     // MARK: - Closing
@@ -513,7 +509,6 @@ final class ProjectModel {
         notices.cancel()
         analysis?.cancel()
         tree.close()
-        openTask?.cancel()
         syncTask?.cancel()
         pdfLoad?.cancel()
         // The session saves what it can, and stops its build and Live Preview.
@@ -531,19 +526,24 @@ final class ProjectModel {
 
     // MARK: - Settings
 
+    @ObservationIgnored private var settingsPatches = 0
+
     /// Shown at once; put back if the session refuses it. A build follows when automatic: the session's.
     @discardableResult func patchSettings(_ change: SettingsChange) async -> Bool {
         guard let session, !closed else { return false }
-        let before = settings
+        settingsPatches += 1
+        let patch = settingsPatches, before = settings
         settings?.apply(change)
+        // The session takes patches in order, but its answers can come back in another: the latest's has them all.
+        let latest = { patch == self.settingsPatches }
         guard let updated = await alerting("Couldn’t Change the Project’s Settings", {
             try await core.call("session_set_settings", ["session": session, "patch": change.patch], as: ProjectSettings.self)
         }) else {
-            if !closed { settings = before }
+            if !closed, latest() { settings = before }
             return false
         }
         guard !closed else { return false }
-        settings = updated
+        if latest() { settings = updated }
         if updated.mainFile != before?.mainFile { mainFileChanged() }
         return true
     }

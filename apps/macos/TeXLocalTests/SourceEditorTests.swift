@@ -59,13 +59,6 @@ struct SourceEditorTests {
         #expect(document.lineCount == 3 && document.lineStart(3) == 6 && document.text == "a\u{0}\nb\u{0}\nc")
     }
 
-    @Test func aTextViewOnItsOwnMirrorsItsEdits() {
-        let view = SourceTextView.plainDocument()
-        view.load("one")
-        view.insertText("x", replacementRange: .caret(0))
-        #expect(view.string == "xone" && view.document.text == "xone")
-    }
-
     /// Each key goes through the core, which closes brackets and steps over them, keeps the indentation and indents by Tab.
     @Test func typingIsTheCores() {
         open("")
@@ -95,6 +88,17 @@ struct SourceEditorTests {
         #expect(text.string == "x" && text.document.text == text.string)
     }
 
+    /// A project closing leaves its editor read-only: a key steps over no closer and offers no completions.
+    @Test func aReadOnlyEditorAsksTheCoreNothing() {
+        open("")
+        type("{")
+        text.isEditable = false
+        type("}")
+        #expect(text.string == "{}" && text.selectedRange() == .caret(1))
+        text.complete(nil)
+        #expect(text.completions.offered == nil)
+    }
+
     @Test func escapeStaysInTheEditor() throws {
         final class Catcher: NSResponder {
             var cancelled = false
@@ -104,10 +108,10 @@ struct SourceEditorTests {
         text.nextResponder = catcher
         open("plain")
         text.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-        #expect(!catcher.cancelled && text.offered == nil)
+        #expect(!catcher.cancelled && text.completions.offered == nil)
         open("\\be")
         text.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-        #expect(!catcher.cancelled && text.offered != nil)
+        #expect(!catcher.cancelled && text.completions.offered != nil)
     }
 
     @Test func typingAssistanceCanBeTurnedOff() throws {
@@ -121,11 +125,11 @@ struct SourceEditorTests {
         #expect(text.string == "}")
         open("\\")
         type("b")
-        #expect(text.offered == nil)
+        #expect(text.completions.offered == nil)
         text.complete(nil)
-        let all = try #require(text.offered).items.count
+        let all = try #require(text.completions.offered).items.count
         type("e")
-        #expect(try #require(text.offered).items.count < all)
+        #expect(try #require(text.completions.offered).items.count < all)
     }
 
     struct Step: Sendable {
@@ -144,11 +148,11 @@ struct SourceEditorTests {
         open(step.text)
         text.setSelectedRange(step.selection)
         #expect(editor.perform(step.command))
-        #expect(text.string == step.result && text.selectedRange() == step.selected && editor.document?.text == text.string)
+        #expect(text.string == step.result && text.selectedRange() == step.selected && text.document.text == text.string)
         text.undoManager?.undo()
-        #expect(text.string == step.text && editor.document?.text == text.string)
+        #expect(text.string == step.text && text.document.text == text.string)
         text.undoManager?.redo()
-        #expect(text.string == step.result && editor.document?.text == text.string)
+        #expect(text.string == step.result && text.document.text == text.string)
     }
 
     @Test func blocksTabThroughTheirFields() {
@@ -297,10 +301,10 @@ struct SourceEditorTests {
     func completionsFillTheirFields() throws {
         open("  \\beg")
         text.complete(nil)
-        let offered = try #require(text.offered)
+        let offered = try #require(text.completions.offered)
         #expect(offered.start == 2 && offered.items.first?.label == "\\begin")
         text.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        #expect(text.offered == nil && text.undoManager?.undoActionName == "Completion")
+        #expect(text.completions.offered == nil && text.undoManager?.undoActionName == "Completion")
         #expect(text.string == "  \\begin{env}\n    \n  \\end{env}" && text.selectedRange() == NSRange(location: 9, length: 3))
         type("itemize")
         #expect(text.string == "  \\begin{itemize}\n    \n  \\end{itemize}")
@@ -313,27 +317,27 @@ struct SourceEditorTests {
     @Test func theCompletionListTakesOnlyItsKeys() throws {
         open("\\")
         type("b")
-        let all = try #require(text.offered).items.count
+        let all = try #require(text.completions.offered).items.count
         type("e")
-        #expect(try #require(text.offered).items.count < all)
+        #expect(try #require(text.completions.offered).items.count < all)
         text.deleteBackward(nil)
-        #expect(text.offered?.items.count == all)
+        #expect(text.completions.offered?.items.count == all)
         text.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-        #expect(text.offered == nil && text.string == "\\b")
+        #expect(text.completions.offered == nil && text.string == "\\b")
         text.complete(nil)
-        let second = try #require(text.offered?.items[1])
+        let second = try #require(text.completions.offered?.items[1])
         text.doCommand(by: #selector(NSResponder.moveDown(_:)))
         text.doCommand(by: #selector(NSResponder.insertTab(_:)))
         #expect(text.string == second.text)
         open("\\be")
         text.complete(nil)
         type(" ")
-        #expect(text.offered == nil && text.string == "\\be ")
+        #expect(text.completions.offered == nil && text.string == "\\be ")
         open("\\be")
         text.complete(nil)
-        #expect(text.offered != nil)
+        #expect(text.completions.offered != nil)
         text.setSelectedRange(.caret(0))
-        #expect(text.offered == nil)
+        #expect(text.completions.offered == nil)
     }
 
     /// The list is a view over the editor's text, and nothing in it takes the keyboard: a click chooses a row, and the
@@ -342,7 +346,7 @@ struct SourceEditorTests {
         inWindow()
         open("\\")
         type("b")
-        _ = try #require(text.offered)
+        _ = try #require(text.completions.offered)
         let list = try #require(editor.scrollView.subviews.first { $0 is NSHostingView<CompletionRowsView> })
         list.layoutSubtreeIfNeeded()
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
@@ -369,11 +373,11 @@ struct SourceEditorTests {
         text.setMarkedText("仮", selectedRange: .caret(1), replacementRange: typed)
 
         open("second", path: "b.tex")
-        #expect(!text.hasMarkedText() && editor.document?.text == "second" && text.document.text == "second" && text.undoManager?.canUndo == false)
+        #expect(!text.hasMarkedText() && text.string == "second" && text.document.text == "second" && text.undoManager?.canUndo == false)
         // The old undo referred to provisional text that wasn't saved to a.tex.
         open("first", path: "a.tex")
         text.undoManager?.undo()
-        #expect(text.string == "first" && editor.document?.text == "first")
+        #expect(text.string == "first" && text.document.text == "first")
     }
 
     @Test func spellingIsTheProses() {
@@ -487,20 +491,85 @@ struct SourceEditorTests {
         inWindow()
         open("(a)", caret: 0)
         text.reducesMotion = { true }
-        _ = try colour(of: "a")
-        func filled() throws -> [Int] {
-            let manager = try #require(text.textLayoutManager)
-            var offsets: [Int] = []
-            manager.enumerateRenderingAttributes(from: manager.documentRange.location, reverse: false) { _, attributes, range in
-                if attributes[.backgroundColor] != nil { offsets.append(self.text.offset(range.location)) }
-                return true
-            }
-            return offsets
+        try layOut()
+        text.moveRight(nil)
+        #expect(text.partnerMark == NSRange(location: 2, length: 1))
+        text.moveRight(nil)
+        #expect(text.partnerMark == nil)
+        // A closer typed: the edit lays its line out again, which the fill outlasts until the selection moves.
+        open("(a", caret: 2)
+        try layOut()
+        type(")")
+        try layOut()
+        #expect(text.string == "(a)" && text.partnerMark == NSRange(location: 0, length: 1))
+        text.setSelectedRange(.caret(1))
+        #expect(text.partnerMark == nil)
+    }
+
+    /// Another app's text for the file shown keeps the caret and the top line where they were, as Xcode does.
+    @Test func aReloadKeepsTheCaretAndTheTopLine() throws {
+        inWindow()
+        let long = (1...400).map { "Line \($0)" }.joined(separator: "\n")
+        open(long, caret: 0)
+        editor.reveal(line: 100, atTop: true, focus: false)
+        let caret = NSRange(location: text.document.lineStart(120) + 2, length: 3)
+        text.setSelectedRange(caret)
+        let top = try #require(text.shownTop)
+        editor.reload(text: long + "\nmore")
+        #expect(text.selectedRange() == caret)
+        #expect(text.shownTop?.offset == top.offset && text.shownTop?.below == top.below)
+        editor.reload(text: "short")
+        #expect(text.selectedRange() == .caret(5))
+    }
+
+    /// The list is a view of the scroll view's, over the text: a scroll the viewport needs no new layout for moves it too.
+    @Test func theCompletionListFollowsAScroll() throws {
+        inWindow()
+        let lines = (1...200).map { $0 == 6 ? "\\be" : "Line \($0)" }
+        // After "\be".
+        open(lines.joined(separator: "\n"), caret: (lines[..<6].joined(separator: "\n") as NSString).length)
+        try layOut()
+        text.complete(nil)
+        _ = try #require(text.completions.offered)
+        let list = try #require(editor.scrollView.subviews.first { $0 is NSHostingView<CompletionRowsView> })
+        let before = list.frame
+        let clip = editor.scrollView.contentView
+        let step = 3 * (text.defaultParagraphStyle?.minimumLineHeight ?? 16)
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + step))
+        editor.scrollView.reflectScrolledClipView(clip)
+        #expect(abs(before.minY - list.frame.minY - step) <= 1, "Moved by \(before.minY - list.frame.minY), scrolled by \(step)")
+        // Its line scrolled out of sight: it closes.
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + 30 * step))
+        editor.scrollView.reflectScrolledClipView(clip)
+        #expect(text.completions.offered == nil && list.superview == nil)
+    }
+
+    /// What's typed in a mirrored field goes in both its places at every step of Undo, and one Undo should take it all back.
+    @Test func undoInAMirroredFieldKeepsItsPlacesAlike() throws {
+        open("\\beg")
+        let undo = try #require(text.undoManager)
+        // Each key an event of its own, in its own top-level undo group, as AppKit gives it.
+        undo.groupsByEvent = false
+        func step(_ action: () -> Void) {
+            undo.beginUndoGrouping()
+            action()
+            undo.endUndoGrouping()
         }
-        text.moveRight(nil)
-        #expect(try filled() == [2])
-        text.moveRight(nil)
-        #expect(try filled() == [])
+        step {
+            text.complete(nil)
+            text.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        }
+        #expect(text.string == "\\begin{env}\n  \n\\end{env}")
+        for key in "itemize" { step { type(String(key)) } }
+        #expect(text.string == "\\begin{itemize}\n  \n\\end{itemize}")
+        undo.undo()
+        let string = text.string as NSString
+        let begun = string.substring(with: NSRange(location: 7, length: string.range(of: "}").location - 7))
+        #expect(string.hasSuffix("\\end{\(begun)}") && text.document.text == text.string)
+        // The audit's suspicion (2026-10-17): each key its own step, as the mirror edits end the typing's coalescing.
+        withKnownIssue("Typing in a mirrored field may take an Undo per key", isIntermittent: true) {
+            #expect(text.string == "\\begin{env}\n  \n\\end{env}")
+        }
     }
 
     @Test func aThemeRecoloursTheText() async throws {
@@ -539,7 +608,7 @@ struct SourceEditorTests {
         let window = inWindow()
         open("one\ntwo\nthree", caret: 0)
         text.layoutSubtreeIfNeeded()
-        text.issueLines = [2: .init(isError: true, message: "Missing $ inserted", short: "Missing $ inserted")]
+        show(issue(2, "Missing $ inserted"))
         var asked: [Int] = []
         text.issueClicked = { asked.append($0) }
         func click(line: Int, shift: Bool = false) throws {
@@ -578,6 +647,17 @@ struct SourceEditorTests {
         #expect(shortCut?.text == "Undefined: \\undefinedmacro" && shortCut?.width == nil)
     }
 
+    /// An issue as the session's `issues` event has it, its one-line form the message itself.
+    private func issue(_ line: Int, _ message: String, error: Bool = true, compact: String? = nil, tokens: [NSRange] = [],
+                       others: [String] = []) -> IssuesEvent.Line {
+        IssuesEvent.Line(line: line, error: error, message: message, short: message, compact: compact,
+                         tokens: tokens.map { SourceRange(start: $0.location, length: $0.length) }, others: others)
+    }
+
+    private func show(_ issues: IssuesEvent.Line...) {
+        text.issues.lines = Dictionary(uniqueKeysWithValues: issues.map { ($0.line, $0) })
+    }
+
     private func layOut(width: CGFloat? = nil) throws {
         if let width { editor.scrollView.frame.size.width = width }
         editor.scrollView.layoutSubtreeIfNeeded()
@@ -590,17 +670,15 @@ struct SourceEditorTests {
     @Test func anIssuesMessageIsAtItsLinesEnd() throws {
         let window = inWindow()
         // The core's: where the line has the command (crates/texlocal-core's `command_ranges`).
-        let undefined = SourceTextView.LineIssue(isError: true, message: "Undefined control sequence: \\foo",
-                                                 short: "Undefined control sequence: \\foo", compact: "Undefined: \\foo",
-                                                 tokens: [NSRange(location: 4, length: 4), NSRange(location: 19, length: 4)])
+        let undefined = issue(2, "Undefined control sequence: \\foo", compact: "Undefined: \\foo",
+                              tokens: [NSRange(location: 4, length: 4), NSRange(location: 19, length: 4)])
         open("one\nUse \\foo here, and \\foo there.\n\n", caret: 0)
-        text.issueLines = [1: .init(isError: false, message: "Marked", short: "Marked"), 2: undefined,
-                           4: .init(isError: true, message: "Emergency stop", short: "Emergency stop", others: ["Missing \\begin{document}"])]
+        show(issue(1, "Marked", error: false), undefined, issue(4, "Emergency stop", others: ["Missing \\begin{document}"]))
         try layOut()
         let padding = try #require(text.textContainer).lineFragmentPadding
         let digit = ("0" as NSString).size(withAttributes: [.font: try #require(text.font)]).width
         let font = NSFont.systemFont(ofSize: 13)
-        var rows = text.issueRows
+        var rows = text.issues.rows
         // The last line is the document's empty one, laid out with the paragraph before it.
         #expect(rows.map(\.line) == [1, 2, 4] && rows.map(\.isError) == [false, true, true])
         for row in rows {
@@ -627,22 +705,22 @@ struct SourceEditorTests {
         // text, on whole points, as Xcode's, in the view it had.
         try layOut(width: 520)
         let views = rows.map { $0.message?.view }
-        rows = text.issueRows
+        rows = text.issues.rows
         let cut = try #require(rows[1].message)
         #expect(cut.cut && cut.rect.maxX == rows[1].band.maxX - 1 && cut.rect.width == cut.rect.width.rounded())
         #expect(cut.rect.minX >= start + 31 * digit && cut.rect.minX < start + 31 * digit + 1 && cut.view === views[1])
         #expect(rows[1].tip == "Undefined control sequence: \\foo" && rows[0].message?.cut == false)
         // Room for the symbol and not for words: the symbol alone, and the help tag's words.
         open("one\nUse \\foo here, and \\foo there, to the edge\n", caret: 0)
-        text.issueLines = [2: undefined]
+        show(undefined)
         try layOut(width: 480)
-        let alone = try #require(text.issueRows.first?.message)
-        #expect(alone.cut && alone.rect.width == IssueBox.Metrics.width(ofText: nil, font: font, issues: 1) && text.issueRows.first?.tip != nil)
+        let alone = try #require(text.issues.rows.first?.message)
+        #expect(alone.cut && alone.rect.width == IssueBox.Metrics.width(ofText: nil, font: font, issues: 1) && text.issues.rows.first?.tip != nil)
         // No room: the band is left, and the help tag's words.
         open("one\nUse \\foo here, and \\foo there, to the edge\n", caret: 0)
-        text.issueLines = [2: undefined]
+        show(undefined)
         try layOut(width: 420)
-        rows = text.issueRows
+        rows = text.issues.rows
         #expect(rows.count == 1 && rows[0].message == nil && rows[0].tip == "Undefined control sequence: \\foo" && rows[0].tokens.count == 2)
         #expect(!text.subviews.contains { $0 is IssueMessageView })
     }
@@ -650,11 +728,11 @@ struct SourceEditorTests {
     @Test func aClickOnAnIssuesMessageShowsTheIssue() throws {
         let window = inWindow()
         open("one\ntwo\nthree", caret: 5)
-        text.issueLines = [2: .init(isError: true, message: "Missing $ inserted", short: "Missing $ inserted")]
+        show(issue(2, "Missing $ inserted"))
         try layOut()
         var asked: [Int] = []
         text.issueClicked = { asked.append($0) }
-        let message = try #require(text.issueRows.first?.message).rect
+        let message = try #require(text.issues.rows.first?.message).rect
         // In the window's coordinates.
         func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint { text.convert(NSPoint(x: x, y: y), to: nil) }
         let inside = point(message.midX, message.midY)
@@ -674,8 +752,7 @@ struct SourceEditorTests {
     @Test func theRotorsStepThroughHeadingsAndIssues() throws {
         open("a\n\\section{One}\nb\n\\section{Two}\nc", caret: 0)
         text.headings = { [(2, "One"), (4, "Two")] }
-        text.issueLines = [3: .init(isError: true, message: "Undefined control sequence", short: "Undefined control sequence"),
-                           5: .init(isError: false, message: "Marked", short: "Marked")]
+        show(issue(3, "Undefined control sequence"), issue(5, "Marked", error: false))
         let rotors = text.accessibilityCustomRotors()
         let headings = try #require(rotors.first { $0.type == .heading }), issues = try #require(rotors.first { $0.type == .custom })
         #expect(issues.label == "Issues")

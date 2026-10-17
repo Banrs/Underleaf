@@ -9,7 +9,7 @@ struct SectionLevelItems: View {
         let styles = project?.headingStyles ?? HeadingStyle.standard
         ForEach(styles, id: \.command) { style in
             // The run-in levels apart, as in Aa.
-            if style.command == "paragraph", style.command != styles.first?.command { Divider() }
+            if style == styles.first(where: \.isRunIn) { Divider() }
             Toggle(style.title,
                    isOn: Binding(get: { project?.headingCommand == style.command },
                                  set: { _ in project?.editor.perform(.heading(style.command)) }))

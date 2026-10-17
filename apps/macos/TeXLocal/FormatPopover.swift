@@ -38,12 +38,13 @@ final class FormatPopover: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) { popover.contentViewController = nil }
 }
 
-/// Bold, Italic and Underline, evenly spaced, lit when the selection is in their command; then the levels the document's class has
-/// (the core's `heading_styles`), each at its weight and shape there and its size scaled into Notes', at an even pitch, after its
-/// number as the class prints it. A style toggles and the popover stays, as Notes' does; a level is chosen and it closes, as a
-/// menu. It opens with the caret's level checked and nothing highlighted; the arrow keys start from the checked level, and the
-/// pointer highlights a level without taking the keyboard's focus to it. The highlight is also the keyboard's focus, which draws no
-/// ring: Tab shows where it is, and Return and Space act only on a highlighted level. Levels go by their commands.
+/// Bold, Italic and Underline, standard toggle buttons evenly spaced, on while the selection is in their command; then the
+/// levels the document's class has (the core's `heading_styles`), each at its weight and shape there and its size scaled into
+/// Notes', at an even pitch, after its number as the class prints it. A style toggles and the popover stays, as Notes' does; a
+/// level is chosen and it closes, as a menu. It opens with the caret's level checked and nothing highlighted; the arrow keys
+/// start from the checked level, and the pointer highlights a level without taking the keyboard's focus to it. The highlight is
+/// also the keyboard's focus, which draws no ring: Tab shows where it is, and Return and Space act only on a highlighted level.
+/// Levels go by their commands.
 struct FormatPanel: View {
     let app: AppModel
     let project: ProjectModel
@@ -52,8 +53,6 @@ struct FormatPanel: View {
     @FocusState private var focused: String?
     /// The level under the pointer or last reached by the arrow keys, as a menu's highlight.
     @State private var highlighted: String?
-    /// Set while the caret's level is given the keyboard on opening, which isn't a move to highlight.
-    @State private var seeding = false
     /// The selection's, read again as the text or the selection changes.
     @State private var styles = TextStyles()
 
@@ -90,7 +89,7 @@ struct FormatPanel: View {
             VStack(spacing: Self.rowGap) {
                 ForEach(headings, id: \.command) { style in
                     // The run-in levels set apart from the displayed ones, as Notes sets Block Quote apart from its styles.
-                    if style.command == "paragraph", style.command != headings.first?.command {
+                    if style == headings.first(where: \.isRunIn), style != headings.first {
                         separator
                             .padding(.horizontal, Self.dividerInset - Self.rowInset)
                             .padding(.vertical, Self.gap - Self.rowGap)
@@ -112,13 +111,10 @@ struct FormatPanel: View {
             return .handled
         }
         // At the caret's level, as a pop-up menu opens at its item.
-        .onAppear {
-            seeding = levels.contains(current)
-            focused = current
-        }
-        .onChange(of: focused) { _, level in
-            if seeding { seeding = false } else { highlighted = level }
-        }
+        .onAppear { focused = current }
+        // A key that moves the keyboard's focus (Tab) highlights where it went; the focus the popover hands out as it
+        // opens, to its first level and then the caret's, comes with the click on Aa and highlights nothing.
+        .onChange(of: focused) { _, level in if NSApp.currentEvent?.type == .keyDown { highlighted = level } }
         .onChange(of: project.editor.changes.count, initial: true) { styles = project.editor.textStyles }
     }
 
@@ -129,30 +125,13 @@ struct FormatPanel: View {
         Toggle(command.title, systemImage: symbol, isOn: Binding(get: { on }, set: { _ in
             app.perform(command, on: project)
         }))
-        .toggleStyle(GlassTile())
+        .toggleStyle(.button)
+        .buttonStyle(.accessoryBar)
+        .labelStyle(.iconOnly)
+        .controlSize(.large)
+        .imageScale(.large)
         // What it does, as the toolbar's own buttons for these say (HIG, Offering help).
         .help(help)
-    }
-
-    /// Notes' style toggles: the symbol alone, on a tile of the accent's glass while on.
-    fileprivate struct GlassTile: ToggleStyle {
-        /// Notes' tile's height, and its pitch along the row (measured, 27.2).
-        static let side: CGFloat = 24, width: CGFloat = 29
-
-        func makeBody(configuration: Configuration) -> some View {
-            Button { configuration.isOn.toggle() } label: {
-                configuration.label
-                    .labelStyle(.iconOnly)
-                    .imageScale(.large)
-                    .foregroundStyle(configuration.isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                    .frame(width: Self.width, height: Self.side)
-                    .glassEffect(configuration.isOn ? .regular.tint(.accentColor).interactive() : .identity,
-                                 in: .rect(cornerRadius: FormatPanel.highlightRadius))
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(configuration.isOn ? [.isToggle, .isSelected] : .isToggle)
-        }
     }
 
     private func row(_ style: HeadingStyle, layout: Layout, checked: Bool) -> some View {
@@ -173,7 +152,8 @@ struct FormatPanel: View {
                     Text(style.title)
                 }
                 .font(layout.font(style))
-                Spacer(minLength: 12)
+                // As wide as the widest level and the rows' margins: a menu's items, not a field.
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, Self.contentInset - Self.rowInset)
             .frame(height: layout.pitch - Self.rowGap)

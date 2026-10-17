@@ -10,29 +10,12 @@ enum MenuCommand: CaseIterable {
     case viewZoomIn, viewZoomOut, viewActualSize, viewFitWidth, viewFitPage, viewTextBigger, viewTextSmaller
     case compileRun, compileStop, compileClean, syncForward, syncInverse, issueNext, issuePrevious
 
-    var title: String { entry.title }
+    var title: String { spec.title }
+    var shortcut: KeyboardShortcut? { spec.shortcut }
 
-    /// ⌥⌘G is Go to Page, as in the Mac's PDF readers; Find in PDF… has none, as ⌘F finds in the PDF while it has the keyboard.
-    var shortcut: KeyboardShortcut? { entry.shortcut }
-
-    /// Text commands on the source's selection, which the menu bar's follow the source's keyboard for (`isEnabledInMenuBar`).
-    var editsSelection: Bool {
-        switch self {
-        case .editBold, .editItalic, .editUnderline, .editMath, .editComment, .editMoveLineUp, .editMoveLineDown: true
-        default: false
-        }
-    }
-
-    var symbol: String? {
-        switch self {
-        case .editBold: "bold"
-        case .editItalic: "italic"
-        case .editUnderline: "underline"
-        default: nil
-        }
-    }
-
-    private var entry: (title: String, shortcut: KeyboardShortcut?) {
+    /// Each command's title and key, side by side. ⌥⌘G is Go to Page, as in the Mac's PDF readers; Find in PDF… has none,
+    /// as ⌘F finds in the PDF while it has the keyboard.
+    private var spec: (title: String, shortcut: KeyboardShortcut?) {
         switch self {
         case .projectNew: ("New Project…", KeyboardShortcut("n", modifiers: [.command, .shift]))
         case .projectOpen: ("Open…", KeyboardShortcut("o"))
@@ -65,7 +48,7 @@ enum MenuCommand: CaseIterable {
         case .viewActualSize: ("Actual Size", KeyboardShortcut("0"))
         case .viewFitWidth: ("Fit Width", KeyboardShortcut("9"))
         case .viewFitPage: ("Fit Page", KeyboardShortcut("9", modifiers: [.command, .option]))
-        // ⌥⌘= and ⌥⌘− are the system's own screen zoom.
+        // None: ⌥⌘= and ⌥⌘− are the system's own screen zoom.
         case .viewTextBigger: ("Make Text Bigger", nil)
         case .viewTextSmaller: ("Make Text Smaller", nil)
         case .compileRun: ("Compile", KeyboardShortcut(.return))
@@ -75,6 +58,23 @@ enum MenuCommand: CaseIterable {
         case .syncInverse: ("Go to Source Position", nil)
         case .issueNext: ("Go to Next Issue", KeyboardShortcut("'"))
         case .issuePrevious: ("Go to Previous Issue", KeyboardShortcut("\""))
+        }
+    }
+
+    /// Text commands on the source's selection, which the menu bar's follow the source's keyboard for (`isEnabledInMenuBar`).
+    var editsSelection: Bool {
+        switch self {
+        case .editBold, .editItalic, .editUnderline, .editMath, .editComment, .editMoveLineUp, .editMoveLineDown: true
+        default: false
+        }
+    }
+
+    var symbol: String? {
+        switch self {
+        case .editBold: "bold"
+        case .editItalic: "italic"
+        case .editUnderline: "underline"
+        default: nil
         }
     }
 }

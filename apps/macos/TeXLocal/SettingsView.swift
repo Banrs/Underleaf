@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum SettingsPane: String { case general, editor, compiling, pdf, livePreview }
+enum SettingsPane: String { case general, editor, compiling, livePreview }
 
 /// In a Settings scene a TabView is the window's toolbar of panes, titles the window after the pane shown and sizes it to that pane (HIG, Settings).
 struct SettingsView: View {
@@ -12,7 +12,6 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape", value: .general) { GeneralSettings().settingsPane() }
             Tab("Editor", systemImage: "character.cursor.ibeam", value: .editor) { EditorSettings().settingsPane() }
             Tab("Compiling", systemImage: "hammer", value: .compiling) { CompilingSettings().settingsPane() }
-            Tab("PDF", systemImage: "richtext.page", value: .pdf) { PDFSettings().settingsPane() }
             Tab("Live Preview", systemImage: "bolt", value: .livePreview) { LivePreviewSettings().settingsPane() }
         }
         .frame(width: 500)
@@ -129,20 +128,6 @@ private struct CompilingSettings: View {
     }
 }
 
-private struct PDFSettings: View {
-    @AppStorage(DefaultsKey.pdfPaper) private var paper = PDFPaper.white
-
-    var body: some View {
-        Form {
-            Picker("Page Colour",
-                   detail: "Dark inverts the PDF’s pages for reading at night, keeping their colours’ hues. Printing and saving are unaffected.",
-                   selection: $paper) {
-                ForEach(PDFPaper.allCases) { Text($0.title).tag($0) }
-            }
-        }
-    }
-}
-
 private struct LivePreviewSettings: View {
     @Environment(AppModel.self) private var app
     @AppStorage(DefaultsKey.liveViewer) private var viewer = LiveViewer.pane
@@ -156,7 +141,7 @@ private struct LivePreviewSettings: View {
                             Text("Installed")
                         } else {
                             Text("Not Installed")
-                            OpenLinkButton.texpressoGuide
+                            LinkButton(title: "Install Guide", url: Links.texpressoGuide)
                         }
                     }
                 }
@@ -216,7 +201,7 @@ private struct ProgramFolder: View {
             let chosen = program.chosen(in: tex)
             LabeledContent {
                 HStack {
-                    if program == .tex, !tex.available { OpenLinkButton.getMacTeX }
+                    if program == .tex, !tex.available { LinkButton(title: "Get MacTeX", url: Links.mactex) }
                     if app.settingTeX { ProgressView().controlSize(.small).accessibilityLabel("Checking \(program.title)") }
                     Picker(program.title, selection: Binding<Choice>(get: { chosen == nil ? .automatic : .chosen }, set: {
                         switch $0 {

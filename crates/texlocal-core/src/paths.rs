@@ -26,12 +26,40 @@ pub(crate) fn normalize_segments<'a>(
                     return Err(CoreError::bad_request(escape_err));
                 }
             }
-            // Components of a UTF-8 input are themselves UTF-8.
-            Component::Normal(segment) => segments.push(segment.to_str().unwrap()),
+            Component::Normal(segment) => {
+                // Components of a UTF-8 input are themselves UTF-8.
+                let segment = segment.to_str().unwrap();
+                if cfg!(windows) && windows_refuses(segment) {
+                    return Err(CoreError::bad_request(format!(
+                        "“{segment}” isn't a name Windows allows"
+                    )));
+                }
+                segments.push(segment);
+            }
             _ => return Err(CoreError::bad_request(escape_err)),
         }
     }
     Ok(segments)
+}
+
+/// Whether Windows would not take `segment` as a name, or would take it for
+/// another: it drops trailing dots and spaces ("build." is "build"), reads
+/// ':' as a data stream and refuses `<>"|?*` and controls, and keeps the
+/// device names (CON, NUL, COM1…) whatever extension follows. Held on every
+/// platform so it can be tested anywhere; only Windows applies it.
+pub(crate) fn windows_refuses(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or_default();
+    let device = stem.trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        device
+            .strip_prefix(prefix)
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    };
+    segment.ends_with(['.', ' '])
+        || segment.contains(|c: char| c.is_control() || "<>:\"|?*".contains(c))
+        || matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// Resolve only the closest path component that already exists. This retains
@@ -187,14 +215,6 @@ pub(crate) fn fold_case(path: &str) -> String {
     }
 }
 
-/// Whether `path` is the entry `entry` or inside it, both forward-slash project
-/// paths with names spelt as the core listed or made them: open documents'
-/// paths, and the paths a rename or delete names.
-pub(crate) fn within(path: &str, entry: &str) -> bool {
-    path.strip_prefix(entry)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
 /// What follows the entry `entry` in `path`, both forward-slash project
 /// paths, with names compared as the volume compares them (`fold_case`), for a
 /// path as a user or the settings file spells it, such as the main file: ""
@@ -212,6 +232,30 @@ pub(crate) fn after_entry<'a>(path: &'a str, entry: &str) -> Option<&'a str> {
         rest = &rest[end..];
     }
     Some(rest)
+}
+
+/// Whether `path` is the entry `entry` or inside it, as `after_entry` compares:
+/// open documents' paths, and the paths a rename or delete names.
+pub(crate) fn within(path: &str, entry: &str) -> bool {
+    after_entry(path, entry).is_some()
+}
+
+/// Whether two paths name one entry, a link itself rather than its target.
+#[cfg(unix)]
+pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Whether two paths name one entry. Windows' file identity is had only by
+/// opening the file, which follows a link, so a link is only ever itself.
+#[cfg(windows)]
+pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
+    let link = |path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    !link(a) && !link(b) && same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 /// The normalized forward-slash spelling of a user-supplied project path, for
@@ -254,33 +298,101 @@ pub fn sanitize_name(name: &str) -> Result<String, CoreError> {
     if cfg!(windows) {
         clean.truncate(clean.trim_end_matches(['.', ' ']).len());
     }
-    if clean.is_empty() || clean.starts_with('.') {
+    if clean.is_empty() || clean.starts_with('.') || (cfg!(windows) && windows_refuses(&clean)) {
         return Err(CoreError::bad_request("Invalid name"));
     }
     Ok(clean)
 }
 
-/// Lexically normalize an absolute path (resolve `.` and `..` without touching
-/// the filesystem), for mapping tool output back into a project.
-fn normalize_abs(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
+/// The project file a tool names `input`, as TeX recorded it: relative to the
+/// project, or absolute under its folder as spelt or as resolved (TeX records
+/// the physical working directory, even if the root is a link), or under a
+/// folder it was built in before a move ("<old>/./<file>"). None for anything
+/// that is not one of the author's sources: outside the project, the settings
+/// file, generated output in the build folder however it is reached, a name a
+/// tool would read as an option, or no file.
+pub fn source_rel(root: &Path, input: &str) -> Option<String> {
+    let canonical = dunce::canonicalize(root).ok()?;
+    let input_path = Path::new(input);
+    let rel = if input_path.is_absolute() {
+        let inside = [root, &canonical]
+            .into_iter()
+            .find_map(|base| input_path.strip_prefix(base).ok());
+        match inside {
+            Some(rel) => rel.to_str()?,
+            None => input.split_once("/./")?.1,
         }
-    }
-    out
+    } else {
+        input
+    };
+    let segments = safe_segments(rel).ok()?;
+    let (abs, physical) = join_within(root, &segments, false).ok()?;
+    let physical = physical_segments(&physical);
+    let unsafe_name = |segments: &[&str]| {
+        is_in_build_dir(segments) || segments.iter().any(|s| s.starts_with('-'))
+    };
+    (abs.is_file() && !unsafe_name(&segments) && !unsafe_name(&physical))
+        .then(|| segments.join("/"))
 }
 
-/// The forward-slash relative path of `abs` inside `root`, or None if it lies
-/// outside or is the root itself. Both are normalized lexically first.
-pub fn rel_to_root(root: &Path, abs: &Path) -> Option<String> {
-    let abs = normalize_abs(abs);
-    let rel = abs.strip_prefix(normalize_abs(root)).ok()?;
-    let parts: Vec<_> = rel.iter().map(|part| part.to_string_lossy()).collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_file_guards_compare_names_as_the_volume_does() {
+        // On a Mac's or Windows' case-insensitive volume, Main.tex is main.tex.
+        let insensitive = cfg!(any(target_os = "macos", windows));
+        for (path, entry, after) in [
+            ("chapters/main.tex", "chapters", Some("/main.tex")),
+            ("chapters/main.tex", "chapters/main.tex", Some("")),
+            ("chapters2/main.tex", "chapters", None),
+            ("chapters", "chapters/main.tex", None),
+            ("main.tex", "Main.tex", insensitive.then_some("")),
+            (
+                "Chapters/a.tex",
+                "chapters",
+                insensitive.then_some("/a.tex"),
+            ),
+        ] {
+            assert_eq!(after_entry(path, entry), after, "{path} in {entry}");
+            assert_eq!(within(path, entry), after.is_some(), "{path} in {entry}");
+        }
+    }
+
+    #[test]
+    fn windows_names_that_alias_another_or_a_device_are_refused() {
+        for name in [
+            "build.",
+            "build ",
+            "a:b.tex",
+            "a<b",
+            "a\"b",
+            "q?",
+            "tab\there",
+            "CON",
+            "con.txt",
+            "Nul.tar.gz",
+            "aux",
+            "COM1",
+            "lpt9.log",
+            "PRN ",
+        ] {
+            assert!(windows_refuses(name), "{name:?}");
+        }
+        for name in [
+            "build",
+            "main.tex",
+            ".hidden",
+            "a b.tex",
+            "console",
+            "COM0",
+            "COM10",
+            "LPT",
+            "auxiliary",
+            "comma.tex",
+        ] {
+            assert!(!windows_refuses(name), "{name:?}");
+        }
+    }
 }

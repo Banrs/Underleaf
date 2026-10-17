@@ -10,23 +10,9 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::paths;
-use crate::syntax::catalog::{CATALOG, alternation};
-use crate::syntax::headings;
+use crate::syntax::catalog::CATALOG;
+use crate::syntax::{headings, prose, scan};
 
-static COMMENT_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*%").unwrap());
-static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\\])%.*$").unwrap());
-// Headings, inputs and their literal boundaries in reading order. Consume other
-// control sequences too, so an escaped slash cannot start a command.
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    let headings = alternation(CATALOG.heading_levels.iter().map(|level| &level.command));
-    let literals = alternation(&CATALOG.verbatim_environments);
-    Regex::new(&format!(
-        r"%|\\(?:(?P<heading>{headings})\*?\s*(?:\[[^\]]*\])?\s*\{{|(?:input|include|subfile)\s*\{{(?P<braced>[^{{}}%]+)\}}|input\s+(?P<bare>[^{{}}\\%\s]+)|begin\s*\{{(?P<literal>{literals})\}}|verb\*?(?P<delimiter>[^A-Za-z])|[A-Za-z]+|.)"
-    ))
-    .unwrap()
-});
-static COMMAND: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?").unwrap());
 // What a title drops whole: \texorpdfstring's TeX argument (its PDF string is
 // the group after), labels and notes.
 static TITLE_DROP: LazyLock<Regex> =
@@ -86,29 +72,6 @@ pub struct OutlineNode {
     pub children: Vec<Self>,
 }
 
-/// A session's `analyze` answer: the outline as a tree, the words, and the
-/// levels the main file's class has, as it sets and numbers them.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProjectAnalysis {
-    pub tree: Vec<OutlineNode>,
-    pub words: usize,
-    pub heading_styles: Vec<headings::Level>,
-}
-
-impl ProjectAnalysis {
-    /// `class`, the main file's; a class it doesn't know numbers its headings
-    /// as a book's once the document has chapters.
-    pub(crate) fn new(analysis: &Analysis, class: Option<&headings::DocumentClass>) -> Self {
-        let chapters = analysis.outline.iter().any(|h| h.command == "chapter");
-        Self {
-            tree: outline_tree(&analysis.outline),
-            words: analysis.words,
-            heading_styles: headings::heading_styles(class, chapters),
-        }
-    }
-}
-
 /// The outline nested by depth. A heading deeper than the one before it goes
 /// under it, so a subsection before any section sits flush, not under a
 /// missing parent.
@@ -152,36 +115,56 @@ pub fn outline_tree(outline: &[Heading]) -> Vec<OutlineNode> {
 
 /// The heading a line of a file is under, as its place in `outline`: the
 /// file's last at or above the line. None above the file's first, since where
-/// the file is read in isn't known.
+/// the file is read in isn't known. Its name is matched as the analysis
+/// matches files, so `\input{chapters/one}` is `Chapters/One.tex` where
+/// names fold case, as on the Mac's and Windows' disks.
 pub fn current_heading(outline: &[Heading], file: &str, line: usize) -> Option<usize> {
-    outline
-        .iter()
-        .rposition(|h| h.file.as_deref() == Some(file) && h.line <= line)
+    let file = paths::fold_case(file);
+    outline.iter().rposition(|h| {
+        h.line <= line
+            && h.file
+                .as_deref()
+                .is_some_and(|f| paths::fold_case(f) == file)
+    })
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+/// A session's `analyze` answer: the outline as a tree, the words, and the
+/// levels the main file's class has, as it sets and numbers them. The
+/// outline itself is kept for `outline_current`.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Analysis {
+    #[serde(skip)]
     pub outline: Vec<Heading>,
+    pub tree: Vec<OutlineNode>,
     pub words: usize,
+    pub heading_styles: Vec<headings::Level>,
 }
 
 /// The document LaTeX reads from the main file, into the files its \input,
 /// \include and \subfile name (each once, so a loop ends): the headings in
 /// reading order, each with its file, and the words of them all. `open` is the
 /// editor's file: when the main file doesn't reach it, the document is that
-/// file alone.
-pub fn analyze_project(root: &Path, main: &str, open: &str) -> Analysis {
-    let Ok(open) = paths::rel_key(open) else {
-        return Analysis::default();
-    };
-    let key = paths::fold_case(&open);
+/// file alone. `class` is the main file's; a class it doesn't know numbers
+/// its headings as a book's once the document has chapters.
+pub fn analyze_project(
+    root: &Path,
+    main: &str,
+    open: &str,
+    class: Option<&headings::DocumentClass>,
+) -> Analysis {
     let mut analysis = Analysis::default();
-    let mut seen = HashSet::new();
-    read(root, main, &mut seen, &mut analysis);
-    if !seen.contains(&key) {
-        analysis = Analysis::default();
-        read(root, &open, &mut HashSet::new(), &mut analysis);
+    if let Ok(open) = paths::rel_key(open) {
+        let mut seen = HashSet::new();
+        read(root, main, &mut seen, &mut analysis);
+        if !seen.contains(&paths::fold_case(&open)) {
+            analysis = Analysis::default();
+            read(root, &open, &mut HashSet::new(), &mut analysis);
+        }
     }
+    let chapters = analysis.outline.iter().any(|h| h.command == "chapter");
+    analysis.tree = outline_tree(&analysis.outline);
+    analysis.heading_styles = headings::heading_styles(class, chapters);
     analysis
 }
 
@@ -199,78 +182,115 @@ fn read(root: &Path, file: &str, seen: &mut HashSet<String>, into: &mut Analysis
         return;
     };
     let text = crate::lossy_string(text);
-    let mut literal: Option<String> = None;
-    for (index, line) in text.lines().enumerate() {
-        if !COMMENT_LINE.is_match(line) {
-            into.words += words(line);
-        }
-        let mut code = line;
-        let mut heading_on_line = false;
-        loop {
-            if let Some(end) = literal.as_ref() {
-                let Some((_, rest)) = code.split_once(end.as_str()) else {
-                    break;
-                };
-                code = rest;
-                literal = None;
+    // The file's headings in reading order, one a line, and the files it
+    // reads in, read where it does: found as its words are counted, by the
+    // scanner, so none is in a comment, maths or literal code.
+    let mut heading_line = None;
+    let words = prose::words(&text, |text, name, name_end| {
+        let line = text.line_index(name_end as u32) + 1;
+        let units = &text.units;
+        let mut levels = CATALOG.heading_levels.iter();
+        if let Some(depth) = levels.position(|l| l.command == name) {
+            if heading_line != Some(line)
+                && let Some(title) = title(units, name_end)
+            {
+                let heading = Heading::new(depth, plain_title(&title), line, Some(file.clone()));
+                into.outline.push(heading);
             }
-            let Some(m) = TOKEN.captures(code) else {
-                break;
-            };
-            let token = m.get(0).unwrap();
-            if token.as_str() == "%" {
-                break;
-            }
-            code = &code[token.end()..];
-            if let Some(heading) = m.name("heading") {
-                if !heading_on_line && let Some(title) = brace_group(code) {
-                    let depth = CATALOG
-                        .heading_levels
-                        .iter()
-                        .position(|level| level.command == heading.as_str())
-                        .expect("a heading level of the catalog");
-                    let (title, line) = (plain_title(title), index + 1);
-                    into.outline
-                        .push(Heading::new(depth, title, line, Some(file.clone())));
-                }
-                heading_on_line = true;
-            } else if let Some(name) = m.name("braced").or_else(|| m.name("bare")) {
-                let name = name.as_str().trim();
-                let tex = format!("{}.tex", name.strip_suffix(".tex").unwrap_or(name));
-                // TeX tries name.tex before the name as written.
-                if let Some(input) = [tex, name.to_owned()]
-                    .into_iter()
-                    .find(|rel| paths::safe_path(root, rel).is_ok_and(|path| path.is_file()))
-                {
-                    read(root, &input, seen, into);
-                }
-            } else if let Some(environment) = m.name("literal") {
-                literal = Some(format!("\\end{{{}}}", environment.as_str()));
-            } else if let Some(delimiter) = m.name("delimiter") {
-                let Some((_, rest)) = code.split_once(delimiter.as_str()) else {
-                    break;
-                };
-                code = rest;
+            heading_line = Some(line);
+        } else if matches!(name, "input" | "include" | "subfile")
+            && let Some(name) = input_name(units, name_end, name == "input")
+        {
+            let tex = format!("{}.tex", name.strip_suffix(".tex").unwrap_or(&name));
+            // TeX tries name.tex before the name as written.
+            if let Some(input) = [tex, name]
+                .into_iter()
+                .find(|rel| paths::safe_path(root, rel).is_ok_and(|path| path.is_file()))
+            {
+                read(root, &input, seen, into);
             }
         }
-    }
+    });
+    into.words += words;
 }
 
-/// The brace group opened just before `rest`, up to its matching `}`, so a
-/// title keeps its nested groups; None when it doesn't close on the line.
-fn brace_group(rest: &str) -> Option<&str> {
-    let (mut depth, mut escaped) = (0, false);
-    for (i, b) in rest.bytes().enumerate() {
-        match b {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'{' => depth += 1,
-            b'}' if depth == 0 => return Some(&rest[..i]),
-            b'}' => depth -= 1,
+/// A heading's title, from where its command's name ends: past its star and
+/// short title, its braced argument, which may run on over line breaks, as
+/// a hard-wrapped title does, but not past a blank line; without comments.
+fn title(units: &[u16], name_end: usize) -> Option<String> {
+    let at = |i: usize, c: char| units.get(i) == Some(&(c as u16));
+    let mut i = spaces(units, name_end)?;
+    if at(i, '*') {
+        i = spaces(units, i + 1)?;
+    }
+    if at(i, '[') {
+        i = spaces(units, argument(units, i)?.1)?;
+    }
+    let (title, _) = at(i, '{').then(|| argument(units, i))??;
+    Some(String::from_utf16_lossy(&title))
+}
+
+/// Past the spaces from `i`, line breaks among them, but not a blank line.
+fn spaces(units: &[u16], mut i: usize) -> Option<usize> {
+    while let Some(&u) = units.get(i) {
+        if u == '\n' as u16 && scan::paragraph_end(units, i) {
+            return None;
+        }
+        if !char::from_u32(u as u32).is_some_and(char::is_whitespace) {
+            break;
+        }
+        i += 1;
+    }
+    Some(i)
+}
+
+/// The argument whose `{` or `[` is at `open`, without its comments, and
+/// where it ends: at its close, braces nesting and escaped ones not
+/// counting; none when a blank line comes first.
+fn argument(units: &[u16], open: usize) -> Option<(Vec<u16>, usize)> {
+    let close = if units[open] == '[' as u16 { ']' } else { '}' };
+    let (mut text, mut depth, mut i) = (Vec::new(), 0usize, open + 1);
+    while let Some(&u) = units.get(i) {
+        match char::from_u32(u as u32).unwrap_or_default() {
+            // An escape, but not of a line feed: that may end the paragraph.
+            '\\' if units.get(i + 1).is_some_and(|&next| next != '\n' as u16) => {
+                text.extend_from_slice(&units[i..i + 2]);
+                i += 2;
+                continue;
+            }
+            '%' => {
+                i += units[i..].iter().take_while(|&&u| u != '\n' as u16).count();
+                continue;
+            }
+            '\n' if scan::paragraph_end(units, i) => return None,
+            c if c == close && depth == 0 => return Some((text, i + 1)),
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
+        text.push(u);
+        i += 1;
     }
     None
+}
+
+/// The file an \input, \include or \subfile names on its line: in braces,
+/// or for \input (`bare`) also as TeX reads a name without them, to a space.
+fn input_name(units: &[u16], name_end: usize, bare: bool) -> Option<String> {
+    let rest = &units[name_end..];
+    let line = rest.iter().position(|&u| u == '\n' as u16);
+    let line = String::from_utf16_lossy(&rest[..line.unwrap_or(rest.len())]);
+    let after = line.trim_start();
+    let name = match after.strip_prefix('{') {
+        Some(braced) => braced.split_once('}')?.0,
+        None if bare && after.len() < line.len() => {
+            let end = after.find(|c: char| c.is_whitespace() || "{}\\%".contains(c));
+            &after[..end.unwrap_or(after.len())]
+        }
+        None => return None,
+    };
+    let name = name.trim();
+    (!name.is_empty() && !name.contains(['{', '%'])).then(|| name.to_owned())
 }
 
 /// A title as the outline shows it: styles, labels and grouping braces gone,
@@ -281,8 +301,8 @@ fn plain_title(title: &str) -> Option<String> {
     while let Some(m) = TITLE_DROP.find(rest) {
         title.push_str(&rest[..m.start()]);
         rest = &rest[m.end()..];
-        if let Some(group) = brace_group(rest) {
-            rest = &rest[group.len() + 1..];
+        if let Some(close) = scan::closing_brace(rest) {
+            rest = &rest[close + 1..];
         } else {
             title.push_str(m.as_str());
         }
@@ -294,28 +314,6 @@ fn plain_title(title: &str) -> Option<String> {
         "" => None,
         title => Some(title.into()),
     }
-}
-
-/// Rough word count of a line's code: drop commands and TeX's special
-/// characters, and count the runs left that contain a letter.
-fn words(line: &str) -> usize {
-    // Without a % there is no comment to drop.
-    let code = if line.contains('%') {
-        COMMENT
-            .captures(line)
-            .map_or(line, |m| &line[..m.get(1).unwrap().end()])
-    } else {
-        line
-    };
-    // What separates words: spaces and TeX's special characters.
-    let word_break = |c: char| {
-        c.is_whitespace() || matches!(c, '{' | '}' | '$' | '&' | '_' | '^' | '~' | '\\' | '%')
-    };
-    COMMAND
-        .replace_all(code, " ")
-        .split(word_break)
-        .filter(|w| w.chars().any(char::is_alphabetic))
-        .count()
 }
 
 #[cfg(test)]
@@ -342,14 +340,17 @@ mod tests {
             // Neither is a space, so each joins its neighbours.
             ("x\u{feff}y z\u{200b}w", 2),
             ("Ελληνικά слова 漢字です עברית", 4),
-            ("a{b}c$d$e&f_g^h~i", 9),
-            ("\\textbf{bold} \\cite[p. 3]{key} 42 -- ...", 2),
+            ("a{b}c&d_e^f~g", 7),
+            // Maths is no prose.
+            ("a{b}c$d$e", 4),
+            // What \cite takes is no prose either.
+            ("\\textbf{bold} \\cite[p. 3]{key} 42 -- ...", 1),
             ("kept % dropped words", 1),
             ("50\\% off % gone", 1),
             ("%all comment", 0),
         ];
         for (line, expected) in cases {
-            assert_eq!(words(line), expected, "{line:?}");
+            assert_eq!(prose::words(line, |_, _, _| {}), expected, "{line:?}");
         }
     }
 
@@ -381,9 +382,21 @@ mod tests {
                 &[
                     (2, "Starred", 1),
                     (2, "Long title", 2),
+                    (3, "Spaced", 3),
                     (2, "After a no-break space", 4),
                 ],
-                9,
+                10,
+            ),
+            // Titles that wrap, and one on the line after its command; not
+            // across a blank line, nor its comment.
+            (
+                "\\section{A title the editor\n  wraps at eighty}\n\\section\n{Next line}\n\\section{Not\n\nclosed}\n\\section{Commented % out\n here}",
+                &[
+                    (2, "A title the editor wraps at eighty", 1),
+                    (2, "Next line", 3),
+                    (2, "Commented here", 8),
+                ],
+                13,
             ),
             ("\\section{}\n\\chapter*{}", &[(2, "", 1), (1, "", 2)], 0),
             ("Text \\section{A} and \\subsection{B}", &[(2, "A", 1)], 4),
@@ -400,35 +413,40 @@ mod tests {
                     (2, "Notes", 3),
                     (2, "R&D at 50% {set}", 4),
                 ],
-                17,
+                14,
             ),
+            // Words are prose: not a citation's key, a comment, maths, a
+            // command's name, or the names a preamble or an environment has.
             (
                 "Hello \\textbf{bold} world \\cite[p.~3]{key} text \\\\ done",
                 &[],
-                6,
+                5,
             ),
             ("one two % three four\n50\\% off % really", &[], 3),
-            ("x^2 + y_1 = $a$ and~b & c{d}e", &[], 8),
+            ("a line break \\\\% then a comment", &[], 3),
+            ("x^2 + y_1 = $a$ and~b & c{d}e", &[], 7),
+            (
+                "\\documentclass[a4paper]{article}\n\\usepackage{amsmath}\n\\begin{document}\nTwo words\n\\begin{itemize}\\item one\\end{itemize}\n\\[ x + y \\]\n\\begin{lstlisting}\nx = 5 % 3\n\\end{lstlisting}\n\\end{document}",
+                &[],
+                3,
+            ),
             ("123 456 7.5 foo123", &[], 1),
             ("Café naïve Ελληνικά Русский 中文 123", &[], 5),
             (
                 "\\begin{verbatim}\n\\section{Hidden}\n\\end{verbatim}\\section{Visible}\n\\verb|\\section{Hidden}| \\section{After}\n\\\\section{Escaped}",
                 &[(2, "Visible", 3), (2, "After", 4)],
-                7,
+                4,
             ),
         ];
         let dir = tempfile::tempdir().unwrap();
         for &(text, outline, words) in cases {
             fs::write(dir.path().join("main.tex"), text).unwrap();
-            let expected = Analysis {
-                outline: outline
-                    .iter()
-                    .map(|&(depth, title, line)| heading(depth, title, "main.tex", line))
-                    .collect(),
-                words,
-            };
-            let found = analyze_project(dir.path(), "main.tex", "main.tex");
-            assert_eq!(found, expected, "{text}");
+            let expected: Vec<_> = outline
+                .iter()
+                .map(|&(depth, title, line)| heading(depth, title, "main.tex", line))
+                .collect();
+            let found = analyze_project(dir.path(), "main.tex", "main.tex", None);
+            assert_eq!((found.outline, found.words), (expected, words), "{text}");
         }
     }
 
@@ -484,6 +502,9 @@ mod tests {
         assert_eq!(current_heading(&outline, "a.tex", 100), Some(4));
         assert_eq!(current_heading(&outline, "b.tex", 1), None);
         assert_eq!(current_heading(&outline, "c.tex", 5), None);
+        // The file named in another case is the same one where names fold it.
+        let folded = cfg!(any(target_os = "macos", windows)).then_some(3);
+        assert_eq!(current_heading(&outline, "A.TEX", 9), folded);
     }
 
     /// A project folder of `files`, each a path and its text.
@@ -516,7 +537,7 @@ mod tests {
                 .map(|h| (h.title.as_str(), h.file.as_deref(), h.line))
                 .collect()
         }
-        let whole = analyze_project(dir.path(), "main.tex", "chapters/a.tex");
+        let whole = analyze_project(dir.path(), "main.tex", "chapters/a.tex", None);
         assert_eq!(
             headings(&whole),
             [
@@ -526,8 +547,9 @@ mod tests {
                 ("End", Some("main.tex"), 6)
             ]
         );
-        assert_eq!(whole.words, 12);
-        let loose = analyze_project(dir.path(), "main.tex", "loose.tex");
+        // Its files' names aren't words.
+        assert_eq!(whole.words, 8);
+        let loose = analyze_project(dir.path(), "main.tex", "loose.tex", None);
         assert_eq!(headings(&loose), [("Loose", Some("loose.tex"), 1)]);
         assert_eq!(loose.words, 2);
     }
@@ -571,7 +593,7 @@ mod tests {
         ];
         for (files, open, titles) in cases {
             let dir = project(files);
-            let found = analyze_project(dir.path(), "main.tex", open).outline;
+            let found = analyze_project(dir.path(), "main.tex", open, None).outline;
             let found: Vec<_> = found.iter().map(|h| h.title.as_str()).collect();
             assert_eq!(found, titles, "{files:?} with {open} open");
         }

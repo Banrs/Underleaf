@@ -9,6 +9,7 @@ extension ProjectModel {
             try await core.call("create_entry", ["id": id, "path": folder.isEmpty ? name : "\(folder)/\(name)", "dir": directory,
                                                 "free": true], as: PathEvent.self).path
         }), !closed else { return nil }
+        // For the sidebar's rename that follows: the open below can be overtaken by a later one, which reads no tree for it.
         await tree.reload()
         if !directory { await open(made, focus: false) }
         return made
@@ -66,8 +67,8 @@ extension ProjectModel {
             changed: { [weak self] in await self?.tree.reload() },
             failed: { [weak self] title, error in self?.report(error, title) })
         trashed.append(item)
+        // The session's `tree` event follows the move.
         await item.moveToTrash()
-        if !closed { await tree.reload() }
     }
 
     /// The session saves and holds its saves under `path`, so no autosave makes the file again, and refuses the main file;

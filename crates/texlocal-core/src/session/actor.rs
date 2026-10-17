@@ -2,33 +2,38 @@
 //! watcher's news, handled one message at a time, so no two of them race.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use notify::RecommendedWatcher;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch as signal};
 use tokio::time::Instant;
 
+use super::build::Builds;
 use super::live::Live;
 use super::watch::{self, Change, TreeIndex};
-use super::{Document, Engine, Msg, Outline, Sessions, Timings};
-use crate::analyze::{self, ProjectAnalysis};
-use crate::atomic::Stamp;
-use crate::compile::CompileResult;
+use super::{Document, Engine, Msg, Outline, Preview, Reply, Sessions, Timings};
+use crate::analyze;
 use crate::events::Emitter;
-use crate::logparse::LogItem;
 use crate::paths::{self, within};
-use crate::projects::{self, SymbolScan, Symbols};
+use crate::projects::{self, SymbolScan, Symbols, file_kind};
 use crate::service::{Service, arg, out, string_arg};
 use crate::settings;
-use crate::syntax::{TextRange, headings};
+use crate::stamp::Stamp;
+use crate::syntax::headings;
 use crate::{CoreError, lock};
 
 const MAIN_FILE_TRASH: &str = "Choose a different main file before moving this to the Trash.";
+/// Not Saved after a panic ended the session (`stopped`), for a document whose text was written,
+/// and for one whose edits couldn't be.
+const STOPPED_SAVED: &str = "Saving stopped after an internal error. What was typed so far is saved: close the project and open it again to go on.";
+const STOPPED_UNSAVED: &str = "Saving stopped after an internal error, and this file’s edits couldn’t be saved. Copy them out, then close the project and open it again.";
 const NOT_UTF8: &str =
     "It isn't UTF-8 text, and saving it here would change it. Convert it to UTF-8 to edit it.";
 
@@ -55,10 +60,13 @@ pub(crate) struct Doc {
     saved: u64,
     /// Save Anyway: written though the text is the disk's.
     force: bool,
-    /// The disk's text as the document would hold it; None while the file isn't UTF-8.
+    /// The disk's text as the document would hold it, as the session last wrote or
+    /// read it; None while the file isn't UTF-8.
     disk_text: Option<String>,
+    /// How the file ends its lines, which a save writes.
     newline: Newline,
-    /// While a stat still gives it, a change told of is the session's own save, or none.
+    /// While a stat still gives it, a change told of is the session's own save, or none;
+    /// None once the file has gone.
     disk_stamp: Option<Stamp>,
     /// Asked about once; until answered, no save writes over the other app's change
     /// or puts the file back.
@@ -71,7 +79,7 @@ pub(crate) struct Doc {
     /// A `document_reload` the host has yet to apply: nothing is saved meanwhile.
     reload: Option<Reload>,
     composing: bool,
-    issues: Vec<Value>,
+    pub issues: Vec<Value>,
     shown: Value,
 }
 
@@ -86,39 +94,51 @@ impl Doc {
     }
 }
 
-#[derive(Default)]
-struct Build {
-    compiling: bool,
-    /// One more build asked for during this one; `Some(true)` while every request was automatic.
-    queued: Option<bool>,
-    auto: bool,
-    /// The edit count when it began.
-    built: u64,
-    /// The version of each open document it builds (by id): an edit the session hears of
-    /// after it began is in it all the same when the document had it by then.
-    versions: HashMap<u64, u64>,
-    /// Its saves went through: else what it queued would build stale text.
-    saved: bool,
-}
-
 pub(crate) enum Later {
     Compile(bool),
-    /// Start live preview again; `ended`: because it ended by itself.
-    Restart {
-        ended: bool,
-    },
+    /// Start live preview again; true: because it ended by itself.
+    Restart(bool),
     FlushLive,
     Rescan,
 }
 
-type Reply = oneshot::Sender<Result<Value, CoreError>>;
+/// What the session waits for, each due at its time; those due together go in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Timer {
+    /// From the last edit to the autosave.
+    Autosave,
+    /// From a save, or a change elsewhere, to the scan of labels and citations.
+    Symbols,
+    /// The folder's changes, taken together once they settle.
+    Fs,
+    /// A stopped run, shown as halted once it has lasted.
+    Halting,
+    /// The caret, told to TeXpresso where it settled.
+    Caret,
+    /// A whole text TeXpresso couldn't be sent, sent again.
+    Retry,
+    /// The preview, started again after a rename, a new main file or a file gone.
+    Restart,
+    /// Files changed on disk, sent to TeXpresso.
+    Disk,
+    /// The Live Preview Log, sent since TeX's changed.
+    Log,
+}
+
+/// What woke the session's task.
+enum Wake {
+    Message(Msg),
+    Deadline,
+    TexFound,
+}
 
 pub(crate) struct Actor {
     pub id: u64,
     project: String,
     pub root: PathBuf,
-    service: Arc<Service>,
+    pub service: Arc<Service>,
     pub engine: Arc<dyn Engine>,
+    pub preview: Arc<dyn Preview>,
     events: Emitter,
     pub tx: mpsc::UnboundedSender<Msg>,
     pub shared: Arc<Mutex<HashMap<String, Document>>>,
@@ -128,34 +148,26 @@ pub(crate) struct Actor {
     next_doc: u64,
     symbols: Arc<RwLock<Arc<Symbols>>>,
     symbols_seq: u64,
-    symbols_at: Option<Instant>,
     /// What the last scan read; taken out while a scan runs, so one beside it starts afresh.
     symbol_scan: SymbolScan,
-    edits: u64,
+    pub edits: u64,
     /// The edit each path last had, kept for the session's life: a document closed since
     /// isn't marked with a build's issues on lines that may have moved.
-    last_edits: HashMap<String, u64>,
-    result_edits: u64,
-    build_pdf: bool,
-    outdated: bool,
+    pub last_edits: HashMap<String, u64>,
     pub auto_compile: bool,
-    build: Build,
-    issues: Vec<LogItem>,
+    pub builds: Builds,
+    /// Whether the last look for TeX found it (`Service::tex_found`).
+    tex: signal::Receiver<bool>,
     pub outline: Arc<Mutex<Outline>>,
     /// The analyses asked for.
     analyses: u64,
-    error_count: usize,
-    chosen: Option<usize>,
-    autosave_at: Option<Instant>,
+    pub timers: BTreeMap<Timer, Instant>,
     fs_pending: Vec<Change>,
-    fs_at: Option<Instant>,
     /// The listing as last read: the same files and folders make the same tree.
     pub tree: TreeIndex,
     _watcher: Option<RecommendedWatcher>,
-    deleting: Option<String>,
-    clean_waiting: Option<Reply>,
-    cleaning: Option<(Reply, bool, u64)>,
-    shown_build: Value,
+    /// The entries on their way to the Trash (`prepare_delete`): nothing saves into them.
+    deleting: BTreeSet<String>,
     pub live: Live,
     pub later: VecDeque<Later>,
     pub closed: bool,
@@ -178,7 +190,10 @@ impl Actor {
             .then(|| watch::watch(&root, tx.clone()))
             .flatten();
         let settings = settings::read_settings(&root);
-        let pdf = settings.pdf_path(&root).ok().filter(|pdf| pdf.is_file());
+        let pdf = settings
+            .output(&root, "pdf")
+            .ok()
+            .filter(|pdf| pdf.is_file());
         // All a host shows as the project opens, so it need ask for nothing first.
         let opened = json!({
             "session": id,
@@ -188,13 +203,15 @@ impl Actor {
             "settings": settings,
             "ui": settings::read_ui(&root),
         });
-        let build_pdf = pdf.is_some();
+        let mut builds = Builds::default();
+        builds.pdf = pdf.is_some();
         let mut actor = Self {
             id,
             project,
             root,
             service: Arc::clone(&sessions.service),
             engine: Arc::clone(&sessions.engine),
+            preview: Arc::clone(&sessions.preview),
             events: sessions.hub.emitter(),
             tx,
             shared: Arc::default(),
@@ -204,61 +221,103 @@ impl Actor {
             next_doc: 1,
             symbols: Arc::default(),
             symbols_seq: 0,
-            symbols_at: Some(Instant::now()),
             symbol_scan: SymbolScan::default(),
             edits: 0,
             last_edits: HashMap::new(),
-            result_edits: 0,
-            build_pdf,
-            outdated: false,
             auto_compile,
-            build: Build::default(),
-            issues: Vec::new(),
+            builds,
+            tex: sessions.service.tex_found.subscribe(),
             outline: Arc::default(),
             analyses: 0,
-            error_count: 0,
-            chosen: None,
-            autosave_at: None,
+            timers: BTreeMap::from([(Timer::Symbols, Instant::now())]),
             fs_pending: Vec::new(),
-            fs_at: None,
             tree: TreeIndex::of(&tree),
             _watcher: watcher,
-            deleting: None,
-            clean_waiting: None,
-            cleaning: None,
-            shown_build: Value::Null,
+            deleting: BTreeSet::new(),
             live: Live::default(),
             later: VecDeque::new(),
             closed: false,
         };
-        if actor.auto_compile && !build_pdf {
+        if actor.auto_compile && !actor.builds.pdf {
             actor.later.push_back(Later::Compile(true));
         }
         Ok((actor, opened))
     }
 
-    pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
+    /// Whether the session ended by a panic, which `stopped` makes good as far as it can.
+    pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) -> bool {
+        let mut woken = None;
         loop {
-            self.run_later();
-            if self.closed {
-                break;
+            // A panic is a bug: the session ends, but the edits it holds mustn't end with it.
+            let step = catch_unwind(AssertUnwindSafe(|| {
+                match woken.take() {
+                    Some(Wake::Message(message)) => self.handle(message),
+                    Some(Wake::Deadline) => self.fire(),
+                    Some(Wake::TexFound) => self.tex_changed(),
+                    None => {}
+                }
+                self.run_later();
+            }));
+            if step.is_err() {
+                self.stopped(&mut rx);
+                return true;
             }
-            let message = match self.next_deadline() {
-                Some(at) => tokio::select! {
-                    message = rx.recv() => message,
-                    () = tokio::time::sleep_until(at) => {
-                        self.fire();
-                        continue;
-                    }
+            if self.closed {
+                return false;
+            }
+            let deadline = self.timers.values().min().copied();
+            let sleep = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now));
+            let waiting_for_tex = self.builds.waiting_for_tex;
+            woken = tokio::select! {
+                message = rx.recv() => match message {
+                    Some(message) => Some(Wake::Message(message)),
+                    None => return false,
                 },
-                None => rx.recv().await,
+                () = sleep, if deadline.is_some() => Some(Wake::Deadline),
+                Ok(()) = self.tex.changed(), if waiting_for_tex => Some(Wake::TexFound),
             };
-            match message {
-                Some(message) => self.handle(message),
-                None => break,
+        }
+    }
+
+    /// An automatic build skipped for want of TeX runs once `status` finds it.
+    fn tex_changed(&mut self) {
+        if *self.tex.borrow_and_update() {
+            self.builds.waiting_for_tex = false;
+            if self.auto_compile {
+                self.later.push_back(Later::Compile(true));
             }
         }
-        self.live_reset();
+    }
+
+    /// After a panic, a bug: each document's edits are written as a save would write
+    /// them, the host is told that nothing more is saved, and every command waiting is
+    /// answered so.
+    fn stopped(&mut self, rx: &mut mpsc::UnboundedReceiver<Msg>) {
+        self.closed = true;
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _ = self.flush_all(false);
+            self.stop_compile();
+            self.live_stop();
+        }));
+        for doc in self.docs.values() {
+            let mut state = doc.state();
+            state["error"] = (if doc.dirty() {
+                STOPPED_UNSAVED
+            } else {
+                STOPPED_SAVED
+            })
+            .into();
+            self.emit("document", state);
+        }
+        rx.close();
+        while let Ok(message) = rx.try_recv() {
+            if let Msg::Command { reply, .. } = message {
+                reply.send(Err(super::stopped()));
+            }
+        }
+        for reply in std::mem::take(&mut self.builds.cleaners) {
+            reply.send(Err(super::stopped()));
+        }
     }
 
     pub fn emit(&self, kind: &str, mut fields: Value) {
@@ -283,66 +342,37 @@ impl Actor {
             Msg::BuildDone(result) => self.build_done(result),
             Msg::Cleaned(result) => self.cleaned(result),
             Msg::Symbols(seq, scan, result) => self.symbols_done(seq, scan, result),
-            Msg::LiveNews(seq, news) => self.live_news(seq, news),
+            Msg::Live(generation, event) => self.live_event(generation, event),
             Msg::Fs(changes) => {
                 self.fs_pending.extend(changes);
-                self.fs_at.get_or_insert(Instant::now() + self.t.settle);
+                let at = Instant::now() + self.t.settle;
+                self.timers.entry(Timer::Fs).or_insert(at);
             }
         }
     }
 
-    fn next_deadline(&self) -> Option<Instant> {
-        let live = &self.live;
-        [
-            self.autosave_at,
-            self.symbols_at,
-            self.fs_at,
-            live.halting_at,
-            live.settle.as_ref().map(|(at, _)| *at),
-            live.retry_at,
-            live.restart_at,
-            live.disk_at,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
+    /// Each timer due, in its order: one that a timer before it changed is looked at again.
     fn fire(&mut self) {
         let now = Instant::now();
-        let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
-        if due(self.autosave_at) {
-            self.autosave_at = None;
-            self.autosave();
+        while let Some((&timer, _)) = self.timers.iter().find(|(_, at)| **at <= now) {
+            self.timers.remove(&timer);
+            match timer {
+                Timer::Autosave => self.autosave(),
+                Timer::Symbols => self.scan_symbols(),
+                Timer::Fs => self.files_changed_on_disk(),
+                Timer::Halting => self.live_halted(),
+                Timer::Caret => self.caret_settled(),
+                Timer::Retry => self.flush_pending(),
+                Timer::Restart => self.later.push_back(Later::Restart(false)),
+                Timer::Disk => self.refresh_live_disk(),
+                Timer::Log => self.publish_live(false),
+            }
         }
-        if due(self.symbols_at) {
-            self.symbols_at = None;
-            self.scan_symbols();
-        }
-        if due(self.fs_at) {
-            self.fs_at = None;
-            self.files_changed_on_disk();
-        }
-        if due(self.live.halting_at) {
-            self.live.halting_at = None;
-            self.live.halted = true;
-            self.publish_live(false);
-        }
-        if due(self.live.settle.as_ref().map(|(at, _)| *at)) {
-            self.caret_settled();
-        }
-        if due(self.live.retry_at) {
-            self.live.retry_at = None;
-            self.flush_pending();
-        }
-        if due(self.live.restart_at) {
-            self.live.restart_at = None;
-            self.later.push_back(Later::Restart { ended: false });
-        }
-        if due(self.live.disk_at) {
-            self.live.disk_at = None;
-            self.refresh_live_disk();
-        }
+    }
+
+    /// `timer` is due `wait` from now, in place of when it was.
+    pub fn after(&mut self, timer: Timer, wait: Duration) {
+        self.timers.insert(timer, Instant::now() + wait);
     }
 
     fn run_later(&mut self) {
@@ -355,7 +385,7 @@ impl Actor {
                 Later::Compile(auto) => {
                     let _ = self.compile(auto);
                 }
-                Later::Restart { ended } => self.live_restart(ended),
+                Later::Restart(ended) => self.live_restart(ended),
                 Later::FlushLive => self.flush_pending(),
                 Later::Rescan => self.live_rescan(),
             }
@@ -369,13 +399,13 @@ impl Actor {
             "clean" => self.clean(reply),
             "analyze" => match string_arg(args, "path").and_then(paths::rel_key) {
                 Ok(path) => self.analyze(path, reply),
-                Err(err) => {
-                    let _ = reply.send(Err(err));
-                }
+                Err(err) => reply.send(Err(err)),
             },
+            #[cfg(test)]
+            "panic" => panic!("a bug in the session"),
             _ => {
                 let answer = self.answer(name, args);
-                let _ = reply.send(answer);
+                reply.send(answer);
             }
         }
     }
@@ -398,7 +428,7 @@ impl Actor {
                 if let Some(doc) = self.docs.get_mut(&path) {
                     doc.composing = composing;
                     if !composing && doc.dirty() {
-                        self.autosave_at = Some(Instant::now() + self.t.autosave);
+                        self.after(Timer::Autosave, self.t.autosave);
                     }
                 }
             }
@@ -410,10 +440,7 @@ impl Actor {
             "compile" => self.compile(arg::<Option<bool>>(args, "auto")?.unwrap_or(false))?,
             "stop_compile" => self.stop_compile(),
             "issue" => return Ok(self.next_issue(arg(args, "next")?)),
-            "choose_issue" => {
-                self.chosen = arg(args, "index")?;
-                return Ok(self.chosen_issue());
-            }
+            "choose_issue" => return Ok(self.choose_issue(arg(args, "index")?)),
             "rename" => {
                 let from = paths::rel_key(string_arg(args, "from")?)?;
                 return self.rename(&from, string_arg(args, "to")?);
@@ -422,7 +449,7 @@ impl Actor {
             "prepare_delete" => return self.prepare_delete(&path()?),
             "deleted" => {
                 let path = path()?;
-                self.deleting = None;
+                self.deleting.remove(&path);
                 if arg::<Option<bool>>(args, "trashed")?.unwrap_or(true) {
                     for doc in self.docs_within(&path) {
                         self.close_doc(&doc, "deleted");
@@ -431,13 +458,10 @@ impl Actor {
                 }
             }
             "live_start" => {
-                self.live.intent += 1;
-                self.live.window = arg::<Option<bool>>(args, "window")?.unwrap_or(false);
-                self.live_start(false);
-                return Ok(self.live_state());
+                let window = arg::<Option<bool>>(args, "window")?.unwrap_or(false);
+                return Ok(self.live_start_asked(window));
             }
             "live_stop" => {
-                self.live_cancel_work();
                 self.live_stop();
                 return Ok(self.live_state());
             }
@@ -465,7 +489,7 @@ impl Actor {
             })
             .collect();
         let mut build = self.build_state();
-        build["queued"] = self.build.queued.is_some().into();
+        build["queued"] = self.builds.queued.is_some().into();
         json!({
             "documents": docs,
             "build": build,
@@ -478,7 +502,6 @@ impl Actor {
         let saved = self.flush_all(false).unwrap_or(false);
         self.stop_compile();
         self.closed = true;
-        self.live_cancel_work();
         self.live_stop();
         lock(&self.shared).clear();
         json!({ "saved": saved })
@@ -528,13 +551,8 @@ impl Actor {
         if !self.docs.contains_key(path) {
             return Ok(json!({ "closed": true }));
         }
-        for _ in 0..3 {
-            if !self.save_doc(path, true, false)? {
-                return Ok(json!({ "closed": false }));
-            }
-            if !self.docs.get(path).is_some_and(Doc::dirty) {
-                break;
-            }
+        if !self.flush(Some(path), true)? {
+            return Ok(json!({ "closed": false }));
         }
         self.close_doc(path, "closed");
         Ok(json!({ "closed": true }))
@@ -553,25 +571,13 @@ impl Actor {
             return;
         };
         // Made before the build running saved it, though heard of only now.
-        let built = self.build.compiling
-            && self.build.built == self.edits
-            && self
-                .build
-                .versions
-                .get(&doc)
-                .is_some_and(|&had| version <= had);
-        self.edits += 1;
+        let built = self.in_build(doc, version);
+        self.text_changed(&path);
         if built {
-            self.build.built = self.edits;
-        }
-        self.last_edits.insert(path.clone(), self.edits);
-        self.clear_issues(&path);
-        if self.has_pdf() && !self.outdated {
-            self.outdated = true;
-            self.publish_build();
+            self.took_edit();
         }
         self.publish_doc(&path);
-        self.autosave_at = Some(Instant::now() + self.t.autosave);
+        self.after(Timer::Autosave, self.t.autosave);
         self.live_edited(&path, version, start, length, text);
     }
 
@@ -579,8 +585,9 @@ impl Actor {
         let Some(path) = self.by_id.get(&doc).cloned() else {
             return;
         };
-        self.edits += 1;
-        self.last_edits.insert(path.clone(), self.edits);
+        self.text_changed(&path);
+        // Its labels and citations may have changed with it.
+        self.after(Timer::Symbols, self.t.symbols);
         let Some(doc) = self.docs.get_mut(&path) else {
             return;
         };
@@ -590,7 +597,6 @@ impl Actor {
             // Written back: a save under way when the change came may have written over it.
             doc.force = true;
         }
-        self.clear_issues(&path);
         self.publish_doc(&path);
         self.live_whole(&path);
         match reason {
@@ -602,6 +608,21 @@ impl Actor {
             Some(Reload::Disk) if self.auto_compile => self.later.push_back(Later::Compile(true)),
             _ => {}
         }
+    }
+
+    /// `path`'s text changed, by an edit or from the disk: the build's marks on it
+    /// go, and the PDF it showed is out of date.
+    fn text_changed(&mut self, path: &str) {
+        self.edits += 1;
+        self.last_edits.insert(path.to_owned(), self.edits);
+        self.clear_issues(path);
+        self.mark_outdated();
+    }
+
+    /// The version each open document's file has, by the document's id.
+    pub fn saved_versions(&self) -> HashMap<u64, u64> {
+        let docs = self.docs.values();
+        docs.map(|doc| (doc.doc.id(), doc.saved)).collect()
     }
 
     pub fn publish_doc(&mut self, path: &str) {
@@ -642,54 +663,76 @@ impl Actor {
 
     /// Writes one document. Ok(false): not written, and not to be (a conflict,
     /// asked about when `reporting`, or a reload or deletion under way).
+    ///
+    /// The disk is looked at under the project's lock first: another app's write
+    /// that the watcher hasn't told of yet (its changes settle for 250 ms) is taken
+    /// as the watcher would take it, not written over. A touch that left the text
+    /// as it was leaves nothing to ask, and the write goes on at the second look.
     fn save_doc(&mut self, path: &str, reporting: bool, autosave: bool) -> Result<bool, CoreError> {
-        let deleting = self
-            .deleting
-            .as_deref()
-            .is_some_and(|dir| within(path, dir));
-        let Some(doc) = self.docs.get_mut(path) else {
-            return Ok(true);
-        };
-        if !doc.dirty() {
-            return Ok(true);
-        }
-        if doc.reload.is_some() || deleting || doc.asking.is_some() || autosave && doc.composing {
-            return Ok(false);
-        }
-        if let Some(kind) = doc.conflict {
-            if reporting {
-                self.ask(path, kind);
+        for _ in 0..2 {
+            let deleting = self.deleting.iter().any(|entry| within(path, entry));
+            let Some(doc) = self.docs.get_mut(path) else {
+                return Ok(true);
+            };
+            if !doc.dirty() {
+                return Ok(true);
             }
-            return Ok(false);
+            if doc.reload.is_some() || deleting || doc.asking.is_some() || autosave && doc.composing
+            {
+                return Ok(false);
+            }
+            if let Some(kind) = doc.conflict {
+                if reporting {
+                    self.ask(path, kind);
+                }
+                return Ok(false);
+            }
+            let (text, version) = doc.doc.snapshot();
+            let file = doc.newline.written(&text);
+            let written = self.service.with_project(&self.project, |root| {
+                let abs = paths::safe_write_path(root, path)?;
+                if !as_left(&abs, doc.disk_stamp, doc.disk_text.as_deref()) {
+                    return Ok(None);
+                }
+                projects::write_creating(&abs, file.as_bytes()).map(Some)
+            });
+            let result = match written {
+                Ok(None) => {
+                    self.check_disk(path);
+                    continue;
+                }
+                Ok(Some(stamp)) => {
+                    (doc.disk_text, doc.disk_stamp) = (Some(lf(text)), Some(stamp));
+                    (doc.saved, doc.force, doc.held, doc.error) = (version, false, false, None);
+                    self.after(Timer::Symbols, self.t.symbols);
+                    self.emit("saved", json!({ "path": path }));
+                    Ok(true)
+                }
+                Err(err) => {
+                    doc.error = Some(err.message.clone());
+                    Err(err)
+                }
+            };
+            self.publish_doc(path);
+            return result;
         }
-        let (text, version) = doc.doc.snapshot();
-        let file = doc.newline.written(&text);
-        let written = self.service.write_text(&self.project, path, &file);
-        let doc = self.docs.get_mut(path).expect("the document is open");
-        let result = match written {
-            Ok(stamp) => {
-                (doc.disk_text, doc.disk_stamp) = (Some(lf(text)), Some(stamp));
-                (doc.saved, doc.force, doc.held, doc.error) = (version, false, false, None);
-                self.symbols_at = Some(Instant::now() + self.t.symbols);
-                self.emit("saved", json!({ "path": path }));
-                Ok(true)
-            }
-            Err(err) => {
-                doc.error = Some(err.message.clone());
-                Err(err)
-            }
-        };
-        self.publish_doc(path);
-        result
+        Ok(false)
     }
 
     /// Writes every document with unsaved edits; typing during a write is
     /// written too, so a build or a trash that follows has it.
-    fn flush_all(&mut self, reporting: bool) -> Result<bool, CoreError> {
-        self.autosave_at = None;
+    pub fn flush_all(&mut self, reporting: bool) -> Result<bool, CoreError> {
+        self.timers.remove(&Timer::Autosave);
+        self.flush(None, reporting)
+    }
+
+    /// Writes the documents with unsaved edits, or `only` that one, again while
+    /// typing during a write leaves them unsaved.
+    fn flush(&mut self, only: Option<&str>, reporting: bool) -> Result<bool, CoreError> {
         let mut failure = None;
         for _ in 0..3 {
-            let dirty = self.dirty_paths();
+            let mut dirty = self.dirty_paths();
+            dirty.retain(|path| only.is_none_or(|only| only == path));
             if dirty.is_empty() {
                 break;
             }
@@ -741,7 +784,6 @@ impl Actor {
         let Some(kind) = doc.asking.or(doc.conflict) else {
             return Ok(Value::Null);
         };
-        let disk_text = doc.disk_text.clone();
         match (kind, answer) {
             (_, "cancel") => (doc.asking, doc.held) = (None, true),
             // The autosave was held while asking, or the edits were saved before the other app's change.
@@ -765,7 +807,7 @@ impl Actor {
         match answer {
             "save" => Ok(json!({ "saved": self.save_edits(true)? })),
             "revert" => {
-                match disk_text {
+                match self.docs[path].disk_text.clone() {
                     Some(text) => self.request_reload(path, &text, Reload::Revert),
                     // The file isn't UTF-8 now, so the editor can't show it.
                     None => self.close_doc(path, "gone"),
@@ -800,6 +842,12 @@ impl Actor {
             .iter()
             .filter(|p| !self.docs.contains_key(*p))
             .collect();
+        // Labels and citations another app wrote reach completion too; an open
+        // document's are scanned as it reloads.
+        let scan = |path: &&String| matches!(file_kind(path), "tex" | "bib");
+        if meaning.tree || others.iter().any(scan) {
+            self.after(Timer::Symbols, self.t.symbols);
+        }
         if !others.is_empty() {
             self.emit("files_changed", json!({ "paths": others }));
         }
@@ -810,7 +858,7 @@ impl Actor {
             self.reload_tree();
         }
         if self.live.active() && !self.live.disk_paths.is_empty() {
-            self.live.disk_at = Some(Instant::now() + self.t.live_follow);
+            self.after(Timer::Disk, self.t.live_follow);
         }
     }
 
@@ -826,9 +874,7 @@ impl Actor {
         if doc.conflict == Some(Conflict::Gone) {
             doc.conflict = None;
         }
-        // A volume that keeps whole seconds could give a same-length write in the same second this stamp.
-        let exact = doc.disk_stamp.filter(|stamp| stamp.nanoseconds != 0);
-        if exact.is_some() && fs::metadata(&abs).ok().map(|meta| Stamp::of(&meta)) == exact {
+        if as_left(&abs, doc.disk_stamp, doc.disk_text.as_deref()) {
             return;
         }
         let Ok((disk, stamp)) = read_disk(&abs) else {
@@ -867,6 +913,8 @@ impl Actor {
         if !doc.dirty() {
             return self.close_doc(path, "gone");
         }
+        // Gone as the session last saw it: Save puts it back.
+        doc.disk_stamp = None;
         if doc.conflict.replace(Conflict::Gone) != Some(Conflict::Gone) {
             self.ask(path, Conflict::Gone);
         }
@@ -912,150 +960,6 @@ impl Actor {
         *self.symbols.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(symbols);
     }
 
-    // MARK: - Builds
-
-    fn has_pdf(&self) -> bool {
-        self.build_pdf || self.live.document_seen
-    }
-
-    pub fn live_previewing(&self) -> bool {
-        self.live.active() || self.live.restart_at.is_some()
-    }
-
-    /// A request during a build queues one more. An automatic build waits
-    /// while live preview runs, and needs TeX found (`status`). Err: a save
-    /// someone asked for failed.
-    pub fn compile(&mut self, auto: bool) -> Result<(), CoreError> {
-        if self.closed || auto && (self.live_previewing() || !self.service.tex_found()) {
-            return Ok(());
-        }
-        if self.build.compiling {
-            self.build.queued = Some(self.build.queued.unwrap_or(true) && auto);
-            return Ok(());
-        }
-        // Before the save, so a second request queues instead of racing this one.
-        (self.build.compiling, self.build.auto) = (true, auto);
-        self.publish_build();
-        let saved = self.flush_all(!auto);
-        self.build.saved = saved.as_ref().is_ok_and(|saved| *saved);
-        self.build.built = self.edits;
-        self.build.versions = self
-            .docs
-            .values()
-            .map(|doc| (doc.doc.id(), doc.saved))
-            .collect();
-        if self.build.saved && !(auto && self.live_previewing()) {
-            let (build, tx) = (self.engine.compile(self.root.clone()), self.tx.clone());
-            tokio::spawn(async move {
-                let _ = tx.send(Msg::BuildDone(build.await));
-            });
-        } else {
-            self.finish_build();
-        }
-        saved.map(|_| ())
-    }
-
-    pub fn stop_compile(&mut self) {
-        if self.build.compiling {
-            self.build.queued = None;
-            self.engine.stop_compile(&self.root);
-        }
-    }
-
-    fn build_done(&mut self, result: Result<CompileResult, CoreError>) {
-        let result = result.unwrap_or_else(|err| CompileResult {
-            errors: vec![LogItem::error(err.message)],
-            ..CompileResult::default()
-        });
-        if !self.closed {
-            if result.pdf.is_some() {
-                self.build_pdf = true;
-                self.outdated = self.edits != self.build.built;
-            }
-            let before = self.error_count;
-            self.issues = result
-                .errors
-                .iter()
-                .chain(&result.warnings)
-                .cloned()
-                .collect();
-            self.error_count = result.errors.len();
-            self.result_edits = self.build.built;
-            self.chosen = None;
-            self.mark_issues();
-            let auto = self.build.auto;
-            let announce = !auto || self.error_count != before;
-            let fields = json!({ "auto": auto, "announce": announce, "outdated": self.outdated, "result": result });
-            self.emit("build_finished", fields);
-        }
-        self.finish_build();
-    }
-
-    fn finish_build(&mut self) {
-        self.build.compiling = false;
-        // After a failed save the queued build would only build stale text.
-        let saved = self.build.saved && !self.closed;
-        let again = self.build.queued.take().filter(|_| saved);
-        self.publish_build();
-        if let Some(reply) = self.clean_waiting.take() {
-            self.start_clean(reply);
-        }
-        if let Some(auto) = again {
-            self.later.push_back(Later::Compile(auto));
-        }
-    }
-
-    fn build_state(&self) -> Value {
-        json!({
-            "compiling": self.build.compiling,
-            "auto": self.build.compiling && self.build.auto,
-            "outdated": self.outdated,
-        })
-    }
-
-    pub fn publish_build(&mut self) {
-        let state = self.build_state();
-        if state != self.shown_build {
-            self.shown_build = state.clone();
-            self.emit("build", state);
-        }
-    }
-
-    fn clean(&mut self, reply: Reply) {
-        self.stop_compile();
-        if self.build.compiling {
-            self.clean_waiting = Some(reply);
-        } else {
-            self.start_clean(reply);
-        }
-    }
-
-    fn start_clean(&mut self, reply: Reply) {
-        self.cleaning = Some((reply, self.live.active(), self.live.intent));
-        let (clean, tx) = (self.engine.clean(self.root.clone()), self.tx.clone());
-        tokio::spawn(async move {
-            let _ = tx.send(Msg::Cleaned(clean.await));
-        });
-    }
-
-    fn cleaned(&mut self, result: Result<(), CoreError>) {
-        let Some((reply, live, intent)) = self.cleaning.take() else {
-            return;
-        };
-        self.keep_live(live, intent, result.is_ok());
-        if result.is_ok() && !self.closed {
-            (self.build_pdf, self.outdated) = (false, false);
-            (self.issues, self.error_count, self.chosen) = (Vec::new(), 0, None);
-            self.mark_issues();
-            self.publish_build();
-            self.emit("build_cleaned", json!({}));
-            if self.auto_compile {
-                self.later.push_back(Later::Compile(true));
-            }
-        }
-        let _ = reply.send(result.map(|()| Value::Null));
-    }
-
     // MARK: - Analysis
 
     /// The document the main file reads, as `analyze::analyze_project` finds it for
@@ -1070,7 +974,6 @@ impl Actor {
         tokio::task::spawn_blocking(move || {
             // Read each time: another app, or another host's `set_settings`, may have changed it.
             let main = settings::read_settings(&root).main_file;
-            let analysis = analyze::analyze_project(&root, &main, &path);
             let open = paths::rel_key(&main)
                 .ok()
                 .and_then(|main| lock(&docs).get(&main).cloned());
@@ -1082,75 +985,15 @@ impl Actor {
                     .map(crate::lossy_string),
             };
             let class = main_text.as_deref().and_then(headings::document_class);
-            let answer = out(ProjectAnalysis::new(&analysis, class.as_ref()));
+            let analysis = analyze::analyze_project(&root, &main, &path, class.as_ref());
+            let answer = out(&analysis);
             let mut kept = lock(&outline);
             if seq > kept.seq {
                 (kept.seq, kept.headings) = (seq, analysis.outline);
             }
             drop(kept);
-            let _ = reply.send(answer);
+            reply.send(answer);
         });
-    }
-
-    // MARK: - Issues
-
-    fn clear_issues(&mut self, path: &str) {
-        if let Some(doc) = self.docs.get_mut(path)
-            && !doc.issues.is_empty()
-        {
-            doc.issues.clear();
-            self.emit("issues", json!({ "path": path, "lines": [] }));
-        }
-    }
-
-    /// The build's issues on the lines of each document not edited since it started.
-    fn mark_issues(&mut self) {
-        let mut changed = Vec::new();
-        for (path, doc) in &mut self.docs {
-            let last_edit = self.last_edits.get(path).copied().unwrap_or(0);
-            let lines = if last_edit <= self.result_edits {
-                let tokens = |line, command: &str| {
-                    doc.doc.with(|source| source.command_ranges(line, command))
-                };
-                issue_lines(&self.issues, path, tokens)
-            } else {
-                Vec::new()
-            };
-            if lines != doc.issues {
-                doc.issues.clone_from(&lines);
-                changed.push(json!({ "path": path, "lines": lines }));
-            }
-        }
-        for issues in changed {
-            self.emit("issues", issues);
-        }
-    }
-
-    fn chosen_issue(&self) -> Value {
-        let Some(index) = self.chosen.filter(|i| *i < self.issues.len()) else {
-            return Value::Null;
-        };
-        json!({ "index": index, "issue": self.issues[index] })
-    }
-
-    /// The next (or previous) issue with a place in a file, round to the first.
-    fn next_issue(&mut self, next: bool) -> Value {
-        let places: Vec<usize> = (0..self.issues.len())
-            .filter(|&i| self.issues[i].file.is_some())
-            .collect();
-        let chosen = self.chosen;
-        let place = if next {
-            let after = places.iter().find(|&&p| chosen.is_none_or(|c| p > c));
-            after.or(places.first())
-        } else {
-            let before = places.iter().rev().find(|&&p| chosen.is_none_or(|c| p < c));
-            before.or(places.last())
-        };
-        let Some(&place) = place else {
-            return Value::Null;
-        };
-        self.chosen = Some(place);
-        self.chosen_issue()
     }
 
     // MARK: - Files
@@ -1159,16 +1002,14 @@ impl Actor {
         if !self.save_edits(true)? {
             return Ok(Value::Null);
         }
-        let (live, intent) = (self.live.active(), self.live.intent);
-        let renamed = self.service.with_project(&self.project, |root| {
+        let (renamed, main) = self.service.with_project(&self.project, |root| {
             let main = settings::read_settings(root).main_file;
             let renamed = projects::rename_entry(root, from, to)?;
-            // What the preview shows may have moved: it starts again after (`keep_live`).
-            self.service.texpresso.stop(root)?;
+            // What the preview shows may have moved: it starts again after.
+            self.preview.stop(root)?;
             Ok((renamed, main))
-        });
-        self.keep_live(live, intent, renamed.is_ok());
-        let (renamed, main) = renamed?;
+        })?;
+        self.live_follow();
         let (from, to) = (renamed.from.as_str(), renamed.to.as_str());
         // Whatever was open at the new name is stale: the name was free.
         for path in self.docs_within(to) {
@@ -1203,19 +1044,17 @@ impl Actor {
     }
 
     fn set_settings(&mut self, patch: &Value) -> Result<Value, CoreError> {
-        let (live, intent) = (self.live.active(), self.live.intent);
         let (updated, main_changed) = self.service.with_project(&self.project, |root| {
             let main = settings::read_settings(root).main_file;
             let updated = settings::write_settings(root, patch)?;
             let main_changed = updated.main_file != main;
             if main_changed {
-                // The preview shows the old main file: it starts again after (`keep_live`).
-                self.service.texpresso.stop(root)?;
+                // The preview shows the old main file: it starts again after.
+                self.preview.stop(root)?;
             }
             Ok((updated, main_changed))
         })?;
         if main_changed {
-            self.keep_live(live, intent, true);
             self.main_file_changed();
         } else if self.auto_compile {
             self.later.push_back(Later::Compile(true));
@@ -1223,76 +1062,44 @@ impl Actor {
         out(updated)
     }
 
+    /// The build and the preview follow a new main file.
     fn main_file_changed(&mut self) {
-        let building = self.build.compiling;
+        self.live_follow();
+        let building = self.builds.compiling;
         self.stop_compile();
-        if self.live.active() {
-            self.live.restart_at = Some(Instant::now() + self.t.live_follow);
-        }
         if self.auto_compile || building {
             self.later.push_back(Later::Compile(self.auto_compile));
         }
     }
 
-    /// The core ends a live preview when a rename or a new main file changes what it shows;
-    /// one live before starts again after, unless stopped or started meanwhile.
-    fn keep_live(&mut self, live: bool, intent: u64, changed: bool) {
-        if live && changed && intent == self.live.intent && !self.closed {
-            self.live.restart_at = Some(Instant::now() + self.t.live_follow);
-        }
-    }
-
-    /// Saved first, so no autosave can make the file again; the main file stays.
+    /// Saved first, so no autosave can make the file again, and held until `deleted`;
+    /// the main file stays, however the settings spell it.
     fn prepare_delete(&mut self, path: &str) -> Result<Value, CoreError> {
         if !self.flush_all(true)? || !self.dirty_paths().is_empty() {
             return Ok(json!({ "ready": false }));
         }
-        if paths::after_entry(&settings::read_settings(&self.root).main_file, path).is_some() {
+        let main = settings::read_settings(&self.root).main_file;
+        if paths::after_entry(&main, path).is_some() {
             return Err(CoreError::conflict(MAIN_FILE_TRASH));
         }
-        self.deleting = Some(path.to_owned());
+        self.deleting.insert(path.to_owned());
         Ok(json!({ "ready": true }))
     }
 }
 
-/// The build's issues on `path`'s lines, as the editor marks them: the
-/// first issue of a line with the rest after it. An undefined command's
-/// issue has where the line has the command (as `tokens` finds it, from the
-/// line's start), and a `compact` message that names it in fewer words.
-fn issue_lines(
-    issues: &[LogItem],
-    path: &str,
-    tokens: impl Fn(u32, &str) -> Vec<TextRange>,
-) -> Vec<Value> {
-    let mut lines: BTreeMap<u32, (&LogItem, Vec<String>)> = BTreeMap::new();
-    for item in issues.iter().rev() {
-        let (Some(file), Some(line)) = (&item.file, item.line) else {
-            continue;
-        };
-        if file != path {
-            continue;
+/// Whether the file at `abs` is as the session last wrote or read it (`stamp`,
+/// `text`), or gone as it was. A volume that keeps whole seconds could give a
+/// same-length write in the same second that stamp: there the text tells.
+fn as_left(abs: &Path, stamp: Option<Stamp>, text: Option<&str>) -> bool {
+    let now = fs::metadata(abs).ok().map(|meta| Stamp::of(&meta));
+    match (stamp, now) {
+        (Some(stamp), Some(now)) if stamp == now => {
+            stamp.nanoseconds != 0
+                || fs::read(abs)
+                    .is_ok_and(|bytes| String::from_utf8(bytes).ok().map(lf).as_deref() == text)
         }
-        let others = lines.remove(&line).map(|(later, mut others)| {
-            others.insert(0, later.message.clone());
-            others
-        });
-        lines.insert(line, (item, others.unwrap_or_default()));
+        (stamp, now) => stamp.is_none() && now.is_none(),
     }
-    let lines = lines.into_iter();
-    lines
-        .map(|(line, (item, others))| {
-            let command = item.command.as_deref();
-            json!({
-                "line": line,
-                "error": item.kind == "error",
-                "message": item.message,
-                "short": item.short,
-                "compact": command.map(|command| format!("Undefined: {command}")),
-                "tokens": command.map_or_else(Vec::new, |command| tokens(line, command)),
-                "others": others,
-            })
-        })
-        .collect()
 }
 
 /// A file's text as a document holds it and how the file ends its lines, None for a

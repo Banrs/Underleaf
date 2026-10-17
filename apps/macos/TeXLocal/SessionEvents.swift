@@ -80,7 +80,7 @@ nonisolated struct BuildState: Decodable { let compiling, auto, outdated: Bool }
 nonisolated struct BuildFinished: Decodable { let auto, announce, outdated: Bool, result: CompileResult }
 
 nonisolated struct IssuesEvent: Decodable {
-    nonisolated struct Line: Decodable {
+    nonisolated struct Line: Decodable, Equatable {
         let line: Int
         let error: Bool
         let message: String

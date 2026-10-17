@@ -3,14 +3,14 @@
 //!
 //! A build with Underleaf's patch (tools/texpresso) shows nothing itself: it writes the
 //! pages the client says it is showing as one-page PDFs the moment they are typeset again,
-//! and the whole document when a run has ended. `Manager::wait` hands those to the client
-//! as they come; `Manager::edit` takes a keystroke without waiting for anything. A client
-//! that gives no pane gets TeXpresso's own window instead, which draws with MuPDF.
-use std::collections::{BTreeMap, HashMap};
+//! and the whole document when a run has ended. Each goes to the client's `Sink` as it
+//! comes; `edit` takes a keystroke without waiting for anything. A client that gives no
+//! pane gets TeXpresso's own window instead, which draws with MuPDF.
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,13 +20,10 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 
-use crate::atomic::Stamp;
-use crate::compile::{Tree, find_tool, program_at};
-use crate::{BUILD_DIR, CoreError, SETTINGS_FILE, lock, paths, settings, tail};
+use crate::process::{self, Tree};
+use crate::tex::{find_tool, program_at};
+use crate::{BUILD_DIR, CoreError, lock, paths, settings, tail};
 
-pub(crate) const MAX_FILE: usize = 8 * 1024 * 1024;
-const MAX_FILES: usize = 256;
-const MAX_TOTAL: usize = 64 * 1024 * 1024;
 const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 /// How long TeXpresso may leave what it was sent unread before the session is given up:
@@ -40,8 +37,6 @@ const MISSING: &str = if cfg!(windows) {
 /// For a session whose preview another session's Start took over, or its own Stop ended.
 const REPLACED: &str =
     "Another window started TeXpresso for this project. Start TeXpresso again to preview here.";
-const TOO_MANY: &str = "Too many files for TeXpresso (limit 256 files / 64 MB).";
-const TOO_LARGE: &str = "TeXpresso takes files of up to 8 MB.";
 const UNFIT: &str = "The edit doesn't fit the text TeXpresso has. Send the whole text.";
 const INVALID: &str = "A file sent to TeXpresso has an invalid path or text.";
 const REPEATED: &str = "Files sent to TeXpresso repeat a path.";
@@ -53,20 +48,14 @@ pub struct FileBuffer {
     pub text: String,
 }
 
-/// A place in a file, in UTF-16 units as the editors count.
-#[derive(Debug)]
-pub struct Caret {
-    pub path: String,
-    pub offset: usize,
-}
-
 /// A client that shows the document itself, in its own pane: the pages it shows there,
-/// from 0, and where its caret is, for a build with Underleaf's patch to have those pages
-/// first and a snapshot ready where the first key will land.
+/// from 0, and where its caret is (a path, and UTF-16 units in, as the editors count), for
+/// a build with Underleaf's patch to have those pages first and a snapshot ready where the
+/// first key will land.
 #[derive(Debug, Default)]
 pub struct Pane {
     pub view: Option<(u32, u32)>,
-    pub caret: Option<Caret>,
+    pub caret: Option<(String, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -75,56 +64,88 @@ pub struct Status {
     pub log: String,
     pub output: String,
     pub error: Option<String>,
-    pub revision: u64,
 }
 
-/// A page typeset again, alone in a PDF that is complete on disk.
-#[derive(Debug, Clone)]
-pub struct PageUpdate {
-    /// From 0.
-    pub page: u32,
-    pub path: String,
-    /// Rises with every event of the session: a later page or document has a higher one.
-    pub serial: u64,
+/// What a preview tells its client, as TeXpresso says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveEvent {
+    /// A page (from 0) typeset again, alone in a PDF that is complete on disk.
+    Page { page: u32, path: String },
+    /// The whole document, complete on disk, its SyncTeX beside it. `run`: how the run that
+    /// wrote it ended, `complete` at the document's end, `stopped` on an error before it,
+    /// `partial` while it is still being typeset. `changed`: ranges of pages, first and
+    /// last, that differ from the document before. Both None from a build that doesn't say.
+    Document {
+        path: String,
+        pages: u32,
+        run: Option<String>,
+        changed: Option<Vec<[u32; 2]>>,
+    },
+    /// A run of TeX is over, `complete` or `stopped`.
+    Done(String),
+    /// TeX's log or output, or TeXpresso's own messages, changed.
+    Log,
+    /// The preview has ended, with what went wrong if anything did.
+    Ended(Option<String>),
 }
 
-/// The whole document, complete on disk, its SyncTeX beside it.
-#[derive(Debug, Clone)]
-pub struct Document {
-    pub path: String,
-    /// Rises by one with each document the session writes.
-    pub version: u64,
-    pub serial: u64,
-    pub pages: u32,
-    /// How the run that wrote it ended: `complete` at the document's end, `stopped` on an
-    /// error before it, `partial` while it is still being typeset. None from a build
-    /// that doesn't say.
-    pub run: Option<String>,
-    /// Ranges of pages, first and last, that differ from the document before; None from a
-    /// build that doesn't say, when any may.
-    pub changed: Option<Vec<[u32; 2]>>,
-}
+/// Where a preview's events go, from the threads that read TeXpresso.
+pub type Sink = Box<dyn Fn(LiveEvent) + Send + Sync>;
 
-/// A run of TeX that is over.
-#[derive(Debug, Clone)]
-pub struct RunEnd {
-    /// `complete` or `stopped`, as `Document::run`.
-    pub run: String,
-}
-
-/// What is new for a client since the `seq` it last had (`Manager::wait`).
-#[derive(Debug, Clone, Default)]
-pub struct Events {
-    pub seq: u64,
-    pub running: bool,
-    pub error: Option<String>,
-    /// `Status::revision`: when it has risen, the log or output may have changed.
-    pub revision: u64,
-    /// The document, when a new one was written; it comes before `pages`.
-    pub pdf: Option<Document>,
-    /// The latest of each page written since `pdf`, lowest page first.
-    pub pages: Vec<PageUpdate>,
-    pub done: Option<RunEnd>,
+/// The live preview as a project session drives it, by the session's number (`owner`):
+/// the Manager's, or its tests' fake.
+pub(crate) trait Preview: Send + Sync {
+    /// A preview of the project at `root` for the session `owner`, which takes the project
+    /// over from any other session's. `replacing`: the owner's own restart, which takes
+    /// back only a preview still its own. With a `pane`, a build with Underleaf's patch
+    /// writes the document for it instead of opening a window; upstream opens its window
+    /// all the same. What it shows from then on goes to `sink`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a start is all of these, each the session's own"
+    )]
+    fn start(
+        &self,
+        owner: u64,
+        root: &Path,
+        files: &[FileBuffer],
+        replacing: bool,
+        path_env: &str,
+        pane: Option<&Pane>,
+        sink: Sink,
+    ) -> Result<Status, CoreError>;
+    /// The whole text of a file: sent as the change from the buffer TeXpresso has, or
+    /// whole when it has none. It is also what repairs a copy `edit` refused to change.
+    fn update(&self, owner: u64, rel: &str, text: &str) -> Result<(), CoreError>;
+    /// A keystroke, as the editor has it: `remove` UTF-16 units at `start` of a file the
+    /// session has, replaced by `text`. It waits for nothing (no disk, no TeXpresso), so
+    /// the editor can call it where the edit is made. A session that has ended takes it as
+    /// nothing. An edit that doesn't fit the session's copy is refused with status 412 and
+    /// changes nothing: `update` with the whole text then puts both right.
+    fn edit(
+        &self,
+        owner: u64,
+        rel: &str,
+        start: usize,
+        remove: usize,
+        text: &str,
+    ) -> Result<(), CoreError>;
+    /// The pages the client shows, from 0: a patched build typesets as far as the last of
+    /// them first, and sends each as it changes.
+    fn view(&self, owner: u64, first: u32, last: u32) -> Result<(), CoreError>;
+    /// Where the client's caret has settled: a patched build takes a snapshot there, so
+    /// the first key typed there is answered as quickly as the ones after it. Refused as
+    /// `edit` is for a file or place the session's copy doesn't have.
+    fn caret(&self, owner: u64, rel: &str, offset: usize) -> Result<(), CoreError>;
+    /// Files changed on disk: TeXpresso reads again those it hasn't been sent.
+    fn rescan(&self, owner: u64) -> Result<(), CoreError>;
+    /// The owner's preview as it is now, its log and output with it.
+    fn status(&self, owner: u64) -> Result<Status, CoreError>;
+    /// The owner's Stop. It ends the ownership too; `stop` keeps it.
+    fn stop_request(&self, owner: u64) -> Result<Status, CoreError>;
+    /// Stops the project's preview and keeps its owner, as a project about to move or go,
+    /// a rename and a new main file do, so the owner's restart can take it back.
+    fn stop(&self, root: &Path) -> Result<(), CoreError>;
 }
 
 // Retain a bounded tail while preserving absolute byte offsets for backtracking.
@@ -168,9 +189,6 @@ impl Text {
     fn new(text: &str) -> Self {
         Self(Rope::from_str(text))
     }
-    fn bytes(&self) -> usize {
-        self.0.len_bytes()
-    }
     fn string(&self) -> String {
         String::from(&self.0)
     }
@@ -195,15 +213,6 @@ impl Text {
     }
 }
 
-/// The events a client hasn't had yet, each with the `seq` it came at.
-#[derive(Default)]
-struct Feed {
-    seq: u64,
-    pages: BTreeMap<u32, PageUpdate>,
-    document: Option<Document>,
-    done: Option<(u64, RunEnd)>,
-}
-
 #[derive(Default)]
 struct State {
     tree: Option<Tree>,
@@ -212,41 +221,11 @@ struct State {
     protocol_seen: bool,
     stderr: Output,
     error: Option<String>,
-    revision: u64,
-    pdf_version: u64,
-    /// The settings file as last seen, by `settings_stamp`.
-    settings: Option<Stamp>,
     /// Whether TeXpresso has said anything.
     spoken: bool,
     /// The page protocol it said it speaks: 1 from a build that sends pages as they change,
     /// None from one that only writes the whole document.
     live: Option<u32>,
-    feed: Feed,
-}
-
-impl State {
-    fn events(&self, after: u64) -> Events {
-        let feed = &self.feed;
-        let new = |serial: u64| serial > after;
-        Events {
-            seq: feed.seq,
-            running: self.tree.is_some(),
-            error: self.error.clone(),
-            revision: self.revision,
-            pdf: feed.document.clone().filter(|d| new(d.serial)),
-            pages: feed
-                .pages
-                .values()
-                .filter(|p| new(p.serial))
-                .cloned()
-                .collect(),
-            done: feed
-                .done
-                .as_ref()
-                .filter(|(serial, _)| new(*serial))
-                .map(|(_, end)| end.clone()),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -255,42 +234,22 @@ struct Files {
     /// Where the paths clients send lead, found once: a session's files
     /// don't move under it, as a rename or delete stops it.
     paths: HashMap<String, PathBuf>,
-    bytes: usize,
 }
 struct Session {
     /// The project's folder, resolved.
     root: PathBuf,
-    main: String,
     /// Where a patched build writes the document, in a folder of the session's own, when
     /// the client shows it.
     pdf: Option<PathBuf>,
     state: Mutex<State>,
-    /// Never held across a wait: a keystroke takes it on the editor's own thread.
+    /// A keystroke takes it on the editor's own thread.
     files: Mutex<Files>,
     /// Lines for TeXpresso's stdin, written in order by the session's writer.
     lines: mpsc::UnboundedSender<Vec<u8>>,
-    changed: tokio::sync::Notify,
-    revision: Arc<AtomicU64>,
+    sink: Sink,
 }
 impl Session {
-    fn bump(&self, state: &mut State) {
-        state.revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
-    }
-    /// Something a waiting client is told at once. Its number.
-    fn event(&self, state: &mut State) -> u64 {
-        self.bump(state);
-        state.feed.seq += 1;
-        self.changed.notify_waiters();
-        state.feed.seq
-    }
-    /// For its owner: whether it still runs, stopped first if the main file has
-    /// changed since the start.
-    fn still_running(&self) -> bool {
-        let stamp = settings_stamp(&self.root);
-        let seen = std::mem::replace(&mut lock(&self.state).settings, stamp);
-        if seen != stamp && settings::read_settings(&self.root).main_file != self.main {
-            self.stop(Some("The main file changed. Start TeXpresso again.".into()));
-        }
+    fn running(&self) -> bool {
         lock(&self.state).tree.is_some()
     }
     fn stop(&self, error: Option<String>) {
@@ -299,12 +258,11 @@ impl Session {
             // The viewer starts an engine: stopping just its parent leaks it.
             tree.kill();
             remove_pdf_folder(self.pdf.as_deref());
-            state.error = error;
-            self.event(&mut state);
+            state.error.clone_from(&error);
             if let Ok(mut files) = self.files.try_lock() {
                 files.texts.clear();
-                files.bytes = 0;
             }
+            (self.sink)(LiveEvent::Ended(error));
         }
     }
     fn status(&self) -> Status {
@@ -324,7 +282,6 @@ impl Session {
             output: state.output.text(),
             log,
             error: state.error.clone(),
-            revision: state.revision,
         }
     }
     /// Messages for TeXpresso, in the order of the calls: nothing here waits for it.
@@ -339,14 +296,14 @@ impl Session {
     }
     /// Whether to send what only a build that sends pages knows: it has said it is one,
     /// or nothing at all yet. Another would only report a command it doesn't know.
-    fn sends_pages(&self, state: &State) -> bool {
+    fn sends_pages(&self) -> bool {
+        let state = lock(&self.state);
         self.pdf.is_some() && (state.live.is_some() || !state.spoken)
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop(None);
-        remove_pdf_folder(self.pdf.as_deref());
     }
 }
 fn remove_pdf_folder(pdf: Option<&Path>) {
@@ -361,7 +318,6 @@ pub struct Manager {
     /// session: a session has one preview, and a project one, which a session's Start takes
     /// over.
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
-    revision: Arc<AtomicU64>,
     shutdown: AtomicBool,
 }
 impl Drop for Manager {
@@ -392,48 +348,38 @@ impl Manager {
         };
         sessions.iter().filter_map(of).collect()
     }
-    /// The owner's Stop. It ends the ownership too; a rename or a new main file stops the
-    /// preview with `stop`, which keeps it, so the owner's restart can take it back.
-    pub fn stop_request(&self, owner: u64) -> Result<Status, CoreError> {
-        let session = lock(&self.sessions).remove(&owner);
-        let session = session.ok_or_else(|| CoreError::conflict(REPLACED))?;
-        session.stop(None);
-        Ok(session.status())
-    }
-    /// The live document the owner's preview last wrote, which has its SyncTeX beside it.
+    /// The live document the owner's preview last wrote, which has its SyncTeX beside it:
+    /// the session's folder is its own, so none is there before it writes one.
     pub fn live_pdf(&self, owner: u64) -> Result<PathBuf, CoreError> {
         let session = self.owned(owner)?;
-        let state = lock(&session.state);
         session
             .pdf
-            .as_ref()
-            .filter(|pdf| state.pdf_version > 0 && pdf.with_extension("synctex").is_file())
-            .cloned()
+            .clone()
+            .filter(|pdf| pdf.with_extension("synctex").is_file())
             .ok_or_else(|| {
                 CoreError::not_found("TeXpresso hasn't written a document to sync with yet")
             })
     }
-    /// Stops the project's preview and keeps its owner, as a project about to move or go,
-    /// a rename and a new main file do.
-    pub fn stop(&self, root: &Path) -> Result<(), CoreError> {
-        let root = dunce::canonicalize(root)?;
-        for session in self.previews(&root, None) {
+    /// The owner's preview from now on, and the project's only one. Another session's is
+    /// over: its late calls are refused. One started since `start` stopped the others is
+    /// stopped here, as is the owner's own before this: out of the map nothing could reach
+    /// it, and its readers would keep it running.
+    fn install(&self, owner: u64, session: &Arc<Session>) {
+        let mut sessions = lock(&self.sessions);
+        if self.shutdown.load(Ordering::Acquire) {
             session.stop(None);
         }
-        Ok(())
+        let others = sessions.extract_if(|_, other| other.root == session.root);
+        let others: Vec<_> = others.map(|(_, other)| other).collect();
+        let replaced = sessions.insert(owner, Arc::clone(session));
+        for other in others.into_iter().chain(replaced) {
+            other.stop(None);
+        }
     }
-    /// The owner's preview as it is now, its log and output with it.
-    pub fn status(&self, owner: u64) -> Result<Status, CoreError> {
-        let session = self.owned(owner)?;
-        session.still_running();
-        Ok(session.status())
-    }
-    /// A preview of the project at `root` for the session `owner`, which takes the project
-    /// over from any other session's. `replacing`: the owner's own restart, which takes back
-    /// only a preview still its own. With a `pane`, a build with Underleaf's patch writes
-    /// the document for it instead of opening a window; upstream opens its window all the
-    /// same.
-    pub fn start(
+}
+
+impl Preview for Manager {
+    fn start(
         &self,
         owner: u64,
         root: &Path,
@@ -441,12 +387,12 @@ impl Manager {
         replacing: bool,
         path_env: &str,
         pane: Option<&Pane>,
+        sink: Sink,
     ) -> Result<Status, CoreError> {
         let root = dunce::canonicalize(root)?;
         if replacing {
             self.owned(owner)?;
         }
-        let stamp = settings_stamp(&root);
         let main = settings::read_settings(&root).main_file;
         let mut buffers = Files::default();
         let main_path = validate_buffer(&root, &main, "", &buffers.paths)?;
@@ -458,16 +404,13 @@ impl Manager {
             let path = validate_buffer(&root, &file.path, &file.text, &buffers.paths)?;
             buffers.paths.insert(file.path.clone(), path.clone());
             opened.push(json!(["open", path, file.text]));
-            buffers.bytes += file.text.len();
             if buffers.texts.insert(path, Text::new(&file.text)).is_some() {
                 return Err(CoreError::bad_request(REPEATED));
             }
         }
-        check_limits(buffers.texts.len(), buffers.bytes)?;
         let failed = |error: String| {
             Ok(Status {
                 error: Some(error),
-                revision: self.revision.load(Ordering::Relaxed),
                 ..Status::default()
             })
         };
@@ -494,17 +437,13 @@ impl Manager {
             }
             None => None,
         };
-        let mut command = tokio::process::Command::new(&executable);
+        let mut command = process::tool(&executable, path_env);
         command
             .args(["-json", "-texlive", "-I"])
             .arg(&build)
             .arg(&main_path)
             .current_dir(&root)
-            .env("PATH", path_env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stdin(Stdio::piped());
         if let Some(pdf) = &pdf {
             command.env("TEXPRESSO_PDF_OUTPUT", pdf);
         }
@@ -537,35 +476,25 @@ impl Manager {
         let stderr = child.stderr.take().unwrap();
         let (lines, queued) = mpsc::unbounded_channel();
         // Where the caret is in bytes, as TeXpresso counts, from the text just sent.
-        let caret = pane.and_then(|pane| pane.caret.as_ref()).and_then(|caret| {
-            let path = buffers.paths.get(&caret.path)?;
-            let offset = buffers.texts.get(path)?.byte_offset(caret.offset)?;
-            Some(json!(["caret", path, offset]))
-        });
+        let caret = pane
+            .and_then(|pane| pane.caret.as_ref())
+            .and_then(|(rel, offset)| {
+                let path = buffers.paths.get(rel)?;
+                let offset = buffers.texts.get(path)?.byte_offset(*offset)?;
+                Some(json!(["caret", path, offset]))
+            });
         let session = Arc::new(Session {
             root: root.clone(),
-            main,
             pdf,
             files: Mutex::new(buffers),
             lines,
-            changed: tokio::sync::Notify::new(),
-            revision: Arc::clone(&self.revision),
+            sink,
             state: Mutex::new(State {
                 tree: Some(tree),
-                revision: self.revision.fetch_add(1, Ordering::Relaxed) + 1,
-                settings: stamp,
                 ..State::default()
             }),
         });
-        {
-            let mut sessions = lock(&self.sessions);
-            if self.shutdown.load(Ordering::Acquire) {
-                session.stop(None);
-            }
-            // Another session's preview of the project is over: its late calls are refused.
-            sessions.retain(|_, other| other.root != root);
-            sessions.insert(owner, Arc::clone(&session));
-        }
+        self.install(owner, &session);
         tokio::spawn(write_lines(
             child.stdin.take().unwrap(),
             queued,
@@ -606,44 +535,28 @@ impl Manager {
         session.send(&opened);
         Ok(session.status())
     }
-    /// The whole text of a file: sent as the change from the buffer TeXpresso has, or
-    /// whole when it has none. It is also what repairs a copy `edit` refused to change.
-    pub fn update(&self, owner: u64, rel: &str, text: &str) -> Result<(), CoreError> {
+    fn update(&self, owner: u64, rel: &str, text: &str) -> Result<(), CoreError> {
         let session = self.owned(owner)?;
-        if !session.still_running() {
+        if !session.running() {
             return Ok(());
         }
-        {
-            let mut files = lock(&session.files);
-            let files = &mut *files;
-            let path = validate_buffer(&session.root, rel, text, &files.paths)?;
-            let previous = files.texts.get(&path).map(Text::string);
-            let held = previous.as_ref().map_or(0, String::len);
-            check_limits(
-                files.texts.len() + usize::from(previous.is_none()),
-                files.bytes - held + text.len(),
-            )?;
-            let message = match previous.as_deref().map(|previous| delta(previous, text)) {
-                Some((_, 0, "")) => return Ok(()),
-                Some((offset, remove, inserted)) => {
-                    json!(["change", path, offset, remove, inserted])
-                }
-                None => json!(["open", path, text]),
-            };
-            session.send(&[message]);
-            files.paths.insert(rel.to_owned(), path.clone());
-            files.bytes = files.bytes - held + text.len();
-            files.texts.insert(path, Text::new(text));
-        }
-        session.bump(&mut lock(&session.state));
+        let mut files = lock(&session.files);
+        let files = &mut *files;
+        let path = validate_buffer(&session.root, rel, text, &files.paths)?;
+        let previous = files.texts.get(&path).map(Text::string);
+        let message = match previous.as_deref().map(|previous| delta(previous, text)) {
+            Some((_, 0, "")) => return Ok(()),
+            Some((offset, remove, inserted)) => {
+                json!(["change", path, offset, remove, inserted])
+            }
+            None => json!(["open", path, text]),
+        };
+        session.send(&[message]);
+        files.paths.insert(rel.to_owned(), path.clone());
+        files.texts.insert(path, Text::new(text));
         Ok(())
     }
-    /// A keystroke, as the editor has it: `remove` UTF-16 units at `start` of a file the
-    /// session has, replaced by `text`. It waits for nothing (no disk, no TeXpresso), so
-    /// the editor can call it where the edit is made. A session that has ended takes it as
-    /// nothing. An edit that doesn't fit the session's copy is refused with status 412 and
-    /// changes nothing: `update` with the whole text then puts both right.
-    pub fn edit(
+    fn edit(
         &self,
         owner: u64,
         rel: &str,
@@ -657,76 +570,57 @@ impl Manager {
         }
         let mut files = lock(&session.files);
         let files = &mut *files;
-        if lock(&session.state).tree.is_none() {
+        if !session.running() {
             return Ok(());
         }
         let unfit = || CoreError::unfit(UNFIT);
         let path = files.paths.get(rel).ok_or_else(unfit)?;
         let held = files.texts.get_mut(path).ok_or_else(unfit)?;
-        if held.bytes() + text.len() > MAX_FILE {
-            return Err(CoreError::bad_request(TOO_LARGE));
-        }
-        if files.bytes + text.len() > MAX_TOTAL {
-            return Err(CoreError::bad_request(TOO_MANY));
-        }
-        let before = held.bytes();
         let (offset, removed) = held.edit(start, remove, text).ok_or_else(unfit)?;
-        files.bytes = files.bytes - before + held.bytes();
         session.send(&[json!(["change", path, offset, removed, text])]);
         Ok(())
     }
-    /// The pages the client shows, from 0: a patched build typesets as far as the last of
-    /// them first, and sends each as it changes.
-    pub fn view(&self, owner: u64, first: u32, last: u32) -> Result<(), CoreError> {
+    fn view(&self, owner: u64, first: u32, last: u32) -> Result<(), CoreError> {
         let session = self.owned(owner)?;
-        if session.sends_pages(&lock(&session.state)) {
+        if session.sends_pages() {
             session.send(&[json!(["view", first, last.max(first)])]);
         }
         Ok(())
     }
-    /// Where the client's caret has settled: a patched build takes a snapshot there, so
-    /// the first key typed there is answered as quickly as the ones after it. Refused as
-    /// `edit` is for a file or place the session's copy doesn't have.
-    pub fn caret(&self, owner: u64, rel: &str, offset: usize) -> Result<(), CoreError> {
+    fn caret(&self, owner: u64, rel: &str, offset: usize) -> Result<(), CoreError> {
         let session = self.owned(owner)?;
         let files = lock(&session.files);
         let unfit = || CoreError::unfit(UNFIT);
         let path = files.paths.get(rel).ok_or_else(unfit)?;
         let text = files.texts.get(path).ok_or_else(unfit)?;
         let offset = text.byte_offset(offset).ok_or_else(unfit)?;
-        if session.sends_pages(&lock(&session.state)) {
+        if session.sends_pages() {
             session.send(&[json!(["caret", path, offset])]);
         }
         Ok(())
     }
-    /// Waits until the session has something a client at `after` hasn't had (`Events`) or
-    /// it ends, and answers with what is new; other calls go on meanwhile. `after` is the
-    /// `seq` of the last answer, 0 at first.
-    pub async fn wait(&self, owner: u64, after: u64) -> Result<Events, CoreError> {
+    fn rescan(&self, owner: u64) -> Result<(), CoreError> {
         let session = self.owned(owner)?;
-        session.still_running();
-        loop {
-            let changed = session.changed.notified();
-            tokio::pin!(changed);
-            // Listening before the look: an event in between isn't missed.
-            changed.as_mut().enable();
-            {
-                let state = lock(&session.state);
-                // A `seq` from another session is no place in this one's events.
-                let after = if after > state.feed.seq { 0 } else { after };
-                if state.feed.seq > after || state.tree.is_none() {
-                    return Ok(state.events(after));
-                }
-            }
-            changed.await;
-        }
-    }
-    pub fn rescan(&self, owner: u64) -> Result<Status, CoreError> {
-        let session = self.owned(owner)?;
-        if session.still_running() {
+        if session.running() {
             session.send(&[json!(["rescan"])]);
         }
+        Ok(())
+    }
+    fn status(&self, owner: u64) -> Result<Status, CoreError> {
+        Ok(self.owned(owner)?.status())
+    }
+    fn stop_request(&self, owner: u64) -> Result<Status, CoreError> {
+        let session = lock(&self.sessions).remove(&owner);
+        let session = session.ok_or_else(|| CoreError::conflict(REPLACED))?;
+        session.stop(None);
         Ok(session.status())
+    }
+    fn stop(&self, root: &Path) -> Result<(), CoreError> {
+        let root = dunce::canonicalize(root)?;
+        for session in self.previews(&root, None) {
+            session.stop(None);
+        }
+        Ok(())
     }
 }
 
@@ -745,9 +639,6 @@ fn validate_buffer(
     text: &str,
     known: &HashMap<String, PathBuf>,
 ) -> Result<PathBuf, CoreError> {
-    if text.len() > MAX_FILE {
-        return Err(CoreError::bad_request(TOO_LARGE));
-    }
     if path.len() > 4096 || path.contains('\0') || text.contains('\0') {
         return Err(CoreError::bad_request(INVALID));
     }
@@ -760,53 +651,21 @@ fn validate_buffer(
     }
     Ok(path)
 }
-/// The settings file's stamp, or None while it is missing: every write the
-/// app makes replaces it, so a changed main file shows here for one stat,
-/// where reading and parsing it would take more.
-fn settings_stamp(root: &Path) -> Option<Stamp> {
-    fs::metadata(root.join(SETTINGS_FILE))
-        .ok()
-        .map(|meta| Stamp::of(&meta))
-}
-fn check_limits(files: usize, bytes: usize) -> Result<(), CoreError> {
-    if files > MAX_FILES || bytes > MAX_TOTAL {
-        return Err(CoreError::bad_request(TOO_MANY));
-    }
-    Ok(())
-}
 /// How many items two runs share at their start.
 fn common<T: PartialEq>(a: impl Iterator<Item = T>, b: impl Iterator<Item = T>) -> usize {
     a.zip(b).take_while(|(a, b)| a == b).count()
 }
-/// Compared a block at a time, which compiles to one memcmp each: byte by
-/// byte, the whole of a large file would be a loop of single compares.
-const BLOCK: usize = 256;
-fn common_prefix(a: &[u8], b: &[u8]) -> usize {
-    let blocks = common(
-        a.as_chunks::<BLOCK>().0.iter(),
-        b.as_chunks::<BLOCK>().0.iter(),
-    );
-    let start = blocks * BLOCK;
-    start + common(a[start..].iter(), b[start..].iter())
-}
-fn common_suffix(a: &[u8], b: &[u8]) -> usize {
-    let blocks = common(
-        a.as_rchunks::<BLOCK>().1.iter().rev(),
-        b.as_rchunks::<BLOCK>().1.iter().rev(),
-    );
-    let end = blocks * BLOCK;
-    let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
-    end + common(a.iter().rev(), b.iter().rev())
-}
-// Both boundaries must be UTF-8 boundaries even when differing codepoints
-// share leading or trailing bytes.
+/// The change from one whole text to the next, in bytes. It runs for whole texts only (an
+/// open, a change on disk, an edit that didn't fit), never per key. Both boundaries must be
+/// UTF-8 boundaries even when differing characters share leading or trailing bytes.
 fn delta<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
     let (a, b) = (old.as_bytes(), new.as_bytes());
-    let mut start = common_prefix(a, b);
+    let mut start = common(a.iter(), b.iter());
     while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
         start -= 1;
     }
-    let mut suffix = common_suffix(&a[start..], &b[start..]);
+    let (a, b) = (&a[start..], &b[start..]);
+    let mut suffix = common(a.iter().rev(), b.iter().rev());
     while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
         suffix -= 1;
     }
@@ -860,7 +719,7 @@ async fn read_output(reader: impl AsyncRead + Unpin, session: Arc<Session>, prot
             let mut state = lock(&session.state);
             let end = state.stderr.base + state.stderr.bytes.len() as u64;
             state.stderr.append(end, chunk);
-            session.bump(&mut state);
+            (session.sink)(LiveEvent::Log);
         } else {
             let mut rest = chunk;
             while let Some(end) = memchr::memchr(b'\n', rest) {
@@ -890,10 +749,10 @@ fn apply_message(session: &Session, message: &Value) {
     // A patched build's first word is that it sends pages.
     state.spoken = true;
     let number = |index: usize| message[index].as_u64();
-    match verb {
+    let event = match verb {
         "live" => {
             state.live = number(1).map(|version| version as u32);
-            session.event(state);
+            return;
         }
         // [page, index, path, ..]: one page, complete at a path in the session's folder.
         "page" => {
@@ -901,13 +760,12 @@ fn apply_message(session: &Session, message: &Value) {
             let path = message[2].as_str().filter(|path| {
                 folder.is_some_and(|folder| Path::new(path).parent() == Some(folder))
             });
-            if let (Some(page), Some(path)) = (number(1), path) {
-                let update = PageUpdate {
-                    page: page as u32,
-                    path: path.to_owned(),
-                    serial: session.event(state),
-                };
-                state.feed.pages.insert(update.page, update);
+            let (Some(page), Some(path)) = (number(1), path) else {
+                return;
+            };
+            LiveEvent::Page {
+                page: page as u32,
+                path: path.to_owned(),
             }
         }
         // [pdf, path, pages], and from a patched build [.., run, changed, ..]: the whole
@@ -916,32 +774,22 @@ fn apply_message(session: &Session, message: &Value) {
             let Some(pdf) = &session.pdf else {
                 return;
             };
-            state.pdf_version += 1;
             let changed = message[4].as_array().map(|ranges| {
                 let page = |range: &Value, at: usize| range[at].as_u64().unwrap_or(0) as u32;
                 ranges.iter().map(|r| [page(r, 0), page(r, 1)]).collect()
             });
-            let document = Document {
+            LiveEvent::Document {
                 path: pdf.to_string_lossy().into_owned(),
-                version: state.pdf_version,
-                serial: session.event(state),
                 pages: number(2).unwrap_or(0) as u32,
                 run: message[3].as_str().map(str::to_owned),
                 changed,
-            };
-            // The pages written before it are in it, and their own files are going.
-            state.feed.pages.clear();
-            state.feed.document = Some(document);
-        }
-        // [done, pages, run]
-        "done" => {
-            if let Some(run) = message[2].as_str() {
-                let end = RunEnd {
-                    run: run.to_owned(),
-                };
-                state.feed.done = Some((session.event(state), end));
             }
         }
+        // [done, pages, run]
+        "done" => match message[2].as_str() {
+            Some(run) => LiveEvent::Done(run.to_owned()),
+            None => return,
+        },
         // Upstream sends [truncate, buffer, end] and [append, buffer, byte-offset, text].
         "truncate" | "append" => {
             let output = match message[1].as_str() {
@@ -955,10 +803,11 @@ fn apply_message(session: &Session, message: &Value) {
                 _ => return,
             }
             state.protocol_seen = true;
-            session.bump(state);
+            LiveEvent::Log
         }
-        _ => {}
-    }
+        _ => return,
+    };
+    (session.sink)(event);
 }
 
 #[cfg(test)]
@@ -995,29 +844,6 @@ mod tests {
         output.truncate(0);
         output.append(0, "é".as_bytes());
         assert_eq!(output.text(), "é");
-    }
-
-    #[tokio::test]
-    async fn output_is_read_a_line_at_a_time_and_an_overlong_line_is_no_message() {
-        let session = Arc::new(Session {
-            root: PathBuf::new(),
-            main: "main.tex".into(),
-            pdf: None,
-            state: Mutex::default(),
-            files: Mutex::default(),
-            lines: mpsc::unbounded_channel().0,
-            changed: tokio::sync::Notify::new(),
-            revision: Arc::default(),
-        });
-        // Over many reads, the long line's end among them.
-        let long = format!(r#"["append","out",3,"{}"]"#, "x".repeat(MAX_MESSAGE));
-        let text = format!(
-            "[\"append\",\"out\",0,\"rea\"]\n{long}\n[\"append\",\"out\",3,\"dy\"]\n[\"append\",\"log\",0,\"cut"
-        );
-        read_output(text.as_bytes(), Arc::clone(&session), true).await;
-        // The last line never ended.
-        let status = session.status();
-        assert_eq!((status.output.as_str(), status.log.as_str()), ("ready", ""));
     }
 
     #[test]
@@ -1073,7 +899,7 @@ mod tests {
                 plain.replace_range(from..to, &inserted);
                 units = units - remove + utf16_len(&inserted);
             }
-            assert_eq!(text.bytes(), plain.len());
+            assert_eq!(text.0.len_bytes(), plain.len());
             assert_eq!(text.byte_offset(start), bytes_at(&plain, start));
         }
         assert_eq!(text.string(), plain);
@@ -1094,11 +920,36 @@ mod tests {
         assert_eq!(empty.string(), "éx");
     }
 
+    /// A session of `root` that runs nothing.
+    fn idle(root: PathBuf) -> Arc<Session> {
+        Arc::new(Session {
+            root,
+            pdf: None,
+            state: Mutex::default(),
+            files: Mutex::default(),
+            lines: mpsc::unbounded_channel().0,
+            sink: Box::new(|_| {}),
+        })
+    }
+
+    #[tokio::test]
+    async fn output_is_read_a_line_at_a_time_and_an_overlong_line_is_no_message() {
+        let session = idle(PathBuf::new());
+        // Over many reads, the long line's end among them.
+        let long = format!(r#"["append","out",3,"{}"]"#, "x".repeat(MAX_MESSAGE));
+        let text = format!(
+            "[\"append\",\"out\",0,\"rea\"]\n{long}\n[\"append\",\"out\",3,\"dy\"]\n[\"append\",\"log\",0,\"cut"
+        );
+        read_output(text.as_bytes(), Arc::clone(&session), true).await;
+        // The last line never ended.
+        let status = session.status();
+        assert_eq!((status.output.as_str(), status.log.as_str()), ("ready", ""));
+    }
+
     /// Through a stub TeXpresso, a shell script.
     #[cfg(unix)]
     mod stub {
         use super::*;
-        use std::time::Instant;
 
         fn setup() -> (tempfile::TempDir, PathBuf, String) {
             use std::os::unix::fs::PermissionsExt;
@@ -1112,7 +963,7 @@ mod tests {
             let child_pid = tmp.path().join("engine.pid");
             let stub = bin.join("texpresso");
             fs::write(&stub, format!(
-                "#!/bin/sh\n/bin/sleep 300 &\necho $! > '{}'\nprintf '[\"append\",\"out\",0,\"ready\"]\\n'\nprintf '[\"pdf\",\"%s\",1]\\n' \"$TEXPRESSO_PDF_OUTPUT\"\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in *EXIT_CLEAN*) exit 0;; *EXIT_STUB*) exit 7;; esac\ndone\n",
+                "#!/bin/sh\n/bin/sleep 300 &\necho $! > '{}'\nprintf '[\"append\",\"out\",0,\"ready\"]\\n'\nprintf '[\"pdf\",\"%s\",1]\\n' \"$TEXPRESSO_PDF_OUTPUT\"\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in *EXIT_CLEAN*) exit 0;; *EXIT_STUB*) exit 7;;\n    *TEX_ERROR*) printf '[\"append\",\"log\",0,\"! Undefined control sequence.\"]\\n';; esac\ndone\n",
                 child_pid.display(), commands.display()
             )).unwrap();
             fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1135,27 +986,49 @@ mod tests {
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect()
         }
-        /// The first document the session hands its client.
-        async fn first_document(manager: &Manager, owner: u64) -> Document {
-            let mut events = manager.wait(owner, 0).await.unwrap();
-            while events.pdf.is_none() {
-                events = manager.wait(owner, events.seq).await.unwrap();
-            }
-            events.pdf.unwrap()
+        type Events = mpsc::UnboundedReceiver<LiveEvent>;
+        /// A sink, and what it is sent.
+        fn sink() -> (Sink, Events) {
+            let (tx, rx) = mpsc::unbounded_channel();
+            (Box::new(move |event| drop(tx.send(event))), rx)
+        }
+        /// The next event `wanted` takes, those before it passed over.
+        async fn next(events: &mut Events, wanted: impl Fn(&LiveEvent) -> bool) -> LiveEvent {
+            let next = async {
+                loop {
+                    let event = events.recv().await.expect("the session's events");
+                    if wanted(&event) {
+                        return event;
+                    }
+                }
+            };
+            tokio::time::timeout(SOON, next).await.expect("an event")
+        }
+        fn document(event: &LiveEvent) -> bool {
+            matches!(event, LiveEvent::Document { .. })
+        }
+        /// Any event but the log's.
+        fn shown(event: &LiveEvent) -> bool {
+            *event != LiveEvent::Log
         }
         /// The project session numbered 1, a host's first.
         const OWNER: u64 = 1;
-        /// A preview of `root` for `owner`, with `files` open: the user's Start.
-        fn begin(
+        /// A preview of `root` for `owner`, with `files` open and `pane` showing it.
+        fn start(
             manager: &Manager,
             owner: u64,
             root: &Path,
             path_env: &str,
             files: &[FileBuffer],
-        ) -> Status {
-            manager
-                .start(owner, root, files, false, path_env, Some(&Pane::default()))
-                .unwrap()
+            pane: Option<&Pane>,
+        ) -> (Status, Events) {
+            let (sink, events) = sink();
+            let status = manager.start(owner, root, files, false, path_env, pane, sink);
+            (status.unwrap(), events)
+        }
+        /// The user's Start, in the host's pane.
+        fn begin(manager: &Manager, owner: u64, root: &Path, path_env: &str) -> Status {
+            start(manager, owner, root, path_env, &[], Some(&Pane::default())).0
         }
         /// The owner's own restart, which takes back only a preview still its own.
         fn restart(
@@ -1164,7 +1037,8 @@ mod tests {
             root: &Path,
             path_env: &str,
         ) -> Result<Status, CoreError> {
-            manager.start(owner, root, &[], true, path_env, Some(&Pane::default()))
+            let pane = Some(&Pane::default());
+            manager.start(owner, root, &[], true, path_env, pane, sink().0)
         }
         /// The status code of a refusal.
         fn refused<T>(result: Result<T, CoreError>) -> u16 {
@@ -1179,21 +1053,31 @@ mod tests {
             let end = start + change[3].as_u64().unwrap() as usize;
             text.replace_range(start..end, change[4].as_str().unwrap());
         }
+        fn main_buffer(text: &str) -> Vec<FileBuffer> {
+            vec![FileBuffer {
+                path: "main.tex".into(),
+                text: text.into(),
+            }]
+        }
+
         #[tokio::test]
-        async fn persistent_vfs_protocol_validates_paths_and_reconstructs_unicode() {
+        async fn the_vfs_has_the_editors_texts_and_each_whole_text_goes_as_a_change() {
             use std::os::unix::fs::PermissionsExt;
             let (tmp, root, path_env) = setup();
             let manager = Manager::default();
-            let original = "prefix é😀 suffix";
-            let updated = "prefix ê😃 suffix";
             // A main file named texpresso-live.tex builds this; live preview leaves it.
             fs::create_dir_all(root.join(BUILD_DIR)).unwrap();
             let normal = root.join(BUILD_DIR).join("texpresso-live.pdf");
             fs::write(&normal, "normal build").unwrap();
-            let first = begin(&manager, OWNER, &root, &path_env, &main_buffer(original));
+            let pane = Some(&Pane::default());
+            let (first, mut events) =
+                start(&manager, OWNER, &root, &path_env, &main_buffer("abc"), pane);
             assert!(first.running);
             // The session's own, outside the project: never a build's output.
-            let pdf = PathBuf::from(first_document(&manager, OWNER).await.path);
+            let LiveEvent::Document { path, .. } = next(&mut events, document).await else {
+                unreachable!()
+            };
+            let pdf = PathBuf::from(path);
             assert!(
                 pdf.ends_with("live.pdf") && !pdf.starts_with(dunce::canonicalize(&root).unwrap())
             );
@@ -1203,55 +1087,14 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
             assert_eq!(fs::read(&normal).unwrap(), b"normal build");
             until(|| !commands(&tmp).is_empty()).await;
-            let sent = commands(&tmp);
-            let opened = sent.iter().find(|c| c[0] == "open").unwrap();
             let main = dunce::canonicalize(root.join("main.tex")).unwrap();
-            assert_eq!(opened[1], json!(main));
-            assert_eq!(opened[2], original);
-            manager.update(OWNER, "main.tex", updated).unwrap();
-            let second = manager.status(OWNER).unwrap();
-            assert!(second.running && second.revision > first.revision);
-            until(|| commands(&tmp).iter().any(|c| c[0] == "change")).await;
-            let sent = commands(&tmp);
-            let mut text = original.to_owned();
-            apply(&mut text, sent.iter().find(|c| c[0] == "change").unwrap());
-            assert_eq!(text, updated);
-            assert_eq!(
-                fs::read_to_string(root.join("main.tex")).unwrap(),
-                "disk text"
-            );
-            for (path, text) in [
-                ("../escape.tex", "bad"),
-                ("build/out.tex", "bad"),
-                ("main.tex", &"x".repeat(MAX_FILE + 1)),
-            ] {
-                assert!(manager.update(OWNER, path, text).is_err());
-            }
-            manager.rescan(OWNER).unwrap();
-            until(|| commands(&tmp).iter().any(|c| c[0] == "rescan")).await;
-            assert!(!manager.stop_request(OWNER).unwrap().running);
-            assert!(!folder.exists());
-            assert_eq!(refused(restart(&manager, OWNER, &root, &path_env)), 409);
-            let restarted = begin(&manager, OWNER, &root, &path_env, &[]);
-            assert!(restarted.running && restarted.revision > second.revision);
-            manager.update(OWNER, "main.tex", "EXIT_CLEAN").unwrap();
-            until(|| !manager.status(OWNER).unwrap().running).await;
-            assert!(manager.status(OWNER).unwrap().error.is_none());
-            begin(&manager, OWNER, &root, &path_env, &[]);
-            manager.kill_all();
-            assert!(!manager.status(OWNER).unwrap().running);
-        }
-        #[tokio::test]
-        async fn edits_follow_one_another_and_a_new_main_file_stops_the_session() {
-            let (tmp, root, path_env) = setup();
-            let manager = Manager::default();
-            begin(&manager, OWNER, &root, &path_env, &main_buffer("abc"));
+            assert_eq!(commands(&tmp)[0], json!(["open", main, "abc"]));
+            // TeXpresso's copy, rebuilt from the changes it is sent; the same text again
+            // sends none, and the disk keeps its own.
             let changes = || -> Vec<Value> {
                 let sent = commands(&tmp).into_iter();
                 sent.filter(|c| c[0] == "change").collect()
             };
-            // TeXpresso's copy, rebuilt from the changes it is sent; the same
-            // text again sends none.
             let mut text = String::from("abc");
             for edit in ["abXc", "aXc", "aXc", "aXcd"] {
                 let sent = changes().len();
@@ -1263,20 +1106,47 @@ mod tests {
                 assert_eq!(text, edit);
             }
             assert_eq!(changes().len(), 3);
+            assert_eq!(fs::read_to_string(&main).unwrap(), "disk text");
+            for (path, text) in [
+                ("../escape.tex", "bad"),
+                ("build/out.tex", "bad"),
+                ("main.tex", "NUL\0"),
+            ] {
+                assert_eq!(refused(manager.update(OWNER, path, text)), 400);
+            }
+            manager.rescan(OWNER).unwrap();
+            until(|| commands(&tmp).iter().any(|c| c[0] == "rescan")).await;
+            assert!(!manager.stop_request(OWNER).unwrap().running);
+            assert!(!folder.exists());
+            begin(&manager, OWNER, &root, &path_env);
+            manager.kill_all();
+            assert!(!manager.status(OWNER).unwrap().running);
+        }
 
-            fs::write(root.join("other.tex"), "").unwrap();
-            crate::settings::write_settings(&root, &json!({ "mainFile": "other.tex" })).unwrap();
-            manager.update(OWNER, "main.tex", "abc").unwrap();
-            let status = manager.status(OWNER).unwrap();
-            assert!(!status.running);
-            assert!(status.error.unwrap().contains("main file changed"));
+        /// Two starts of one project at once: one may find the project free and the other's
+        /// preview in the map by the time it puts its own there. Whatever it takes out is
+        /// stopped, as is the owner's own preview of another project.
+        #[tokio::test]
+        async fn a_start_stops_every_preview_it_takes_the_place_of() {
+            let (_tmp, root, path_env) = setup();
+            let (_other_tmp, other_root, _) = setup();
+            let manager = Manager::default();
+            begin(&manager, OWNER + 1, &root, &path_env);
+            begin(&manager, OWNER, &other_root, &path_env);
+            let (racing, own) = (manager.owned(OWNER + 1), manager.owned(OWNER));
+            let (racing, own) = (racing.unwrap(), own.unwrap());
+            let session = idle(dunce::canonicalize(&root).unwrap());
+            manager.install(OWNER, &session);
+            assert!(!racing.running() && !own.running());
+            let sessions = lock(&manager.sessions);
+            assert!(sessions.len() == 1 && Arc::ptr_eq(&sessions[&OWNER], &session));
         }
 
         #[tokio::test]
-        async fn unexpected_exit_retains_output_and_stops_engine_group() {
+        async fn an_exit_keeps_the_output_says_why_and_stops_the_engine_group() {
             let (tmp, root, path_env) = setup();
             let manager = Manager::default();
-            begin(&manager, OWNER, &root, &path_env, &[]);
+            let (_, mut events) = start(&manager, OWNER, &root, &path_env, &[], None);
             until(|| {
                 fs::read_to_string(tmp.path().join("engine.pid")).is_ok()
                     && manager.status(OWNER).unwrap().output == "ready"
@@ -1288,43 +1158,51 @@ mod tests {
                 .parse()
                 .unwrap();
             manager.update(OWNER, "main.tex", "EXIT_STUB").unwrap();
-            until(|| !manager.status(OWNER).unwrap().running).await;
+            let ended = next(&mut events, |e| matches!(e, LiveEvent::Ended(_))).await;
+            let LiveEvent::Ended(Some(error)) = ended else {
+                panic!("{ended:?}")
+            };
+            assert!(error.contains("exited"), "{error}");
             let status = manager.status(OWNER).unwrap();
-            assert_eq!(status.output, "ready");
-            let events = manager.wait(OWNER, 0).await.unwrap();
-            assert!(!events.running);
-            assert!(status.error.unwrap().contains("exited"));
+            assert!(!status.running && status.output == "ready");
             until(|| unsafe { libc::kill(child_pid, 0) == -1 }).await;
         }
+
         /// Without a pane TeXpresso shows the document in its own window: the session makes no
-        /// folder for one, offers none, and tells TeXpresso no view or caret.
+        /// folder for one, offers none, and tells TeXpresso no view or caret. The log still
+        /// follows TeX.
         #[tokio::test]
-        async fn a_session_without_a_pane_leaves_the_document_to_texpressos_window() {
+        async fn in_texpressos_own_window_only_the_log_comes_and_no_view_or_caret_is_sent() {
             let (tmp, root, path_env) = setup();
             let manager = Manager::default();
-            manager
-                .start(OWNER, &root, &main_buffer("abc"), false, &path_env, None)
-                .unwrap();
+            let files = main_buffer("abc");
+            let (_, mut events) = start(&manager, OWNER, &root, &path_env, &files, None);
             assert!(manager.owned(OWNER).unwrap().pdf.is_none());
             manager.view(OWNER, 0, 1).unwrap();
             manager.caret(OWNER, "main.tex", 1).unwrap();
+            until(|| manager.status(OWNER).unwrap().output == "ready").await;
+            manager.update(OWNER, "main.tex", "TEX_ERROR").unwrap();
+            until(|| manager.status(OWNER).unwrap().log.contains("! Undefined")).await;
             manager.update(OWNER, "main.tex", "EXIT_CLEAN").unwrap();
-            until(|| !manager.status(OWNER).unwrap().running).await;
             // Its stub printed a document all the same, with no path to write it to.
-            let events = manager.wait(OWNER, 0).await.unwrap();
-            assert!(events.pdf.is_none() && events.pages.is_empty());
+            let mut seen = vec![next(&mut events, |_| true).await];
+            while !matches!(seen.last(), Some(LiveEvent::Ended(_))) {
+                seen.push(next(&mut events, |_| true).await);
+            }
+            assert_eq!(seen.pop(), Some(LiveEvent::Ended(None)));
+            assert!(!seen.is_empty() && seen.iter().all(|e| *e == LiveEvent::Log));
             let sent = commands(&tmp);
-            assert!(sent.iter().any(|c| c.to_string().contains("EXIT_CLEAN")));
             assert!(
                 sent.iter().all(|c| c[0] != "view" && c[0] != "caret"),
                 "{sent:?}"
             );
         }
+
         #[tokio::test]
         async fn the_log_follows_backtracking_and_has_the_programs_own_output_once_it_fails() {
             let (_tmp, root, path_env) = setup();
             let manager = Manager::default();
-            begin(&manager, OWNER, &root, &path_env, &[]);
+            begin(&manager, OWNER, &root, &path_env);
             let session = manager.owned(OWNER).unwrap();
             // Backtracking drops TeX's log, and the process's historical stderr is
             // not put in its place.
@@ -1339,30 +1217,35 @@ mod tests {
             let status = manager.status(OWNER).unwrap();
             assert!(!status.running && status.error.is_some());
             // Ended with an error, the log has that stderr after all.
-            assert!(session.status().log.contains(diagnostic));
+            assert!(status.log.contains(diagnostic));
         }
+
         #[tokio::test]
         async fn another_sessions_start_takes_over_and_a_stop_ends_ownership() {
             let (_tmp, root, path_env) = setup();
             let manager = Manager::default();
             let (old, current) = (OWNER, OWNER + 1);
-            begin(&manager, old, &root, &path_env, &[]);
-            begin(&manager, current, &root, &path_env, &main_buffer("owner B"));
+            let (_, mut ended) = start(&manager, old, &root, &path_env, &[], None);
+            start(
+                &manager,
+                current,
+                &root,
+                &path_env,
+                &main_buffer("owner B"),
+                None,
+            );
+            assert_eq!(next(&mut ended, shown).await, LiveEvent::Ended(None));
             // The old owner's late calls change nothing.
             assert_eq!(refused(manager.update(old, "main.tex", "stale A")), 409);
             assert_eq!(refused(manager.edit(old, "main.tex", 0, 0, "x")), 409);
             assert_eq!(refused(manager.status(old)), 409);
             assert_eq!(refused(manager.rescan(old)), 409);
             assert_eq!(refused(manager.stop_request(old)), 409);
-            assert_eq!(refused(manager.wait(old, 0).await), 409);
             assert_eq!(refused(restart(&manager, old, &root, &path_env)), 409);
             assert!(manager.status(current).unwrap().running);
             let main = dunce::canonicalize(root.join("main.tex")).unwrap();
             let session = manager.owned(current).unwrap();
-            assert_eq!(
-                session.files.lock().unwrap().texts[&main].string(),
-                "owner B"
-            );
+            assert_eq!(lock(&session.files).texts[&main].string(), "owner B");
             // A rename's stop keeps the owner, whose restart takes the preview back.
             manager.stop(&root).unwrap();
             assert!(!manager.status(current).unwrap().running);
@@ -1394,12 +1277,6 @@ mod tests {
             )).unwrap();
             (tmp, root, path_env)
         }
-        fn main_buffer(text: &str) -> Vec<FileBuffer> {
-            vec![FileBuffer {
-                path: "main.tex".into(),
-                text: text.into(),
-            }]
-        }
 
         #[tokio::test]
         async fn a_keystroke_goes_as_bytes_at_once_and_one_that_does_not_fit_is_refused() {
@@ -1407,15 +1284,10 @@ mod tests {
             let manager = Manager::default();
             let pane = Pane {
                 view: Some((2, 3)),
-                caret: Some(Caret {
-                    path: "main.tex".into(),
-                    offset: 4,
-                }),
+                caret: Some(("main.tex".into(), 4)),
             };
             let files = main_buffer("aé😀b");
-            manager
-                .start(OWNER, &root, &files, false, &path_env, Some(&pane))
-                .unwrap();
+            start(&manager, OWNER, &root, &path_env, &files, Some(&pane));
             let path = dunce::canonicalize(root.join("main.tex")).unwrap();
             // Four units in: after a, é and the pair, seven bytes in.
             manager.edit(OWNER, "main.tex", 4, 0, "X").unwrap();
@@ -1464,97 +1336,76 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn waiting_hands_over_the_latest_of_each_page_and_ends_with_the_session() {
+        async fn pages_and_documents_come_as_typeset_and_the_end_after_them() {
             let (_tmp, root, path_env) = setup_live();
-            let manager = Arc::new(Manager::default());
-            begin(&manager, OWNER, &root, &path_env, &main_buffer("abc"));
-            let wait = |after: u64| {
-                let manager = Arc::clone(&manager);
-                async move { manager.wait(OWNER, after).await.unwrap() }
-            };
-            // Waits that answer nothing within `SOON` are a failure.
-            let soon = |after: u64| {
-                let wait = wait(after);
-                async move { tokio::time::timeout(SOON, wait).await.expect("an answer") }
-            };
+            let manager = Manager::default();
+            let pane = Some(&Pane::default());
+            let files = main_buffer("abc");
+            let (_, mut events) = start(&manager, OWNER, &root, &path_env, &files, pane);
             let session = manager.owned(OWNER).unwrap();
             // The build says what it speaks, then the first document.
-            let mut events = soon(0).await;
-            while events.pdf.is_none() {
-                events = soon(events.seq).await;
-            }
-            let first = soon(0).await;
+            let first = next(&mut events, document).await;
             assert_eq!(lock(&session.state).live, Some(1));
-            let document = first.pdf.unwrap();
-            assert_eq!((document.version, document.pages), (1, 3));
-            assert_eq!(document.run.as_deref(), Some("partial"));
-            assert_eq!(document.changed, Some(vec![[0, 2]]));
-            assert!(first.pages.is_empty() && first.done.is_none() && first.running);
-
-            // Nothing new: the wait goes on, and other calls go on meanwhile.
-            let began = Instant::now();
-            let waiting = tokio::spawn(wait(first.seq));
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(!waiting.is_finished());
-            manager.edit(OWNER, "main.tex", 3, 0, "d").unwrap();
-            manager.edit(OWNER, "main.tex", 4, 0, "e").unwrap();
-            let mut events = waiting.await.unwrap();
-            assert!(began.elapsed() < SOON && events.seq > first.seq);
-            let second = |events: &Events| events.pages.iter().any(|p| p.path.ends_with("-2.pdf"));
-            while !second(&events) {
-                events = soon(events.seq).await;
+            let LiveEvent::Document {
+                path,
+                pages: 3,
+                run,
+                changed,
+            } = first
+            else {
+                panic!("{first:?}")
+            };
+            assert_eq!(
+                (run.as_deref(), changed),
+                (Some("partial"), Some(vec![[0, 2]]))
+            );
+            assert!(manager.live_pdf(OWNER).is_err(), "no SyncTeX yet");
+            // Each edit's page as it comes, from the session's folder.
+            let folder = PathBuf::from(&path).parent().unwrap().to_owned();
+            for n in 1..=2 {
+                manager.edit(OWNER, "main.tex", 3, 0, "d").unwrap();
+                let page = next(&mut events, shown).await;
+                let path = folder.join(format!("page-1-{n}.pdf"));
+                let path = path.to_string_lossy().into_owned();
+                assert_eq!(page, LiveEvent::Page { page: 1, path });
             }
-            // Two edits wrote page 1 twice: a client that was away has only the later.
-            let all = soon(0).await;
-            assert_eq!(all.pages.len(), 1);
-            let page = &all.pages[0];
-            let folder = PathBuf::from(&document.path).parent().unwrap().to_owned();
-            assert_eq!(page.page, 1);
-            assert_eq!(PathBuf::from(&page.path), folder.join("page-1-2.pdf"));
-            assert!(page.serial > document.serial && all.pdf.unwrap().serial == document.serial);
-            // And one that has seen it is told nothing twice: its wait goes on.
-            let quiet = tokio::time::timeout(Duration::from_millis(60), wait(all.seq)).await;
-            assert!(quiet.is_err());
-
-            // A new document takes the place of the pages before it: the stub writes one when
-            // asked for a finishing pass, as upstream's build does.
-            session.send(&[json!(["rerun-once"])]);
-            let mut events = soon(all.seq).await;
-            while events.done.is_none() {
-                events = soon(all.seq).await;
-            }
-            let document = events.pdf.unwrap();
-            assert_eq!((document.version, document.pages), (2, 4));
-            assert_eq!(document.run.as_deref(), Some("complete"));
-            assert_eq!(document.changed, Some(vec![[1, 1], [3, 3]]));
-            assert!(events.pages.is_empty());
-            assert_eq!(events.done.unwrap().run, "complete");
-
             // A page file from outside the session's folder is nobody's page.
             apply_message(&session, &json!(["page", 0, "/etc/passwd", 0]));
-            assert!(lock(&session.state).events(events.seq).pages.is_empty());
-
-            // Stopping answers the wait at once.
-            let waiting = tokio::spawn(wait(events.seq));
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            let began = Instant::now();
+            // A finishing pass: the document, then the run's end.
+            session.send(&[json!(["rerun-once"])]);
+            let whole = LiveEvent::Document {
+                path,
+                pages: 4,
+                run: Some("complete".into()),
+                changed: Some(vec![[1, 1], [3, 3]]),
+            };
+            assert_eq!(next(&mut events, shown).await, whole);
+            let done = next(&mut events, shown).await;
+            assert_eq!(done, LiveEvent::Done("complete".into()));
             manager.stop(&root).unwrap();
-            let ended = waiting.await.unwrap();
-            assert!(!ended.running && began.elapsed() < Duration::from_secs(1));
-            assert!(!soon(ended.seq).await.running);
-            assert_eq!(refused(manager.wait(OWNER + 1, 0).await), 409);
+            assert_eq!(next(&mut events, shown).await, LiveEvent::Ended(None));
         }
 
         #[tokio::test]
         async fn a_build_that_only_writes_the_document_is_sent_nothing_it_does_not_know() {
             let (tmp, root, path_env) = setup();
             let manager = Manager::default();
-            begin(&manager, OWNER, &root, &path_env, &main_buffer("abc"));
+            let pane = Some(&Pane::default());
+            let files = main_buffer("abc");
+            let (_, mut events) = start(&manager, OWNER, &root, &path_env, &files, pane);
             // No word of pages before the document: the build is an older one.
-            let document = first_document(&manager, OWNER).await;
+            let first = next(&mut events, document).await;
             let live = lock(&manager.owned(OWNER).unwrap().state).live;
-            assert_eq!((live, document.version, document.pages), (None, 1, 1));
-            assert!(document.run.is_none() && document.changed.is_none());
+            assert!(live.is_none());
+            assert!(matches!(
+                first,
+                LiveEvent::Document {
+                    pages: 1,
+                    run: None,
+                    changed: None,
+                    ..
+                }
+            ));
             manager.edit(OWNER, "main.tex", 3, 0, "d").unwrap();
             manager.view(OWNER, 0, 1).unwrap();
             manager.caret(OWNER, "main.tex", 1).unwrap();

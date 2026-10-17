@@ -1,44 +1,32 @@
 //! The commands by name, a JSON object of arguments in and the answer's JSON
 //! out, as the C ABI forwards them. An unknown command, or arguments that
-//! aren't an object of the command's, answer none.
+//! aren't an object with the command's, answer none.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::theme::{self, Rgba};
-use super::{Checker, SnippetField, SourceDocument, Style, TextEdit, TextRange, map_selections};
-use super::{headings, render};
-
-/// The arguments the document's commands take, each what it needs; any left
-/// out are empty.
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct Args {
-    caret: u32,
-    explicit: bool,
-    command: String,
-    id: String,
-    selection: TextRange,
-    selections: Vec<TextRange>,
-    /// What's typed.
-    text: String,
-    /// Whether typing closes brackets for the user; true when left out.
-    auto_pair: Option<bool>,
-    at: u32,
-    #[serde(rename = "for")]
-    checker: Option<Checker>,
-    fields: Vec<SnippetField>,
-    /// Which way Tab goes; 1, forwards, when left out.
-    step: Option<i64>,
-    up: bool,
-    style: Option<Style>,
-    template: String,
-    edits: Vec<TextEdit>,
-}
+use super::{SourceDocument, TextEdit, TextRange, map_selections};
+use super::{catalog, headings, render};
 
 fn json(value: impl Serialize) -> Option<String> {
     serde_json::to_string(&value).ok()
+}
+
+/// The argument `key`: none when it is left out or isn't of its type, as a
+/// command is sent what it needs, never given the text's start for it.
+fn get<T: DeserializeOwned>(args: &Value, key: &str) -> Option<T> {
+    T::deserialize(args.get(key)?).ok()
+}
+
+/// An optional argument: `default` when it is left out or null, none when
+/// it isn't of its type.
+fn optional<T: DeserializeOwned>(args: &Value, key: &str, default: T) -> Option<T> {
+    match args.get(key) {
+        None | Some(Value::Null) => Some(default),
+        Some(value) => T::deserialize(value).ok(),
+    }
 }
 
 /// `args_json`, if it is a JSON object.
@@ -48,14 +36,12 @@ fn object(args_json: &str) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-fn args<T: DeserializeOwned>(args: &Value) -> Option<T> {
-    T::deserialize(args).ok()
-}
-
 impl SourceDocument {
-    /// The commands on the document's text: "completions", "toggle_comment",
-    /// "set_heading", "insert_block", "insert_symbol", "math_at",
-    /// "text_styles" and "code_ranges" (`selection`, `for`: "spelling" or
+    /// The commands on the document's text: "completions" (`caret`,
+    /// `explicit`), "toggle_comment" (`selections`), "set_heading" (`caret`,
+    /// `command`), "insert_block" (`id`, `selection`), "insert_symbol"
+    /// (`command`, `selection`), "math_at" (`caret`), "text_styles"
+    /// (`selection`) and "code_ranges" (`selection`, `for`: "spelling" or
     /// "writingTools"). Typing's (typing.rs), each the method of its name:
     /// "type" (`selection`, `text`, `autoPair`), "delete_backward"
     /// (`selection`, `autoPair`) and "insert_newline" (`selection`), each a
@@ -63,48 +49,49 @@ impl SourceDocument {
     /// "end_snippet", "tab" (`selections`, `step`); "move_lines"
     /// (`selections`, `up`), "toggle_style" (`selections`, `style`: "bold",
     /// "italic" or "underline"), "wrap" (`selections`, `template`) and
-    /// "map_selections" (`edits`, `selections`). An edit's following and a
-    /// selection's are the C ABI's own (`tl_source_edit`, `tl_source_select`),
-    /// as is the text; those that need no document are `call`'s.
+    /// "map_selections" (`edits`, `selections`). `explicit` is false when
+    /// left out, `autoPair` true and `step` 1 (forwards). An edit's
+    /// following and a selection's are the C ABI's own (`tl_source_edit`,
+    /// `tl_source_select`), as is the text; those that need no document are
+    /// `call`'s.
     pub fn call(&mut self, command: &str, args_json: &str) -> Option<String> {
-        let a: Args = args(&object(args_json)?)?;
-        let auto_pair = a.auto_pair.unwrap_or(true);
+        let a = &object(args_json)?;
+        let caret = || get::<u32>(a, "caret");
+        let selection = || get::<TextRange>(a, "selection");
+        let selections = || get::<Vec<TextRange>>(a, "selections");
+        let string = |key| get::<String>(a, key);
+        let auto_pair = || optional(a, "autoPair", true);
         match command {
             "completions" => {
-                json(self.completions(a.caret, a.explicit, &self.labels, &self.citations))
+                let explicit = optional(a, "explicit", false)?;
+                json(self.completions(caret()?, explicit, &self.labels, &self.citations))
             }
-            "toggle_comment" => json(self.toggle_comment(&a.selections)),
-            "set_heading" => json(self.set_heading(a.caret, &a.command)),
-            "insert_block" => json(self.insert_block(&a.id, a.selection)),
-            "insert_symbol" => json(self.insert_symbol(&a.command, a.selection)),
-            "math_at" => json(self.math_at(a.caret)),
-            "text_styles" => json(self.text_styles(a.selection)),
-            "code_ranges" => json(self.code_ranges(a.selection, a.checker?)),
-            "type" => json(self.type_text(a.selection, &a.text, auto_pair)),
-            "delete_backward" => json(self.delete_backward(a.selection, auto_pair)),
-            "insert_newline" => json(self.insert_newline(a.selection)),
-            "partner" => json(self.partner(a.at)),
-            "start_snippet" => json(self.start_snippet(&a.fields, a.at)),
+            "toggle_comment" => json(self.toggle_comment(&selections()?)),
+            "set_heading" => json(self.set_heading(caret()?, &string("command")?)),
+            "insert_block" => json(self.insert_block(&string("id")?, selection()?)),
+            "insert_symbol" => json(self.insert_symbol(&string("command")?, selection()?)),
+            "math_at" => json(self.math_at(caret()?)),
+            "text_styles" => json(self.text_styles(selection()?)),
+            "code_ranges" => json(self.code_ranges(selection()?, get(a, "for")?)),
+            "type" => json(self.type_text(selection()?, &string("text")?, auto_pair()?)),
+            "delete_backward" => json(self.delete_backward(selection()?, auto_pair()?)),
+            "insert_newline" => json(self.insert_newline(selection()?)),
+            "partner" => json(self.partner(get(a, "at")?)),
+            "start_snippet" => {
+                json(self.start_snippet(&get::<Vec<_>>(a, "fields")?, get(a, "at")?))
+            }
             "end_snippet" => json(self.end_snippet()),
-            "tab" => json(self.tab(&a.selections, a.step.unwrap_or(1))),
-            "move_lines" => json(self.move_lines(&a.selections, a.up)),
-            "toggle_style" => json(self.toggle_style(&a.selections, a.style?)),
-            "wrap" => json(self.wrap(&a.selections, &a.template)),
-            "map_selections" => json(map_selections(&a.edits, &a.selections)),
+            "tab" => json(self.tab(&selections()?, optional(a, "step", 1)?)),
+            "move_lines" => json(self.move_lines(&selections()?, get(a, "up")?)),
+            "toggle_style" => json(self.toggle_style(&selections()?, get(a, "style")?)),
+            "wrap" => json(self.wrap(&selections()?, &string("template")?)),
+            "map_selections" => {
+                let edits: Vec<TextEdit> = get(a, "edits")?;
+                json(map_selections(&edits, &selections()?))
+            }
             _ => None,
         }
     }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Maths {
-    tex: String,
-    display: bool,
-    command: String,
-    size: Option<f64>,
-    side: Option<f64>,
-    color: Option<Rgba>,
 }
 
 /// An SVG, or why there's none.
@@ -113,18 +100,6 @@ fn rendered(result: Result<render::MathSvg, String>) -> Option<String> {
         Ok(svg) => json(svg),
         Err(error) => json(json!({ "error": error })),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Legible {
-    color: Rgba,
-    background: Rgba,
-    fill: Rgba,
-    #[serde(default)]
-    increase_contrast: bool,
-    /// The contrast to raise to; without it, text's (`theme::text_contrast`).
-    ratio: Option<f64>,
 }
 
 /// What a file dropped on the editor does: an image or PDF dropped on a
@@ -141,6 +116,8 @@ fn dropped(path: &str, kind: &str, into: &str) -> Value {
         _ => json!({ "open": true }),
     }
 }
+
+const BLACK: Rgba = [0.0, 0.0, 0.0, 1.0];
 
 /// Whether `\includegraphics` reads `path` as written, in pdfTeX, XeTeX and LuaTeX
 /// alike: `%`, `#` and `\` mean something else to TeX there, and its braces must
@@ -167,50 +144,65 @@ fn tex_reads(path: &str) -> bool {
 /// `background`, `fill`, `increaseContrast`, `ratio`), one colour raised to
 /// `ratio` (default 4.5, or 7 with `increaseContrast`). "menus", the
 /// catalogue's templates and symbol groups; "heading_styles" (`class`,
-/// `pointSize`, `hasChapters`), the levels the class has, as it sets and
-/// numbers them (a session's analysis answers the main file's). "drop_text" (`path`, `kind`,
-/// `into`), what a project file dropped on the editor does: {"insert": text}
-/// or {"open": true}, or null for a folder. "math_svg" (`tex`, `display`,
-/// `size`, `color`) and "glyph_svg" (`command`, `size`, `side`, `color`):
-/// `render::MathSvg`, or {"error": why}.
+/// `pointSize`, 10 when left out, `hasChapters`), the levels the class has,
+/// as it sets and numbers them, every level without a class (a session's
+/// analysis answers the main file's). "drop_text" (`path`, `kind`, `into`,
+/// "tex" when left out), what a project file dropped on the editor does:
+/// {"insert": text} or {"open": true}, or null for a folder. "math_svg"
+/// (`tex`, `display`, `size`, 13 points, `color`, black) and "glyph_svg"
+/// (`command`, `size`, 19, `side`, 24, `color`): `render::MathSvg`, or
+/// {"error": why}.
 pub fn call(command: &str, args_json: &str) -> Option<String> {
-    let value = object(args_json)?;
-    let string = |key: &str| value.get(key).and_then(Value::as_str);
+    let a = &object(args_json)?;
+    let string = |key, default: &str| optional(a, key, default.to_owned());
+    let color = || optional(a, "color", BLACK);
     match command {
-        "drop_text" => json(dropped(
-            string("path")?,
-            string("kind").unwrap_or_default(),
-            string("into").unwrap_or("tex"),
-        )),
-        "themes" => json(theme::THEMES),
-        "math_svg" | "glyph_svg" => {
-            let m: Maths = args(&value)?;
-            let color = m.color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
-            rendered(if command == "math_svg" {
-                render::math_svg(&m.tex, m.display, m.size.unwrap_or(13.0), color)
-            } else {
-                let (size, side) = (m.size.unwrap_or(19.0), m.side.unwrap_or(24.0));
-                render::glyph_svg(&m.command, size, side, color)
-            })
+        "drop_text" => {
+            let (kind, into) = (string("kind", "")?, string("into", "tex")?);
+            json(dropped(&get::<String>(a, "path")?, &kind, &into))
         }
-        "menus" => json(super::catalog::menus()),
+        "themes" => json(theme::THEMES),
+        "math_svg" => {
+            let (tex, display) = (string("tex", "")?, optional(a, "display", false)?);
+            rendered(render::math_svg(
+                &tex,
+                display,
+                optional(a, "size", 13.0)?,
+                color()?,
+            ))
+        }
+        "glyph_svg" => {
+            let (size, side) = (optional(a, "size", 19.0)?, optional(a, "side", 24.0)?);
+            rendered(render::glyph_svg(
+                &string("command", "")?,
+                size,
+                side,
+                color()?,
+            ))
+        }
+        "menus" => {
+            let catalog = &*catalog::CATALOG;
+            json(json!({ "templates": catalog.templates, "symbolGroups": catalog.symbol_groups }))
+        }
         "heading_styles" => {
-            let class = string("class").map(|name| headings::DocumentClass {
-                name: name.to_owned(),
-                point_size: value.get("pointSize").and_then(Value::as_u64).unwrap_or(10) as u32,
-            });
-            let chapters = value.get("hasChapters").and_then(Value::as_bool);
-            let styles = headings::heading_styles(class.as_ref(), chapters.unwrap_or(false));
-            json(styles)
+            let class: Option<String> = optional(a, "class", None)?;
+            let point_size = optional(a, "pointSize", 10)?;
+            let class = class.map(|name| headings::DocumentClass { name, point_size });
+            let has_chapters = optional(a, "hasChapters", false)?;
+            json(headings::heading_styles(class.as_ref(), has_chapters))
         }
         "theme_colors" => {
-            let theme = theme::theme(string("theme")?)?;
-            json(theme::theme_colors(theme, &args(&value)?))
+            let theme = theme::theme(&get::<String>(a, "theme")?)?;
+            json(theme::theme_colors(
+                theme,
+                &Deserialize::deserialize(a).ok()?,
+            ))
         }
         "legible" => {
-            let a: Legible = args(&value)?;
-            let ratio = a.ratio.unwrap_or(theme::text_contrast(a.increase_contrast));
-            json(theme::legible(a.color, a.background, a.fill, ratio))
+            let increase_contrast = optional(a, "increaseContrast", false)?;
+            let ratio = optional(a, "ratio", theme::text_contrast(increase_contrast))?;
+            let (background, fill) = (get(a, "background")?, get(a, "fill")?);
+            json(theme::legible(get(a, "color")?, background, fill, ratio))
         }
         _ => None,
     }
@@ -227,10 +219,17 @@ mod tests {
     #[test]
     fn commands_answer_by_name() {
         let mut doc = SourceDocument::new("\\cite{kn");
-        assert_eq!(doc.call("partner", "{}").as_deref(), Some("null"));
+        assert_eq!(doc.call("partner", r#"{"at": 0}"#).as_deref(), Some("null"));
         assert_eq!(doc.call("no such command", "{}"), None);
         assert_eq!(doc.call("partner", "[]"), None);
         assert_eq!(doc.call("toggle_comment", r#"{"selections": 3}"#), None);
+        // An argument a command needs is not made up when left out; one that
+        // is optional is.
+        assert_eq!(doc.call("partner", "{}"), None);
+        assert_eq!(doc.call("math_at", r#"{"selection": 1}"#), None);
+        assert_eq!(doc.call("move_lines", r#"{"selections": []}"#), None);
+        assert!(doc.call("completions", r#"{"caret": 3}"#).is_some());
+        assert!(doc.call("tab", r#"{"selections": []}"#).is_some());
         // Those that need no document are only `call`'s.
         assert_eq!(doc.call("themes", "{}"), None);
     }
@@ -293,8 +292,15 @@ mod tests {
         assert!((3.0..3.5).contains(&border), "{border}");
         let enhanced = ratio_of(r#", "increaseContrast": true"#);
         assert!((7.0..7.6).contains(&enhanced), "{enhanced}");
-        let menus = call("menus", "{}").unwrap();
-        assert!(menus.contains(r#"{"glyph":"α","command":"\\alpha"}"#));
+        let menus: serde_json::Value = serde_json::from_str(&call("menus", "{}").unwrap()).unwrap();
+        let alpha = serde_json::json!({ "glyph": "α", "command": "\\alpha" });
+        assert!(
+            menus["symbolGroups"][0]["symbols"]
+                .as_array()
+                .unwrap()
+                .contains(&alpha)
+        );
+        assert!(menus["templates"]["math"].is_array());
         let levels = call("heading_styles", r#"{"class": "letter"}"#).unwrap();
         assert!(levels.starts_with(r#"[{"title":"Normal Text","command":"""#));
         let maths = call("math_svg", r#"{"tex": "x^2", "size": 10}"#);

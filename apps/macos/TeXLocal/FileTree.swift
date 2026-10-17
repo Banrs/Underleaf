@@ -23,18 +23,16 @@ final class FileTree {
         return nil
     }
 
-    /// A read that started before the last one taken is dropped: a folder change's read ending after a new file's would take away the row its name is being typed in.
-    func read() async throws {
+    /// A read that started before the last one taken is dropped: a folder change's read ending after a new file's would
+    /// take away the row its name is being typed in. A failed read keeps the tree as it was, and the folder's next change
+    /// reads again.
+    func reload() async {
         reads += 1
         let read = reads
-        let files = try await core.call("file_tree", ["id": id], as: [TreeNode].self)
-        guard read > taken else { return }
+        guard let files = try? await core.call("file_tree", ["id": id], as: [TreeNode].self), read > taken else { return }
         taken = read
         if !Task.isCancelled { take(files) }
     }
-
-    /// A failed read keeps the tree as it was, and the folder's next change reads again.
-    func reload() async { try? await read() }
 
     /// The tree as the session's watcher read it: a read started before is older.
     func show(_ files: [TreeNode]) {

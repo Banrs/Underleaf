@@ -11,6 +11,7 @@
 //! docs/core-api.md is the contract.
 
 mod actor;
+mod build;
 mod document;
 mod engine;
 mod live;
@@ -31,7 +32,7 @@ use crate::compile::CompileResult;
 use crate::events::{Hub, Listener};
 use crate::projects::{SymbolScan, Symbols};
 use crate::service::{Service, arg, out, string_arg};
-use crate::texpresso::Events;
+use crate::texpresso::{LiveEvent, Preview};
 use crate::{CoreError, lock, paths};
 
 pub use document::Document;
@@ -93,14 +94,42 @@ pub(crate) enum Msg {
     Command {
         name: String,
         args: Value,
-        reply: oneshot::Sender<Result<Value, CoreError>>,
+        reply: Reply,
     },
     BuildDone(Result<CompileResult, CoreError>),
     Cleaned(Result<(), CoreError>),
     /// A scan's sequence number, what it read for the next, and what it found.
     Symbols(u64, SymbolScan, Result<Symbols, CoreError>),
-    LiveNews(u64, Result<Events, CoreError>),
+    /// What the preview of a start, by its number, tells (`Live::generation`).
+    Live(u64, LiveEvent),
     Fs(Vec<Change>),
+}
+
+/// A command's answer, sent once. One a panic drops says the session stopped, where
+/// the host would otherwise be told there is no such session.
+pub(crate) struct Reply(Option<oneshot::Sender<Result<Value, CoreError>>>);
+
+impl Reply {
+    pub fn send(mut self, answer: Result<Value, CoreError>) {
+        if let Some(reply) = self.0.take() {
+            let _ = reply.send(answer);
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(reply) = self.0.take()
+        {
+            let _ = reply.send(Err(stopped()));
+        }
+    }
+}
+
+/// The answer of a session that a panic ended (`Actor::stopped`).
+pub(crate) fn stopped() -> CoreError {
+    CoreError::internal("The project stopped after an internal error. Close it and open it again.")
 }
 
 struct Open {
@@ -124,6 +153,7 @@ pub struct Sessions {
     service: Arc<Service>,
     hub: Hub,
     engine: Arc<dyn Engine>,
+    preview: Arc<dyn Preview>,
     timings: Timings,
     open: Arc<Mutex<HashMap<u64, Open>>>,
 }
@@ -131,18 +161,21 @@ pub struct Sessions {
 impl Sessions {
     pub fn new(service: Arc<Service>) -> Self {
         let engine = Arc::new(ServiceEngine(Arc::clone(&service)));
-        Self::with_engine(service, engine, Timings::default())
+        let preview = Arc::clone(&service.texpresso);
+        Self::with_engine(service, engine, preview, Timings::default())
     }
 
     pub(crate) fn with_engine(
         service: Arc<Service>,
         engine: Arc<dyn Engine>,
+        preview: Arc<dyn Preview>,
         timings: Timings,
     ) -> Self {
         Self {
             service,
             hub: Hub::default(),
             engine,
+            preview,
             timings,
             open: Arc::default(),
         }
@@ -161,8 +194,9 @@ impl Sessions {
     /// The document the session `session` has open at `path`, for the host's
     /// editor: its edits go to it, and its highlighting reads from it.
     pub fn document(&self, session: u64, path: &str) -> Option<Document> {
+        let path = paths::rel_key(path).ok()?;
         let docs = Arc::clone(&lock(&self.open).get(&session)?.docs);
-        lock(&docs).get(path).cloned()
+        lock(&docs).get(&path).cloned()
     }
 
     /// Answers a `session_*` command; the host sends every other command to `Service::call`.
@@ -179,21 +213,35 @@ impl Sessions {
     /// already is refused (409).
     fn open(&self, args: &Value) -> Result<Value, CoreError> {
         let id: u64 = arg(args, "session")?;
+        let taken = || CoreError::conflict("That session is open already");
+        // Before the tree is read and the folder watched for a session that won't be.
+        if lock(&self.open).contains_key(&id) {
+            return Err(taken());
+        }
         let project = string_arg(args, "id")?.to_owned();
         let root = dunce::canonicalize(self.service.project_root(&project)?)?;
         let auto_compile = arg::<Option<bool>>(args, "autoCompile")?.unwrap_or(false);
         let (tx, rx) = mpsc::unbounded_channel();
-        let (actor, opened) = actor::Actor::new(self, id, project, root, tx, auto_compile)?;
+        let (actor, opened) = actor::Actor::new(self, id, project, root, tx.clone(), auto_compile)?;
         let open = Open {
-            tx: actor.tx.clone(),
+            tx: tx.clone(),
             docs: Arc::clone(&actor.shared),
             outline: Arc::clone(&actor.outline),
         };
         match lock(&self.open).entry(id) {
-            Entry::Occupied(_) => return Err(CoreError::conflict("That session is open already")),
+            Entry::Occupied(_) => return Err(taken()),
             Entry::Vacant(entry) => entry.insert(open),
         };
-        tokio::spawn(actor.run(rx));
+        let sessions = Arc::clone(&self.open);
+        tokio::spawn(async move {
+            // A session a panic ended is gone, and the host's next command is told so.
+            if actor.run(rx).await {
+                let mut open = lock(&sessions);
+                if open.get(&id).is_some_and(|open| open.tx.same_channel(&tx)) {
+                    open.remove(&id);
+                }
+            }
+        });
         Ok(opened)
     }
 
@@ -211,18 +259,20 @@ impl Sessions {
         let (reply, answer) = oneshot::channel();
         let queued = arg::<u64>(args, "session").and_then(|id| {
             let open = lock(&self.open);
-            let open = open.get(&id).ok_or_else(gone)?;
+            let session = open.get(&id).ok_or_else(gone)?;
             if name == "outline_current" {
                 // From the outline kept, so it waits for none of the session's work.
-                let _ = reply.send(outline_current(&open.outline, args));
+                let outline = Arc::clone(&session.outline);
+                drop(open);
+                let _ = reply.send(outline_current(&outline, args));
                 return Ok(id);
             }
             let message = Msg::Command {
                 name,
                 args: args.clone(),
-                reply,
+                reply: Reply(Some(reply)),
             };
-            open.tx.send(message).map_err(|_| gone())?;
+            session.tx.send(message).map_err(|_| gone())?;
             Ok(id)
         });
         let open = Arc::clone(&self.open);

@@ -146,7 +146,7 @@ struct HomeView: View {
                   systemImage: "exclamationmark.triangle.fill")
                 .symbolRenderingMode(.multicolor)
             Spacer()
-            OpenLinkButton.getMacTeX
+            LinkButton(title: "Get MacTeX", url: Links.mactex)
             Button("Dismiss", systemImage: "xmark") { dismissedTeXTip = true }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
@@ -201,12 +201,10 @@ private struct ProjectLabel<Name: View>: View {
 }
 
 /// A button that opens a page in the browser.
-struct OpenLinkButton: View {
-    static var getMacTeX: Self { Self(title: "Get MacTeX", url: Links.mactex) }
-    static var texpressoGuide: Self { Self(title: "Install Guide", url: Links.texpressoGuide) }
+struct LinkButton: View {
+    @Environment(\.openURL) private var openURL
     let title: LocalizedStringKey
     let url: URL
-    @Environment(\.openURL) private var openURL
 
     var body: some View { Button(title) { openURL(url) } }
 }

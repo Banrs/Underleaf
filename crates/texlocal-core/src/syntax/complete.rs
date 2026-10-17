@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::{SourceDocument, Text, catalog, is, utf16};
+use super::{SourceDocument, Text, catalog, indentation, utf16};
 
 /// A place to type in a completion's text. Fields with the same `index`
 /// are one field in several places: what's typed in one goes in all.
@@ -52,7 +52,10 @@ pub struct Completions {
 /// backslashes, so `\footnote{see \cite{` is \cite's and `\frac{\al` none's.
 static ARGUMENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\([0-9A-Za-z_]+)\*?(\[[^\]]*\])?\{[^{}\\]*$").unwrap());
-static ENTRY_TYPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@[0-9A-Za-z_]*$").unwrap());
+/// A bibliography entry's type starts its line, after any indentation:
+/// anywhere else an "@" is an email address's or a package command's.
+static ENTRY_TYPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(@[0-9A-Za-z_]*)$").unwrap());
 static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[0-9A-Za-z_]*$").unwrap());
 static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\{([^}]*)\}").unwrap());
 
@@ -81,29 +84,33 @@ impl SourceDocument {
                 items,
             })
         };
-        let listed = |list: &[String], name: &str| list.iter().any(|n| n == name);
 
         if let Some(c) = ARGUMENT.captures(&before) {
             let (names, kind) = match &c[1] {
-                c if listed(&catalog.cite_commands, c) => (citations, CompletionKind::Citation),
-                c if listed(&catalog.ref_commands, c) => (labels, CompletionKind::Label),
+                c if catalog.cite_commands.contains(c) => (citations, CompletionKind::Citation),
+                c if catalog.ref_commands.contains(c) => (labels, CompletionKind::Label),
                 "begin" | "end" => (&catalog.environments[..], CompletionKind::Environment),
                 _ => return None,
             };
+            // After the brace or comma, and the blanks that usually follow a comma.
             let start = before.rfind(['{', ',']).map_or(0, |i| i + 1);
+            let start = before.len() - before[start..].trim_start().len();
             let items = words(matching(names, &before[start..], |n| n), "");
             return offer(start, kind, items);
         }
-        // @article and the like, in a .bib file.
-        if let Some(m) = ENTRY_TYPE.find(&before) {
-            let names = matching(&catalog.bib_entry_types, &m.as_str()[1..], |t| t);
-            return offer(m.start(), CompletionKind::EntryType, words(names, "@"));
+        // @article and the like, in a .bib file. `before` starts at the line's
+        // start unless the line is long, when the "@" is not known to.
+        let whole_line = from == text.lines[line];
+        if let Some(at) = ENTRY_TYPE.captures(&before).filter(|_| whole_line) {
+            let at = at.get(1).unwrap();
+            let names = matching(&catalog.bib_entry_types, &at.as_str()[1..], |t| t);
+            return offer(at.start(), CompletionKind::EntryType, words(names, "@"));
         }
         // \command, once a letter follows the backslash.
         let m = COMMAND.find(&before).filter(|m| m.len() > 1 || explicit)?;
         let items = matching(&catalog.commands, m.as_str(), |c| &c.0)
             .into_iter()
-            .map(|(name, _, snippet)| {
+            .map(|(name, snippet)| {
                 let (text, fields) = expand(text, caret, snippet);
                 Completion {
                     label: name.clone(),
@@ -160,11 +167,7 @@ fn matching<'a, T>(items: &'a [T], typed: &str, name: impl Fn(&T) -> &String) ->
 /// more level (two spaces, the editor's indent unit).
 pub(crate) fn expand(source: &Text, at: u32, snippet: &str) -> (String, Vec<SnippetField>) {
     let line = source.line(source.line_index(at));
-    let indent = line
-        .iter()
-        .take_while(|&&u| is(u, ' ') || is(u, '\t'))
-        .count();
-    let indentation = String::from_utf16_lossy(&line[..indent]);
+    let indentation = String::from_utf16_lossy(&line[..indentation(line)]);
     // Catalog tabs are indentation; preserve any tabs in the source's indent.
     let snippet = snippet
         .replace('\t', "  ")

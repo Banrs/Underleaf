@@ -1,23 +1,21 @@
-import Accessibility
 import AppKit
 import SwiftUI
 
 struct PDFPane: View {
     @Environment(AppModel.self) private var app
     let project: ProjectModel
-    @AppStorage(DefaultsKey.pdfPaper) private var paper = PDFPaper.white
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if project.hasPDF {
             // Directly in the pane, not in another scroll view: PDFKit insets its own scrolling from the pane's safe area and rubber-bands
             // at its ends, which a scroll view around it takes over (27.2).
-            PDFRepresentable(project: project, darkPaper: paper == .dark || (paper == .auto && colorScheme == .dark))
+            PDFRepresentable(project: project)
                 .ignoresSafeArea(.container, edges: [.top, .bottom, .trailing])
         } else {
             emptyState
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.textSurface)
+                // The canvas PDFView itself draws on, so the pane keeps its colour when the first build shows.
+                .background(Color(nsColor: .underPageBackgroundColor))
         }
     }
 
@@ -29,10 +27,15 @@ struct PDFPane: View {
             } description: {
                 Text("Install it to compile; TeXLocal finds it afterwards.")
             } actions: {
-                OpenLinkButton.getMacTeX.buttonStyle(.borderedProminent)
+                LinkButton(title: "Get MacTeX", url: Links.mactex).buttonStyle(.borderedProminent)
             }
         } else if project.compiling {
-            ContentUnavailableView("Compiling…", systemImage: "richtext.page")
+            // The toolbar's Stop can be in its overflow menu: the pane says itself that the build is under way (HIG, Progress indicators).
+            ContentUnavailableView {
+                Label("Compiling…", systemImage: "richtext.page")
+            } actions: {
+                ProgressView()
+            }
         } else if project.result?.failed == true {
             ContentUnavailableView {
                 Label("Build Failed", systemImage: "xmark.octagon")
@@ -60,7 +63,6 @@ struct PDFPane: View {
 
 struct PDFRepresentable: NSViewRepresentable {
     let project: ProjectModel
-    let darkPaper: Bool
 
     func makeNSView(context: Context) -> SyncPDFView {
         let view = project.pdf.view
@@ -70,7 +72,7 @@ struct PDFRepresentable: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: SyncPDFView, context: Context) { view.darkPaper = darkPaper }
+    func updateNSView(_ view: SyncPDFView, context: Context) {}
 }
 
 struct PDFFindBar: View {
@@ -113,35 +115,27 @@ struct PDFFindBar: View {
     }
 }
 
+/// The zoom menu's choices, ticked as a menu's picker ticks its selection.
 struct ScaleMenuItems: View {
     let pdf: PDFController
 
     var body: some View {
-        Toggle("Fit Width", isOn: choice(pdf.fit == .width) { pdf.fitWidth() })
-        Toggle("Fit Page", isOn: choice(pdf.fit == .page) { pdf.fitPage() })
-        Divider()
-        ForEach([50, 75, 100, 125, 150, 200], id: \.self) { percent in
-            Toggle((Double(percent) / 100).formatted(.percent),
-                   isOn: choice(pdf.fit == nil && Int((pdf.scale * 100).rounded()) == percent) {
-                pdf.setScale(CGFloat(percent) / 100)
-            })
+        Picker("Zoom", selection: Binding(get: { shown }, set: pdf.apply)) {
+            Text("Fit Width").tag(PDFController.Zoom.fitWidth)
+            Text("Fit Page").tag(PDFController.Zoom.fitPage)
+            Divider()
+            ForEach([50, 75, 100, 125, 150, 200], id: \.self) { percent in
+                Text((Double(percent) / 100).formatted(.percent)).tag(PDFController.Zoom.scale(Double(percent) / 100))
+            }
         }
+        .pickerStyle(.inline)
+        .labelsHidden()
     }
 
-    private func choice(_ inUse: Bool, apply: @escaping () -> Void) -> Binding<Bool> { Binding(get: { inUse }, set: { _ in apply() }) }
-}
-
-enum PDFPaper: String, CaseIterable, Identifiable {
-    case white, dark, auto
-
-    var id: Self { self }
-
-    var title: LocalizedStringResource {
-        switch self {
-        case .white: "White"
-        case .dark: "Dark"
-        case .auto: "Match Appearance"
-        }
+    /// A scale to the nearest percent, so a pinch that ends at 99.6% ticks 100%.
+    private var shown: PDFController.Zoom {
+        guard case .scale(let scale) = pdf.zoom else { return pdf.zoom }
+        return .scale((scale * 100).rounded() / 100)
     }
 }
 

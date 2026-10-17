@@ -9,58 +9,17 @@ private extension SourceTextView.FileDrop {
     var opens: (() -> Void)? { if case .open(let open) = self { open } else { nil } }
 }
 
-/// Projects are removed, not trashed: `delete_project` trashes through Finder, which a headless test host can't drive.
-struct CoreTests {
-    init() throws {
-        _ = try #require(ProcessInfo.processInfo.environment["TEXLOCAL_DATA"])
-    }
-
-    @Test func aCoreErrorIsDecodedAndAMisshapenAnswerIsSaidInTheAppsWords() async throws {
-        let core = Core.shared, info = try await newProject()
-        defer { try? FileManager.default.removeItem(at: info.folder) }
-        let error = await #expect(throws: CoreError.self) {
-            _ = try await core.call("read_file", ["id": info.id, "path": "../../x"], as: FileText.self)
-        }
-        #expect(error?.message == "Path escapes project")
-        // An answer in another shape than was asked for is said in the app's words, without the command's name.
-        let fault = await #expect(throws: CoreError.self) {
-            _ = try await core.call("file_tree", ["id": info.id], as: FileText.self)
-        }
-        #expect(fault?.message.hasPrefix("Something went wrong inside TeXLocal.") == true && fault?.status == nil)
-    }
-
-    /// The app numbers its sessions, and their events reach the observer of the number, decoded.
-    @Test func aSessionsEventsReachTheObserverOfItsNumber() async throws {
-        let core = Core.shared, info = try await newProject()
-        defer { try? FileManager.default.removeItem(at: info.folder) }
-        var events: [SessionEvent] = []
-        let session = core.observe { events.append($0) }
-        defer { core.forget(session) }
-        let opened = try await core.call("session_open", ["id": info.id, "session": session], as: SessionOpened.self)
-        #expect(opened.settings.mainFile == info.mainFile && opened.pdf == nil)
-        let taken = await #expect(throws: CoreError.self) {
-            _ = try await core.call("session_open", ["id": info.id, "session": session], as: SessionOpened.self)
-        }
-        #expect(taken?.status == 409)
-        try await core.call("session_open_document", ["session": session, "path": info.mainFile])
-        _ = try await core.call("session_close_document", ["session": session, "path": info.mainFile], as: Closed.self)
-        try await waitUntil {
-            events.contains { if case .closed(let closed) = $0 { closed.path == info.mainFile && closed.reason == "closed" } else { false } }
-        }
-        try await core.call("session_close", ["session": session])
-    }
-}
-
 @Suite(.serialized, .timeLimit(.minutes(2)))
 final class ProjectFlowTests {
     private let keys = [DefaultsKey.autoCompile, DefaultsKey.recentProjects]
     private let kept: [Any?]
     private var folders: [URL] = []
-    private let files = FileManager.default
+    let files = FileManager.default
     let app = AppModel()
 
     init() throws {
-        // Removed rather than trashed, as `CoreTests` explains: only in the test library.
+        // Removed rather than trashed, as `CoreTests` explains: only in the test library. Home's, the Dock menu's and the
+        // file tree's flows are in this suite too, in HomeTests.swift and FileTreeTests.swift.
         _ = try #require(ProcessInfo.processInfo.environment["TEXLOCAL_DATA"])
         kept = keys.map { UserDefaults.standard.object(forKey: $0) }
         app.autoCompile = false
@@ -72,7 +31,7 @@ final class ProjectFlowTests {
         for folder in folders { try? files.removeItem(at: folder) }
     }
 
-    private func project(_ text: String = "text") async throws -> (info: ProjectInfo, folder: URL) {
+    func project(_ text: String = "text") async throws -> (info: ProjectInfo, folder: URL) {
         let info = try await newProject()
         folders.append(info.folder)
         try await Core.shared.call("write_file", ["id": info.id, "path": info.mainFile, "text": text])
@@ -128,8 +87,10 @@ final class ProjectFlowTests {
         let opens = [Task { await app.open(first.id) }, Task { await app.open(second.id) }]
         for open in opens { await open.value }
 
-        let document = app.project?.editor.document
-        #expect(app.project?.id == second.id && document?.path == second.mainFile && document?.text == "second")
+        #expect(app.project?.id == second.id)
+        let editor = app.project?.editor
+        #expect(editor?.path == second.mainFile)
+        #expect(editor?.textView.document.text == "second")
         await app.close()
     }
 
@@ -146,7 +107,8 @@ final class ProjectFlowTests {
             await rename.value
             #expect(await save.value)
 
-            #expect(project.openPath == to && project.editor.document?.path == to && project.editor.document?.text == expected)
+            #expect(project.openPath == to && project.editor.path == to)
+            #expect(project.editor.textView.document.text == expected)
             #expect(try String(contentsOf: folder.appending(path: to), encoding: .utf8) == expected)
             #expect(!exists(folder.appending(path: from)) && project.diskConflict == nil && project.missingFile == nil)
         }
@@ -240,16 +202,6 @@ final class ProjectFlowTests {
         await app.close()
     }
 
-    @Test func aRefusalOnHomeIsAnAlertThatNamesIt() async throws {
-        let missing = files.temporaryDirectory.appending(path: "\(UUID().uuidString).zip")
-        await app.importProject(from: missing)
-        #expect(app.alert?.title == "Couldn’t Open “\(missing.lastPathComponent)”" && app.project == nil && !app.isOpening)
-        let recents = app.recentProjects
-        let gone = ProjectInfo(id: "No Such Project \(UUID().uuidString.prefix(8))", name: "Gone", mtime: 0, mainFile: "main.tex")
-        await app.rename(gone, to: "Elsewhere")
-        #expect(app.alert?.title == "Couldn’t Rename “Gone”" && app.recentProjects == recents)
-    }
-
     @Test func aLibraryFileOpensItsOwnProject() async throws {
         let (info, folder) = try await project()
         try "notes".write(to: folder.appending(path: "notes.tex"), atomically: false, encoding: .utf8)
@@ -308,55 +260,30 @@ final class ProjectFlowTests {
         await app.close()
     }
 
-    @Test func aCleanBuildClosesOnlyThePanelAFailureOpened() {
-        let panel = BuildPanelModel()
-        panel.openForFailedBuild()
-        #expect(panel.shown && panel.tab == .issues)
-        panel.tab = .log
-        panel.closeAfterCleanBuild()
-        #expect(panel.shown)
-        panel.tab = .issues
-        panel.closeAfterCleanBuild()
-        #expect(!panel.shown)
-        panel.show(.log)
-        panel.openForFailedBuild()
-        panel.closeAfterCleanBuild()
-        #expect(panel.shown && panel.tab == .issues)
-        panel.shown = false
-        panel.openForFailedBuild()
-        panel.shown = false
-        panel.show(.texpresso)
-        #expect(panel.showsLiveLog)
-        panel.tab = .issues
-        #expect(!panel.showsLiveLog)
-        panel.closeAfterCleanBuild()
-        #expect(panel.shown)
-        panel.tab = .texpresso
-        panel.shown = false
-        #expect(!panel.showsLiveLog)
-    }
-
     @Test func theOutlineFollowsTheTopHeadingOnly() async throws {
         let project = try await opened("\\section{A}\n1\n2\n\\section{B}\n3").project
         try await waitUntil { project.outline.count == 2 }
-        let scrolled = { (line: Int) in
-            project.editor.onScroll(line)
-            await project.findingHeadings?.value
-        }
-        await scrolled(2)
+        // The caret's move as the file opened is a turn behind.
+        await settle()
+        project.editor.onScroll(2)
         let told = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking { _ = project.currentHeading } onChange: { told.withLock { $0 = true } }
-        await scrolled(3)
+        project.editor.onScroll(3)
         #expect(!told.withLock { $0 } && project.topLine == 3)
-        await scrolled(4)
+        project.editor.onScroll(4)
         #expect(told.withLock { $0 } && project.currentHeading == project.outline[1].id && project.topHeading == project.outline[1].id)
+        // A scroll the caret's move makes, in the same turn, leaves the caret's heading current.
+        project.editor.onCursor(5, 0)
+        project.editor.onScroll(1)
+        #expect(project.topHeading == project.outline[0].id && project.currentHeading == project.outline[1].id)
         await app.close()
     }
 
     @Test func theOutlineReadsTheInputs() async throws {
         let project = try await opened("\\section{Intro}\nOne two\n\\include{chapters/a}",
                                        with: ["chapters/a.tex": "\\section{A}\nthree"]).project
-        #expect(project.initialLoadComplete && project.outline.map(\.file) == ["main.tex", "chapters/a.tex"] && project.words == 6)
+        // Prose only: the headings' titles and the text, not \include's file name.
+        #expect(project.initialLoadComplete && project.outline.map(\.file) == ["main.tex", "chapters/a.tex"] && project.words == 5)
         project.reveal(project.outline[1])
         try await waitUntil { project.openPath == "chapters/a.tex" }
         #expect(project.headingCommand == "section")
@@ -407,9 +334,18 @@ final class ProjectFlowTests {
         try "theirs again".write(to: main, atomically: false, encoding: .utf8)
         #expect(project.editor.perform(.italic))
         try await waitUntil(timeout: .seconds(5)) { project.diskConflict == "main.tex" }
-        project.resolve("main.tex", .revert)
+        project.answer("main.tex", "revert")
         try await waitUntil(timeout: .seconds(5)) { text.string == "theirs again" }
         #expect(project.diskConflict == nil && onDisk() == "theirs again" && app.alert == nil)
+        await app.close()
+    }
+
+    /// An answer clears only its own file's alert: another file's question still waits.
+    @Test func anAnswerLeavesAnotherFilesQuestion() async throws {
+        let project = try await opened().project
+        (project.diskConflict, project.missingFile) = ("main.tex", "gone.tex")
+        project.answer("main.tex", "cancel", holding: "Held")
+        #expect(project.diskConflict == nil && project.missingFile == "gone.tex")
         await app.close()
     }
 
@@ -466,6 +402,61 @@ final class ProjectFlowTests {
         #expect(await refused.value == false)
         #expect(project.settings?.engine == "pdflatex" && project.settings?.shellEscape == true)
         app.alert = nil
+        // Their answers can come back in either order; the settings shown are the last patch's.
+        let both = [Task.immediate { await project.patchSettings(.stopOnFirstError(true)) },
+                    Task.immediate { await project.patchSettings(.shellEscape(false)) }]
+        for patch in both { #expect(await patch.value) }
+        #expect(project.settings?.stopOnFirstError == true && project.settings?.shellEscape == false)
+        await app.close()
+    }
+
+    /// Arrowing down the sidebar's files: each open closes the one before, and one a later open overtook closes its own.
+    @Test func onlyTheFileShownStaysOpenInTheSession() async throws {
+        let (project, _) = try await opened()
+        for name in ["a.tex", "b.tex"] { try await Core.shared.call("write_file", ["id": project.id, "path": name, "text": name]) }
+        await project.tree.reload()
+        let session = try #require(project.session)
+        let paths = ["main.tex", "a.tex", "b.tex"]
+        // A few turns apart, so the later open comes at different points in the earlier one's.
+        for (round, turns) in [0, 1, 3, 10, 30].enumerated() {
+            let first = paths[(2 * round + 1) % 3], last = paths[(2 * round + 2) % 3]
+            let opening = Task { await project.open(first) }
+            for _ in 0..<turns { await Task.yield() }
+            await Task { await project.open(last) }.value
+            await opening.value
+            let state = try await Core.shared.call("session_state", ["session": session], as: OpenDocuments.self)
+            #expect(project.openPath == last && project.editor.path == last)
+            #expect(state.documents.map(\.path) == [last], "after \(turns) turns")
+        }
+        #expect(app.alert == nil)
+        await app.close()
+    }
+
+    /// Stop and the session's word that Live Preview ended each put the build's PDF back: the pane never empties, and the
+    /// build's pages go into the document showing.
+    @Test func stoppingLivePreviewGoesBackToTheBuildsPDF() async throws {
+        setenv("TEXLOCAL_TEXPRESSO", try liveTeXpresso().path, 1)
+        defer { unsetenv("TEXLOCAL_TEXPRESSO") }
+        let (info, folder) = try await project("\\documentclass{article}\\begin{document}x\\end{document}")
+        try files.createDirectory(at: folder.appending(path: "build"), withIntermediateDirectories: true)
+        #expect(try textPDF(["one", "two", "three"]).write(to: folder.appending(path: "build/main.pdf")))
+        await app.open(info.id)
+        let project = try #require(app.project)
+        #expect(project.hasPDF && project.pdf.pageCount == 3)
+        project.startTeXpresso()
+        try await waitUntil(timeout: .seconds(10)) { project.livePDF && project.pdf.pageCount == 1 } state: {
+            "phase \(project.texpresso.phase), log \(project.texpresso.log)"
+        }
+        let shown = project.pdf.view.document
+        let emptied = OSAllocatedUnfairLock(initialState: false)
+        let watch = track({ project.hasPDF }) { if !$0 { emptied.withLock { $0 = true } } }
+        defer { watch.cancel() }
+        project.stopTeXpresso()
+        try await waitUntil(timeout: .seconds(10)) { project.texpresso.phase == .stopped && !project.livePDF }
+        await settle()
+        #expect(!emptied.withLock { $0 } && project.hasPDF && project.pdf.pageCount == 3)
+        #expect(project.pdf.view.document === shown)
+        await app.close()
     }
 
     @Test func cleanBuildFolderRemovesTheBuildFolder() async throws {
@@ -494,23 +485,6 @@ final class ProjectFlowTests {
         await app.close()
     }
 
-    @Test func theTreeTellsOfAChangeOnly() async throws {
-        let info = try await project().info, tree = FileTree(id: info.id)
-        var changes = 0
-        tree.onChange = { changes += 1 }
-        try await tree.read()
-        #expect(changes == 1 && tree.node(at: info.mainFile)?.isDirectory == false)
-        await tree.reload()
-        #expect(changes == 1)
-        try await Core.shared.call("write_file", ["id": info.id, "path": "notes.tex", "text": "x"])
-        await tree.reload()
-        #expect(changes == 2 && tree.node(at: "notes.tex") != nil)
-        tree.close()
-        try await Core.shared.call("write_file", ["id": info.id, "path": "more.tex", "text": "x"])
-        await tree.reload()
-        #expect(changes == 2 && tree.node(at: "more.tex") == nil)
-    }
-
     @Test func theSidebarsStateIsKeptForTheProject() async throws {
         let project = try await opened().project
         project.expandedFolders = ["chapters", "chapters/appendix"]
@@ -532,41 +506,11 @@ final class ProjectFlowTests {
         await app.close()
     }
 
-    @Test func aNewProjectOpensItsSheetWithTheTemplateAndAFreeName() async throws {
-        app.newProject(.report)
-        // Once the core has named it.
-        try await waitUntil { app.newProjectDraft != nil }
-        #expect(app.newProjectDraft?.template == .report && app.newProjectDraft?.name.isEmpty == false)
-        app.newProjectDraft = nil
-    }
-
-    @Test func theDockMenuOpensARecentProject() async throws {
-        let first = try await project("first").info, second = try await project("second").info
-        await app.refresh()
-        var shown = 0
-        let dock = DockMenu(app: app) { shown += 1 }
-        app.recentProjects = []
-        #expect(dock.menu.items.map(\.title) == ["New Project…"])
-        app.recentProjects = [second.id, "Gone", first.id]
-        let menu = dock.menu
-        #expect(menu.items.map(\.title) == [second.name, first.name, "", "New Project…"])
-        menu.performActionForItem(at: 3)
-        // Once the core has named it.
-        try await waitUntil { app.newProjectDraft != nil }
-        #expect(shown == 1)
-        app.newProjectDraft = nil
-        menu.performActionForItem(at: 1)
-        try await waitUntil(timeout: .seconds(5)) { app.project?.id == first.id && app.project?.initialLoadComplete == true }
-        #expect(shown == 2 && app.recentProjects.first == first.id)
-        #expect(NSApp.delegate?.responds(to: #selector((any NSApplicationDelegate).applicationDockMenu(_:))) == true)
-        await app.close()
-    }
-
     @Test func newItemsTakeTheNextFreeName() async throws {
         let (project, folder) = try await opened()
         try "x".write(to: folder.appending(path: "untitled.tex"), atomically: false, encoding: .utf8)
         #expect(await project.createEntry(in: "", directory: false) == "untitled 2.tex")
-        #expect(project.openPath == "untitled 2.tex" && project.editor.document?.text == "")
+        #expect(project.openPath == "untitled 2.tex" && project.editor.textView.document.text == "")
         #expect(await project.createEntry(in: "", directory: true) == "untitled folder")
         #expect(await project.createEntry(in: "", directory: true) == "untitled folder 2")
         #expect(await project.createEntry(in: "untitled folder", directory: false) == "untitled folder/untitled.tex")
@@ -599,59 +543,7 @@ final class ProjectFlowTests {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
-final class UndoableTrashTests {
-    private let files = FileManager.default
-    private let url = FileManager.default.temporaryDirectory.appending(path: "undo-\(UUID().uuidString.prefix(8)).tex")
-    private let undo = UndoManager()
-    private var listed = 0
-
-    init() throws {
-        undo.groupsByEvent = false
-        try "text".write(to: url, atomically: false, encoding: .utf8)
-    }
-
-    isolated deinit {
-        try? files.removeItem(at: url)
-    }
-
-    private var exists: Bool { files.fileExists(atPath: url.path) }
-
-    /// Moved as one action by an item only the undo manager's entries keep, as in the app; `slowly` as the project's lane
-    /// can be behind a save.
-    private func trash(slowly: Bool = false) async {
-        let item = UndoableTrash(original: url, name: url.lastPathComponent, undoManager: undo, trash: { item in
-            if slowly { try? await Task.sleep(for: .milliseconds(200)) }
-            return (try? item.recycle()) != nil
-        }, changed: { [weak self] in self?.listed += 1 }, failed: { title, _ in Issue.record("\(title)") })
-        await undo.grouping { await item.moveToTrash() }
-    }
-
-    @Test func undoPutsATrashedItemBackAndRedoTrashesItAgain() async throws {
-        await trash()
-        #expect(!exists && undo.undoActionName == "Move to Trash")
-
-        undo.undo()
-        try await waitUntil { exists && listed == 1 }
-        #expect(try String(contentsOf: url, encoding: .utf8) == "text" && undo.canRedo && listed == 1)
-
-        undo.redo()
-        try await waitUntil { !exists && listed == 2 }
-        #expect(undo.canUndo)
-
-        undo.undo()
-        try await waitUntil { exists }
-    }
-
-    /// An Undo asked while a Redo is still on its way to the Trash waits for it, rather than finding nothing to put back (#36).
-    @Test func anUndoDuringARedoWaitsForIt() async throws {
-        await trash(slowly: true)
-        undo.undo()
-        try await waitUntil { exists && listed == 1 }
-
-        undo.redo()
-        undo.undo()
-        try await waitUntil { listed == 3 }
-        #expect(exists && undo.canRedo && !undo.canUndo)
-    }
+/// `session_state`'s documents: those the session has open.
+private nonisolated struct OpenDocuments: Decodable {
+    let documents: [DocumentState]
 }
