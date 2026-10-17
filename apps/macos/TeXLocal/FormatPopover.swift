@@ -48,7 +48,7 @@ final class FormatPopover: NSObject, NSPopoverDelegate {
     }
 }
 
-/// Bold, Italic and Underline, centred, lit when the selection is in their command; then the
+/// Bold, Italic and Underline, evenly spaced, lit when the selection is in their command; then the
 /// levels the document's class has (the core's `heading_styles`), each at its weight and shape
 /// there and its size scaled into Notes', at an even pitch, after its number as the class prints
 /// it. A style toggles and the popover stays, as Notes' does; a level is chosen and it closes, as
@@ -71,9 +71,12 @@ struct FormatPanel: View {
 
     /// Notes' list markers sit a word space from their text.
     private static let markerGap: CGFloat = 4
-    /// The UI kit's menu (macOS 27, Menus, Regular): an item's highlight 5 pt in from the edge with
-    /// 8 pt corners, its content and the separators 16 pt in, the first item 6 pt down.
-    fileprivate static let highlightInset: CGFloat = 5, highlightRadius: CGFloat = 8, contentInset: CGFloat = 16, menuTop: CGFloat = 6
+    /// Notes' Aa, read through Accessibility (27.2): 7 pt between each part and the next and at the edges, dividers 7 pt
+    /// in from the sides, rows 28 pt high a point apart and 10 pt in, their content 16 pt in; highlights with 8 pt corners.
+    fileprivate static let gap: CGFloat = 7, dividerInset: CGFloat = 7, rowInset: CGFloat = 10, rowGap: CGFloat = 1,
+                           contentInset: CGFloat = 16, highlightRadius: CGFloat = 8
+    /// Notes' row pitch.
+    fileprivate static let notesPitch: CGFloat = 29
 
     var body: some View {
         let headings = project.headingStyles
@@ -82,23 +85,33 @@ struct FormatPanel: View {
         // Read once: it searches the outline.
         let current = project.headingCommand
         VStack(spacing: 0) {
-            // The three share the width, edge to edge with the levels' highlights below.
-            HStack(spacing: Self.highlightInset) {
+            // Evenly spaced: the gap between them is the gap to the popover's edges.
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
                 toggle(.editBold, symbol: "bold", on: styles.bold != nil, help: "Make text bold")
+                Spacer(minLength: 0)
                 toggle(.editItalic, symbol: "italic", on: styles.italic != nil, help: "Make text italic")
+                Spacer(minLength: 0)
                 toggle(.editUnderline, symbol: "underline", on: styles.underline != nil, help: "Underline text")
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, Self.highlightInset)
-            .padding(.vertical, Self.menuTop)
-            Divider()
-                .padding(.horizontal, Self.contentInset)
-            VStack(spacing: 0) {
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Self.gap)
+            separator
+                .padding(.horizontal, Self.dividerInset)
+            VStack(spacing: Self.rowGap) {
                 ForEach(headings, id: \.command) { style in
+                    // The run-in levels set apart from the displayed ones, as Notes sets Block Quote apart from its styles.
+                    if style.command == "paragraph", style.command != headings.first?.command {
+                        separator
+                            .padding(.horizontal, Self.dividerInset - Self.rowInset)
+                            .padding(.vertical, Self.gap - Self.rowGap)
+                    }
                     row(style, layout: layout, checked: style.command == current)
                 }
             }
-            .padding(.horizontal, Self.highlightInset)
-            .padding(.vertical, Self.menuTop)
+            .padding(.horizontal, Self.rowInset)
+            .padding(.vertical, Self.gap)
             .onKeyPress(.downArrow) { move(by: 1, in: levels) }
             .onKeyPress(.upArrow) { move(by: -1, in: levels) }
             .onKeyPress(keys: [.return, .space]) { _ in chooseFocused() }
@@ -127,6 +140,11 @@ struct FormatPanel: View {
         }
     }
 
+    /// Notes' popover separator: half a point, where SwiftUI's `Divider` takes a point here.
+    private var separator: some View {
+        Divider().frame(height: 0.5)
+    }
+
     private func toggle(_ command: MenuCommand, symbol: String, on: Bool, help: LocalizedStringKey) -> some View {
         Toggle(command.title, systemImage: symbol, isOn: Binding(get: { on }, set: { _ in
             app.perform(command, on: project)
@@ -136,10 +154,10 @@ struct FormatPanel: View {
         .help(help)
     }
 
-    /// Notes' style toggles: the symbol alone, on a tile of the accent's glass while on, as wide as its share of the row.
-    private struct GlassTile: ToggleStyle {
-        /// Notes' tile's height.
-        private static let side: CGFloat = 24
+    /// Notes' style toggles: the symbol alone, on a tile of the accent's glass while on.
+    fileprivate struct GlassTile: ToggleStyle {
+        /// Notes' tile's height, and its pitch along the row (measured, 27.2).
+        static let side: CGFloat = 24, width: CGFloat = 29
 
         func makeBody(configuration: Configuration) -> some View {
             Button { configuration.isOn.toggle() } label: {
@@ -147,7 +165,7 @@ struct FormatPanel: View {
                     .labelStyle(.iconOnly)
                     .imageScale(.large)
                     .foregroundStyle(configuration.isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                    .frame(maxWidth: .infinity, minHeight: Self.side, maxHeight: Self.side)
+                    .frame(width: Self.width, height: Self.side)
                     .glassEffect(configuration.isOn ? .regular.tint(.accentColor).interactive() : .identity,
                                  in: .rect(cornerRadius: FormatPanel.highlightRadius))
                     .contentShape(.rect)
@@ -177,8 +195,8 @@ struct FormatPanel: View {
                 .font(layout.font(style))
                 Spacer(minLength: 12)
             }
-            .padding(.horizontal, Self.contentInset - Self.highlightInset)
-            .frame(height: layout.pitch)
+            .padding(.horizontal, Self.contentInset - Self.rowInset)
+            .frame(height: layout.pitch - Self.rowGap)
             // A menu's highlight, the system's tint, which follows the pointer and the arrow keys;
             // on it the text's styles turn as a selected row's do.
             .foregroundStyle(.primary)
@@ -232,9 +250,9 @@ struct FormatPanel: View {
         init(_ headings: [HeadingStyle]) {
             let fonts = Dictionary(headings.map { ($0.command, Self.font($0.font)) }) { first, _ in first }
             self.fonts = fonts
-            // The rows' even pitch, as Notes': the largest line and a little, and at least the kit's 24 pt item.
+            // The rows' even pitch, Notes': the largest line and a little where that's more.
             let line = fonts.values.map { $0.ascender - $0.descender + $0.leading }.max() ?? 16
-            pitch = max(24, (line + 4).rounded(.up))
+            pitch = max(FormatPanel.notesPitch, (line + 4).rounded(.up))
             markers = headings.compactMap { style in
                 style.marker.map { NSAttributedString(string: $0, attributes: [.font: fonts[style.command]!]).size().width }
             }.max().map { $0.rounded(.up) } ?? 0
