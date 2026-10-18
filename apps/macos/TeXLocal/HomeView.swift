@@ -13,12 +13,8 @@ struct HomeView: View {
     @State private var slowImports: [URL] = []
 
     var body: some View {
-        Group {
-            if let problem = app.libraryProblem { unavailable(problem) } else { list }
-        }
-        .safeAreaBar(edge: .top) {
-            if app.tex?.available == false, !dismissedTeXTip { texMissing }
-        }
+        Group { if let problem = app.libraryProblem { unavailable(problem) } else { list } }
+        .safeAreaBar(edge: .top) { if app.tex?.available == false, !dismissedTeXTip { texMissing } }
         .fileDrop(accepts: { app.libraryProblem == nil && AppModel.canOpen($0) }) { urls in Task { await app.importProjects(urls) } }
         .navigationTitle("Projects")
         .toolbar {
@@ -77,9 +73,7 @@ struct HomeView: View {
                                rename: rename, ended: { listFocused = true }) { commitRename(project) }
                 }
                 if app.projectsLoaded, shown.isEmpty { empty.frame(maxWidth: .infinity).selectionDisabled() }
-            } header: {
-                Text("All Projects")
-            }
+            } header: { Text("All Projects") }
             .listSectionSeparator(.hidden)
         }
         .listStyle(.inset)
@@ -89,18 +83,14 @@ struct HomeView: View {
                 Divider()
                 ItemMenuItems(actions: actions(project))
             }
-        } primaryAction: { ids in
-            if let id = ids.first { Task { await app.open(id) } }
-        }
+        } primaryAction: { ids in if let id = ids.first { Task { await app.open(id) } } }
         .onKeyPress(.return) {
             guard rename.id == nil, let id = selection else { return .ignored }
             Task { await app.open(id) }
             return .handled
         }
         .focused($listFocused)
-        .offersActions(for: listFocused && rename.id == nil ? selection : nil) { id in
-            shown.first { $0.id == id }.map(actions)
-        }
+        .offersActions(for: listFocused && rename.id == nil ? selection : nil) { id in shown.first { $0.id == id }.map(actions) }
     }
 
     private func actions(_ project: ProjectInfo) -> ItemActions {
@@ -267,16 +257,13 @@ private struct TemplateCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let paper = RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
         VStack(spacing: 8) {
             PagePreview(template: template)
                 .frame(width: Self.page.width, height: Self.page.height)
                 // White paper in either appearance, dimmed a little in dark mode; the drawing in light colours, made for paper.
-                .background(Color.white.opacity(colorScheme == .dark ? 0.88 : 1),
-                            in: .rect(cornerRadius: Self.corner, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-                        .strokeBorder(.separator)
-                }
+                .background(Color.white.opacity(colorScheme == .dark ? 0.88 : 1), in: paper)
+                .overlay { paper.strokeBorder(.separator) }
                 .environment(\.colorScheme, .light)
                 // The card reads as its name ("Blank", not "Add, Blank").
                 .accessibilityHidden(true)
@@ -366,9 +353,7 @@ struct NewProjectSheet: View {
                         .focused($nameFocused)
                 }
             }
-            Picker("Template", selection: $template) {
-                ForEach(ProjectTemplate.allCases) { Text($0.title).tag($0) }
-            }
+            Picker("Template", selection: $template) { ForEach(ProjectTemplate.allCases) { Text($0.title).tag($0) } }
         }
         .defaultFocus($nameFocused, true)
     }
@@ -387,9 +372,7 @@ private struct NameWidth: Layout {
 }
 
 #Preview("Template cards") {
-    HStack(alignment: .top) {
-        ForEach(ProjectTemplate.allCases) { TemplateCard(template: $0) }
-    }
+    HStack(alignment: .top) { ForEach(ProjectTemplate.allCases) { TemplateCard(template: $0) } }
     .padding()
 }
 

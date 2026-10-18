@@ -31,9 +31,7 @@ struct StatusBar: View {
         .contentShape(.rect)
         .monospacedDigit()
         .buttonStyle(.borderless)
-        .contextMenu {
-            Button(app.title(.viewToggleWordCount, on: project)) { app.perform(.viewToggleWordCount, on: project) }
-        }
+        .contextMenu { Button(app.title(.viewToggleWordCount, on: project)) { app.perform(.viewToggleWordCount, on: project) } }
     }
 
     private enum Detail { case full, symbols, short }
@@ -44,9 +42,7 @@ struct StatusBar: View {
             let showingIssues = project.panel.shown && project.panel.tab == .issues
             Button {
                 if showingIssues { project.panel.shown = false } else { project.panel.show(.issues) }
-            } label: {
-                buildStatus.fixedSize(horizontal: detail != .short, vertical: true).hitTarget()
-            }
+            } label: { buildStatus.fixedSize(horizontal: detail != .short, vertical: true).hitTarget() }
             .help(showingIssues ? "Hide issues" : "Show issues")
             if project.texpresso.phase != .stopped || project.texpresso.needsAttention {
                 Button { project.panel.show(.texpresso) } label: {
@@ -106,16 +102,12 @@ struct StatusBar: View {
         }
     }
 
-    private func place(_ detail: Detail, _ full: LocalizedStringKey, short: String,
-                       spoken: LocalizedStringKey) -> some View {
-        Group {
-            if detail == .short { Text(verbatim: short).accessibilityLabel(spoken) } else { Text(full) }
-        }
+    private func place(_ detail: Detail, _ full: LocalizedStringKey, short: String, spoken: LocalizedStringKey) -> some View {
+        Group { if detail == .short { Text(verbatim: short).accessibilityLabel(spoken) } else { Text(full) } }
         .hitTarget()
     }
 
-    @ViewBuilder
-    private var freshness: some View {
+    @ViewBuilder private var freshness: some View {
         if project.showsLastSuccessfulBuild {
             Button { project.panel.show(.issues) } label: {
                 Label("Last Successful Build", systemImage: "exclamationmark.triangle.fill").hitTarget()
@@ -181,7 +173,5 @@ extension View {
             .padding(.leading, leading).padding(.trailing, trailing).frame(height: BarMetrics.height)
     }
 
-    fileprivate func hitTarget() -> some View {
-        frame(minWidth: BarMetrics.target, minHeight: BarMetrics.target).contentShape(.rect)
-    }
+    fileprivate func hitTarget() -> some View { frame(minWidth: BarMetrics.target, minHeight: BarMetrics.target).contentShape(.rect) }
 }

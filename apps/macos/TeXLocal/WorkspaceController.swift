@@ -48,9 +48,7 @@ final class WorkspaceController: DetentSplitViewController {
         addSplitViewItem(inspectorItem)
         for item in panes { item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView }
         // The opening sizes: the sidebar's width, and the split a double-click on its divider restores.
-        detent = { [unowned self] divider in
-            divider == 0 && !sidebarItem.isCollapsed ? ColumnMetrics.sidebarIdeal : nil
-        }
+        detent = { [unowned self] divider in divider == 0 && !sidebarItem.isCollapsed ? ColumnMetrics.sidebarIdeal : nil }
         // AppKit's fixed inspector takes no drag.
         fixed = { [unowned self] divider in splitViewItems.firstIndex(of: inspectorItem) == divider + 1 }
         columns.detent = { [unowned columns] _ in (columns.splitView as? ColumnsSplitView)?.openingPosition }
@@ -87,8 +85,7 @@ final class WorkspaceController: DetentSplitViewController {
 
     /// A side column that shut without the model's asking was dragged shut, which hides it, or folded by a window too narrow
     /// for it, which doesn't: AppKit brings that one back as the window widens, and the model keeps it as shown.
-    private func fold(_ visible: Bool, shown: ReferenceWritableKeyPath<AppModel, Bool>,
-                      folded: ReferenceWritableKeyPath<AppModel, Bool>) {
+    private func fold(_ visible: Bool, shown: ReferenceWritableKeyPath<AppModel, Bool>, folded: ReferenceWritableKeyPath<AppModel, Bool>) {
         let dragged = NSApp.currentEvent?.type == .leftMouseDragged && view.window?.inLiveResize != true
         if visible || dragged {
             if app[keyPath: folded] { app[keyPath: folded] = false }
@@ -484,9 +481,7 @@ final class WorkspaceController: DetentSplitViewController {
         setCollapsed(panelItem, !shown)
     }
 
-    private var animates: Bool {
-        view.window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
+    private var animates: Bool { view.window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private func focusField(_ field: FieldHandle, in accessory: NSSplitViewItemAccessoryViewController) {
         if field.field == nil { accessory.view.layoutSubtreeIfNeeded() }
