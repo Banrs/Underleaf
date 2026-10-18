@@ -40,10 +40,7 @@ enum Links {
 struct AppAlert: Sendable {
     let title, message: String
 
-    init(_ title: String, _ message: String) {
-        self.title = title
-        self.message = message
-    }
+    init(_ title: String, _ message: String) { (self.title, self.message) = (title, message) }
 
     init(_ title: String, _ error: any Error) { self.init(title, error.localizedDescription) }
 }
@@ -62,9 +59,7 @@ struct ExportFile: Transferable {
 }
 
 /// The File Outline: open in its pane, folded to its header, or hidden with its header while the sidebar shows search results.
-nonisolated enum OutlineState {
-    case open, folded, hidden
-}
+nonisolated enum OutlineState { case open, folded, hidden }
 
 /// What the New Project sheet opens with: the template, and the first of "Untitled", "Untitled 2", and so on that no project has.
 struct NewProjectDraft: Identifiable {

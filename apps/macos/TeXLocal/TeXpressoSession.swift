@@ -58,12 +58,7 @@ nonisolated enum LiveRead: Sendable {
 }
 
 /// Made off the main actor and handed to it, which alone uses it from then on.
-nonisolated struct LiveDocument: @unchecked Sendable {
-    let url: URL
-    let document: PDFDocument
-    let changed: IndexSet?
-    let complete: Bool
-}
+nonisolated struct LiveDocument: @unchecked Sendable { let url: URL, document: PDFDocument, changed: IndexSet?, complete: Bool }
 
 nonisolated struct LivePage: @unchecked Sendable { let index: Int, page: PDFPage }
 
@@ -109,9 +104,7 @@ final class TeXpressoSession {
         }
     }
 
-    isolated deinit {
-        logWatch?.cancel()
-    }
+    isolated deinit { logWatch?.cancel() }
 
     // MARK: - The session's state
 
@@ -122,9 +115,7 @@ final class TeXpressoSession {
         acknowledged = false
     }
 
-    func stopping() {
-        if active { phase = .stopping }
-    }
+    func stopping() { if active { phase = .stopping } }
 
     /// Stop's answer, for a preview that had ended already, which sends no event.
     func stopped(_ state: LiveState) {
