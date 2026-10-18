@@ -285,9 +285,7 @@ final class PDFController: NSObject {
     }
 
     /// A run of Live Preview ended, or another began: nothing of the last run's counts in the next.
-    func endLiveRun() {
-        (liveMissed, liveShown) = (false, false)
-    }
+    func endLiveRun() { (liveMissed, liveShown) = (false, false) }
 
     /// Drawn over PDFKit's page; PDFKit's document takes it once the typing pauses, so a key costs one drawing. A page
     /// past the document showing goes: the next document has it.
@@ -517,9 +515,7 @@ extension PDFPage {
 
 extension PDFDocument {
     /// `page(at:)` raises outside the document.
-    func page(ifAt index: Int) -> PDFPage? {
-        (0..<pageCount).contains(index) ? page(at: index) : nil
-    }
+    func page(ifAt index: Int) -> PDFPage? { (0..<pageCount).contains(index) ? page(at: index) : nil }
 
     /// PDFKit answers NSNotFound for a page that has left the document.
     func number(of page: PDFPage) -> Int? {
