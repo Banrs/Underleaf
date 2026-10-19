@@ -415,6 +415,7 @@ impl Actor {
         let path = || paths::rel_key(string_arg(args, "path")?);
         match name {
             "close" => return Ok(self.close()),
+            #[cfg(test)]
             "state" => return Ok(self.state()),
             "set_options" => {
                 if let Some(auto) = arg::<Option<bool>>(args, "autoCompile")? {
@@ -476,7 +477,8 @@ impl Actor {
         Ok(Value::Null)
     }
 
-    /// A snapshot, with what the events leave out.
+    /// A snapshot for the tests, with what the events leave out.
+    #[cfg(test)]
     fn state(&self) -> Value {
         let docs: Vec<Value> = self
             .docs
@@ -972,7 +974,7 @@ impl Actor {
         let (seq, root) = (self.analyses, self.root.clone());
         let (docs, outline) = (Arc::clone(&self.shared), Arc::clone(&self.outline));
         tokio::task::spawn_blocking(move || {
-            // Read each time: another app, or another host's `set_settings`, may have changed it.
+            // Read each time: another app may have changed it.
             let main = settings::read_settings(&root).main_file;
             let open = paths::rel_key(&main)
                 .ok()

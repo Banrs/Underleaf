@@ -2,7 +2,6 @@
 // serialization have one implementation.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -149,12 +148,6 @@ impl Service {
 
     // ---------- TeX folder ----------
 
-    /// The TeX programs folder the user chose, or None to find TeX
-    /// automatically. Read per use, so a choice made in another host applies.
-    pub fn tex_dir(&self) -> Option<PathBuf> {
-        AppSettings::read(&self.data_dir).tex_dir
-    }
-
     /// The PATH for TeX's tools, and for TeXpresso's, with the folders chosen.
     pub(crate) fn tool_paths(&self) -> (String, String) {
         tex::tool_paths(&AppSettings::read(&self.data_dir))
@@ -192,7 +185,7 @@ impl Service {
     // ---------- dispatch ----------
 
     /// The JSON command table the hosts call through the FFI, but for the
-    /// sessions' (`session_*`). Raw bytes stay in direct methods outside it.
+    /// sessions' (`session_*`).
     pub async fn call(&self, command: &str, args: &Value) -> Result<Value, CoreError> {
         let s = |key: &str| string_arg(args, key);
         let root = || self.project_root(s("id")?);
@@ -238,33 +231,12 @@ impl Service {
                 })?)
             }
             "get_settings" => out(settings::read_settings(&root()?)),
-            // A rename also rewrites mainFile; serialize read/modify/write. An open project's
-            // session changes its settings itself (`session_set_settings`), to follow a new
-            // main file.
-            "set_settings" => out(self.with_project(s("id")?, |root| {
-                settings::write_settings(root, &arg(args, "patch")?)
-            })?),
             "file_tree" => out(projects::file_tree(&root()?)?),
             "search_project" => out(projects::search_groups(projects::search_project(
                 &root()?,
                 s("query")?,
                 SEARCH_LIMIT,
             )?)),
-            // Already a Value: out() would serialize it again, copying the
-            // whole document.
-            "read_file" => {
-                let bytes = fs::read(paths::safe_path(&root()?, s("path")?)?)?;
-                Ok(json!({ "text": crate::lossy_string(bytes) }))
-            }
-            // `text` is required: a call that lost it must fail, not empty
-            // the file. The answer is the file's stamp. A session saves its
-            // documents itself; the Mac app's tests write their files with it.
-            "write_file" => {
-                let (path, text) = (s("path")?, s("text")?);
-                out(self.with_project(s("id")?, |root| {
-                    projects::write_creating(&paths::safe_write_path(root, path)?, text.as_bytes())
-                })?)
-            }
             // With `free`, a taken name is numbered past ("untitled 2.tex") rather than refused.
             "create_entry" => {
                 let path = s("path")?;
@@ -344,7 +316,6 @@ impl Service {
                 arg(args, "conflict")?,
             )?),
             "import_project" => out(import::import_project(self, Path::new(s("src")?))?),
-            "get_ui_state" => out(settings::read_ui(&root()?)),
             "set_ui_state" => out(self.with_project(s("id")?, |root| {
                 settings::write_ui(root, arg(args, "patch")?)
             })?),
@@ -372,170 +343,4 @@ pub(crate) fn out<T: Serialize>(value: T) -> Result<Value, CoreError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    fn service() -> (tempfile::TempDir, Service) {
-        let data = tempfile::tempdir().unwrap();
-        let service = Service::new(data.path().to_path_buf());
-        for name in ["P", "Q"] {
-            projects::create_project(data.path(), name, "blank").unwrap();
-        }
-        (data, service)
-    }
-
-    #[test]
-    fn the_latexmk_version_is_the_number_its_version_line_names() {
-        let version = |line: Option<&str>| {
-            let tex = TexStatus {
-                available: line.is_some(),
-                version: line.map(str::to_owned),
-                ..TexStatus::default()
-            };
-            Status::from(tex).latexmk_version
-        };
-        let line = "Latexmk, John Collins, 1 Jan 2025. Version 4.86a";
-        assert_eq!(version(Some(line)).as_deref(), Some("4.86a"));
-        assert_eq!(version(Some("Latexmk, stub 1.0")), None);
-        assert_eq!(version(None), None);
-    }
-
-    #[tokio::test]
-    async fn a_panic_during_an_edit_does_not_stop_later_edits() {
-        let (data, service) = service();
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            service.with_project("P", |_| -> Result<(), CoreError> { panic!("a bug") })
-        }));
-        assert!(panicked.is_err());
-        let args = json!({ "id": "P", "path": "main.tex", "text": "saved" });
-        service.call("write_file", &args).await.unwrap();
-        let saved = fs::read_to_string(data.path().join("P/main.tex")).unwrap();
-        assert_eq!(saved, "saved");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn settings_patches_and_main_file_renames_preserve_both_changes() {
-        let (_data, service) = service();
-        let service = Arc::new(service);
-        for index in 0..16 {
-            let (from, to, engine) = if index % 2 == 0 {
-                ("main.tex", "paper.tex", "xelatex")
-            } else {
-                ("paper.tex", "main.tex", "pdflatex")
-            };
-            let start = Arc::new(tokio::sync::Barrier::new(2));
-            let patch = tokio::spawn({
-                let (service, start) = (Arc::clone(&service), Arc::clone(&start));
-                async move {
-                    start.wait().await;
-                    let args = json!({ "id": "P", "patch": { "engine": engine } });
-                    service.call("set_settings", &args).await.unwrap();
-                }
-            });
-            start.wait().await;
-            // As a session renames.
-            service
-                .with_project("P", |root| projects::rename_entry(root, from, to))
-                .unwrap();
-            patch.await.unwrap();
-            let settings = settings::read_settings(&service.project_root("P").unwrap());
-            assert_eq!(
-                (settings.main_file.as_str(), settings.engine.as_str()),
-                (to, engine)
-            );
-        }
-    }
-
-    #[test]
-    fn an_edit_waits_for_its_own_project_only() {
-        let (data, service) = service();
-        std::thread::scope(|scope| {
-            let edit = service.locked(&["P"], || {
-                // Another project's edit goes ahead.
-                service
-                    .with_project("Q", |root| {
-                        projects::write_creating(&root.join("q.tex"), b"q")
-                    })
-                    .unwrap();
-                // This project's waits, however its id is spelled.
-                let edit = scope.spawn(|| {
-                    service.with_project("./P", |root| {
-                        projects::write_creating(&root.join("p.tex"), b"p")
-                    })
-                });
-                std::thread::sleep(Duration::from_millis(100));
-                assert!(!data.path().join("P/p.tex").exists());
-                edit
-            });
-            edit.join().unwrap().unwrap();
-        });
-        assert!(data.path().join("P/p.tex").is_file());
-    }
-
-    /// Two commands at once, each on a thread of its own, let go together.
-    fn race(service: &Service, calls: [(&str, Value); 2]) -> [Result<Value, CoreError>; 2] {
-        let start = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            let calls = calls.map(|(command, args)| {
-                let start = &start;
-                scope.spawn(move || {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .build()
-                        .unwrap();
-                    start.wait();
-                    runtime.block_on(service.call(command, &args))
-                })
-            });
-            calls.map(|call| call.join().unwrap())
-        })
-    }
-
-    #[test]
-    fn of_two_renames_to_one_name_the_second_finds_it_taken() {
-        for _ in 0..50 {
-            let (data, service) = service();
-            let rename = |id| ("rename_project", json!({ "id": id, "name": "R" }));
-            let renamed = race(&service, [rename("P"), rename("Q")]);
-            let mut statuses = renamed.map(|result| result.map_or_else(|e| e.status, |_| 200));
-            statuses.sort_unstable();
-            assert_eq!(statuses, [200, 409]);
-            let left = fs::read_dir(data.path()).unwrap().count();
-            assert_eq!(left, 2, "one project renamed, one left as it was");
-        }
-    }
-
-    #[test]
-    fn a_rename_and_a_new_project_of_one_name_keep_the_renamed_project_s_files() {
-        for round in 0..120 {
-            let (data, service) = service();
-            fs::write(data.path().join("P/main.tex"), "the user's").unwrap();
-            let [renamed, made] = race(
-                &service,
-                [
-                    ("rename_project", json!({ "id": "P", "name": "R" })),
-                    (
-                        "create_project",
-                        json!({ "name": "R", "template": "blank" }),
-                    ),
-                ],
-            );
-            let renamed = renamed.map_err(|e| (e.status, e.message));
-            // The new project is always made; the rename goes ahead or finds
-            // the name taken.
-            assert!(made.is_ok(), "round {round}: create {made:?}");
-            let kept = match renamed {
-                Ok(_) => "R",
-                Err((409, _)) => "P",
-                Err(other) => panic!("round {round}: rename {other:?}"),
-            };
-            let text = fs::read_to_string(data.path().join(kept).join("main.tex")).unwrap();
-            assert_eq!(text, "the user's", "round {round}");
-            assert_eq!(
-                fs::read_dir(data.path()).unwrap().count(),
-                3,
-                "round {round}"
-            );
-        }
-    }
-}
+mod tests;
