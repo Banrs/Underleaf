@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum SettingsPane: String { case general, editor, compiling, livePreview }
+enum SettingsPane: String { case general, editor, compiling, pdf, livePreview }
 
 /// In a Settings scene a TabView is the window's toolbar of panes, titles the window after the pane shown and sizes it to that pane (HIG, Settings).
 struct SettingsView: View {
@@ -12,6 +12,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape", value: .general) { GeneralSettings().settingsPane() }
             Tab("Editor", systemImage: "character.cursor.ibeam", value: .editor) { EditorSettings().settingsPane() }
             Tab("Compiling", systemImage: "hammer", value: .compiling) { CompilingSettings().settingsPane() }
+            Tab("PDF", systemImage: "richtext.page", value: .pdf) { PDFSettings().settingsPane() }
             Tab("Live Preview", systemImage: "bolt", value: .livePreview) { LivePreviewSettings().settingsPane() }
         }
         .frame(width: 500)
@@ -100,9 +101,12 @@ private struct EditorSettings: View {
         }
     }
 
-    /// Double: the stepper's formatted value takes only floating point, and the editor reads a whole number.
+    /// Double: the stepper's formatted value takes only floating point, and the editor reads a whole number. Clamped here: the
+    /// range bounds the stepper's arrows, not a size typed into its field.
     private var size: Binding<Double> {
-        Binding(get: { Double(fontSize) }, set: { fontSize = Int($0.rounded()) })
+        Binding(get: { Double(fontSize) }, set: {
+            fontSize = Int(min(max($0, Self.sizes.lowerBound), Self.sizes.upperBound).rounded())
+        })
     }
 }
 
@@ -121,6 +125,20 @@ private struct CompilingSettings: View {
                 ProgramFolder(program: .tex)
             } footer: {
                 HelpLink(destination: Links.requirements).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+}
+
+private struct PDFSettings: View {
+    @AppStorage(DefaultsKey.pdfPaper) private var paper = PDFPaper.white
+
+    var body: some View {
+        Form {
+            Picker("Page Colour",
+                   detail: "Dark inverts the PDF’s pages for reading at night, keeping their colours’ hues. Printing and saving are unaffected.",
+                   selection: $paper) {
+                ForEach(PDFPaper.allCases) { Text($0.title).tag($0) }
             }
         }
     }
