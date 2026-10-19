@@ -31,7 +31,7 @@ Done on this branch:
   over the source's last lines in this build; three later tries didn't show it, nor main's build.
 
 **The review (2026-10-20)** found 29 issues a skeptic confirmed. Fixes are on three branches from
-ae4116ab, pushed and not yet merged: `claude/fix-core` (done: the case-only rename, Return in tab
+c1563971, pushed and not yet merged: `claude/fix-core` (done: the case-only rename, Return in tab
 indentation; left: the `-` import, the 8 MB guard, the sleeping tests, the docs), `claude/fix-mac` (done:
 the overtaken open, New File and Add Files during a switch; left: the fold classification, the
 detent in `joinDivider`, Aa's highlight, the undo test, a failed-save test, `SessionOpened.pdf`, `free`),
