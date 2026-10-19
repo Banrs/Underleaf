@@ -121,7 +121,9 @@ impl Actor {
             builds.result_edits = builds.built;
             builds.chosen = None;
             let auto = builds.auto;
-            let announce = !auto || builds.error_count != before;
+            // A build Stop ended has nothing to say; one asked for says how it went, and an
+            // automatic one only when its errors changed.
+            let announce = !result.stopped && (!auto || builds.error_count != before);
             let outdated = builds.outdated;
             self.mark_issues();
             let fields = json!({ "auto": auto, "announce": announce, "outdated": outdated, "result": result });
@@ -193,7 +195,7 @@ impl Actor {
         // The preview reads the build folder: one live as the clean began starts again,
         // unless stopped or started meanwhile.
         if result.is_ok() && live && intent == self.live.intent && !self.closed {
-            self.after(Timer::Restart, self.t.live_follow);
+            self.after(Timer::Restart);
         }
         if result.is_ok() && !self.closed {
             let builds = &mut self.builds;
