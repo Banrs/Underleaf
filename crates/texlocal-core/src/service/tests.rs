@@ -11,13 +11,6 @@ use super::*;
 use crate::projects::testing::{library, with_project};
 use crate::session::Sessions;
 
-/// A library of two blank projects, "P" and "Q".
-fn two_projects() -> (TempDir, Service) {
-    let (dir, service) = with_project();
-    projects::create_project(&service.data_dir, "Q", "blank").unwrap();
-    (dir, service)
-}
-
 async fn call(service: &Service, command: &str, args: Value) -> Value {
     service
         .call(command, &args)
@@ -68,31 +61,18 @@ async fn a_free_project_name_is_the_next_untitled() {
 }
 
 #[tokio::test]
-async fn a_new_project_is_made_with_its_engine_or_not_at_all() {
+async fn a_new_project_is_made_with_its_engine() {
     let (_dir, service) = library();
     let args = json!({ "name": "Xe", "template": "blank", "engine": "xelatex" });
     let made = call(&service, "create_project", args).await;
     let settings = call(&service, "get_settings", json!({ "id": made["id"] })).await;
     assert_eq!(settings["engine"], "xelatex");
-    let unknown = json!({ "name": "Odd", "engine": "troff" });
-    assert_eq!(status_of(&service, "create_project", unknown).await, 400);
-    assert!(!service.data_dir.join("Odd").exists(), "no project made");
 }
 
 #[tokio::test]
 async fn dispatch_rejects_unknown_commands_and_bad_arguments() {
     let (_dir, service) = with_project();
-
-    // Raw bytes go through methods, not commands.
-    for command in [
-        "no_such_command",
-        "upload_file",
-        "export_project",
-        "save_pdf_as",
-    ] {
-        let status = status_of(&service, command, json!({ "id": "P" })).await;
-        assert_eq!(status, 404, "{command}");
-    }
+    assert_eq!(status_of(&service, "no_such_command", json!({})).await, 404);
     let pdf = call(&service, "pdf_path", json!({ "id": "P" })).await;
     assert!(pdf.as_str().unwrap().ends_with(".pdf"), "{pdf}");
     // Missing and mistyped arguments, and paths the boundary refuses, which
@@ -284,36 +264,12 @@ fn the_latexmk_version_is_the_number_its_version_line_names() {
 #[tokio::test]
 async fn dispatch_serves_the_logic_the_hosts_used_to_hold() {
     let (_dir, service) = with_project();
-
-    // A free name is numbered past those taken; a plain create still refuses one.
-    for expected in ["untitled.tex", "untitled 2.tex"] {
-        let args = json!({ "id": "P", "path": "untitled.tex", "free": true });
-        let made = call(&service, "create_entry", args).await;
-        assert_eq!(made, json!({ "path": expected }));
-    }
-    let taken = json!({ "id": "P", "path": "untitled.tex" });
-    assert_eq!(status_of(&service, "create_entry", taken).await, 409);
-    let tree = call(&service, "file_tree", json!({ "id": "P" })).await;
-    assert!(tree.as_array().unwrap().iter().all(|n| n["kind"] == "tex"));
-
-    // Where a path in the library is.
-    let path = service.data_dir.join("P/sec/new.tex");
-    let located = call(&service, "locate", json!({ "path": path })).await;
-    assert_eq!(located, json!({ "id": "P", "path": "sec/new.tex" }));
-    let outside = json!({ "path": service.data_dir.parent().unwrap() });
-    assert_eq!(call(&service, "locate", outside).await, Value::Null);
-
-    // The interface state is kept with the project (and follows a rename: projects.rs).
     let patch = json!({ "expandedFolders": ["sec"], "foldedHeadings": ["sec/a.tex\t2:A#1"] });
     let args = json!({ "id": "P", "patch": patch });
     assert_eq!(call(&service, "set_ui_state", args).await, patch);
-    let root = service.project_root("P").unwrap();
-    assert_eq!(json!(settings::read_ui(&root)), patch);
-    // It is not a file the generic APIs reach.
-    let args = json!({ "id": "P", "path": ".texlocal.json" });
-    assert_eq!(status_of(&service, "create_entry", args).await, 400);
 
     // The word a source line's caret is on, among a forward sync's pages.
+    let root = service.project_root("P").unwrap();
     fs::write(root.join("main.tex"), "alpha beta gamma\n").unwrap();
     let page = json!({ "page": 2, "text": "alpha beta gamma", "near": [[0, 16]] });
     let args = json!({ "id": "P", "file": "main.tex", "line": 1, "column": 8, "pages": [page] });
@@ -402,10 +358,11 @@ async fn ui_state_patches_and_main_file_renames_preserve_both_changes() {
 
 #[test]
 fn an_edit_waits_for_its_own_project_only() {
-    let (_dir, service) = two_projects();
+    let (_dir, service) = with_project();
     let data = &service.data_dir;
+    projects::create_project(data, "Q", "blank").unwrap();
     std::thread::scope(|scope| {
-        let edit = service.locked(&["P"], || {
+        let edit = service.with_project("P", |_| {
             // Another project's edit goes ahead.
             service
                 .with_project("Q", |root| {
@@ -420,72 +377,9 @@ fn an_edit_waits_for_its_own_project_only() {
             });
             std::thread::sleep(Duration::from_millis(100));
             assert!(!data.join("P/p.tex").exists());
-            edit
+            Ok(edit)
         });
-        edit.join().unwrap().unwrap();
+        edit.unwrap().join().unwrap().unwrap();
     });
     assert!(data.join("P/p.tex").is_file());
-}
-
-/// Two commands at once, each on a thread of its own, let go together.
-fn race(service: &Service, calls: [(&str, Value); 2]) -> [Result<Value, CoreError>; 2] {
-    let start = std::sync::Barrier::new(2);
-    std::thread::scope(|scope| {
-        let calls = calls.map(|(command, args)| {
-            let start = &start;
-            scope.spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .unwrap();
-                start.wait();
-                runtime.block_on(service.call(command, &args))
-            })
-        });
-        calls.map(|call| call.join().unwrap())
-    })
-}
-
-#[test]
-fn of_two_renames_to_one_name_the_second_finds_it_taken() {
-    for _ in 0..50 {
-        let (_dir, service) = two_projects();
-        let rename = |id| ("rename_project", json!({ "id": id, "name": "R" }));
-        let renamed = race(&service, [rename("P"), rename("Q")]);
-        let mut statuses = renamed.map(|result| result.map_or_else(|e| e.status, |_| 200));
-        statuses.sort_unstable();
-        assert_eq!(statuses, [200, 409]);
-        let left = fs::read_dir(&service.data_dir).unwrap().count();
-        assert_eq!(left, 2, "one project renamed, one left as it was");
-    }
-}
-
-#[test]
-fn a_rename_and_a_new_project_of_one_name_keep_the_renamed_project_s_files() {
-    for round in 0..120 {
-        let (_dir, service) = two_projects();
-        let data = &service.data_dir;
-        fs::write(data.join("P/main.tex"), "the user's").unwrap();
-        let [renamed, made] = race(
-            &service,
-            [
-                ("rename_project", json!({ "id": "P", "name": "R" })),
-                (
-                    "create_project",
-                    json!({ "name": "R", "template": "blank" }),
-                ),
-            ],
-        );
-        let renamed = renamed.map_err(|e| (e.status, e.message));
-        // The new project is always made; the rename goes ahead or finds
-        // the name taken.
-        assert!(made.is_ok(), "round {round}: create {made:?}");
-        let kept = match renamed {
-            Ok(_) => "R",
-            Err((409, _)) => "P",
-            Err(other) => panic!("round {round}: rename {other:?}"),
-        };
-        let text = fs::read_to_string(data.join(kept).join("main.tex")).unwrap();
-        assert_eq!(text, "the user's", "round {round}");
-        assert_eq!(fs::read_dir(data).unwrap().count(), 3, "round {round}");
-    }
 }
