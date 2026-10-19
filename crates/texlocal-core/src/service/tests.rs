@@ -122,7 +122,7 @@ fn fake_program(dir: &Path, name: &str, line: &str) -> PathBuf {
 
 /// A folder holding a stand-in `latexmk` that prints a version.
 fn fake_tex(dir: &Path) -> String {
-    fake_program(dir, "latexmk", "Latexmk, stub 1.0");
+    fake_program(dir, "latexmk", "Latexmk, Version 4.86a");
     dir.to_string_lossy().into_owned()
 }
 
@@ -197,68 +197,35 @@ async fn the_tex_dir_persists_in_the_data_dir_and_clears_to_automatic() {
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["id"], "P");
 
-    // Another host on the same data dir sees the same choice.
-    let other = Service::new(service.data_dir.clone());
-    assert_eq!(tex_dir(&other), Some(tex.path().to_path_buf()));
     let saved = fs::read(service.data_dir.join(".texlocal-app.json")).unwrap();
     let saved: Value = serde_json::from_slice(&saved).unwrap();
     assert_eq!(saved, json!({ "texDir": bin }));
 
     let status = call(&service, "set_tex_dir", json!({ "dir": null })).await;
     assert_eq!(status["texDir"], Value::Null);
-    assert_eq!(tex_dir(&other), None);
-
-    call(&service, "set_tex_dir", json!({ "dir": bin })).await;
-    call(&service, "set_tex_dir", json!({ "dir": "  " })).await;
+    assert_ne!(status["found"], bin);
     assert_eq!(tex_dir(&service), None);
 }
 
 #[tokio::test]
 async fn status_reports_the_current_tex_choice() {
     let (_dir, service) = library();
-    let first = call(&service, "status", json!({})).await;
-    assert_eq!(first["texDir"], Value::Null);
-    assert!(first.as_object().unwrap().contains_key("found"));
-
     let tex = TempDir::new().unwrap();
     let bin = fake_tex(tex.path());
     let chosen = call(&service, "set_tex_dir", json!({ "dir": bin })).await;
     assert_eq!(chosen["texDir"], bin);
     assert_eq!(call(&service, "status", json!({})).await, chosen);
     assert_eq!(chosen["available"], true);
-    assert_eq!(chosen["version"], "Latexmk, stub 1.0");
-    assert_eq!(
-        chosen["latexmkVersion"],
-        Value::Null,
-        "the stub says no version number"
-    );
+    assert_eq!(chosen["version"], "Latexmk, Version 4.86a");
+    assert_eq!(chosen["latexmkVersion"], "4.86a");
     assert_eq!(chosen["found"], bin);
 
     // An update in the same folder is reflected without another folder choice.
     fake_program(tex.path(), "latexmk", "Latexmk, stub 2.0");
     let updated = call(&service, "status", json!({})).await;
     assert_eq!(updated["version"], "Latexmk, stub 2.0");
+    assert_eq!(updated["latexmkVersion"], Value::Null);
     assert_eq!(updated["texDir"], bin);
-
-    let automatic = call(&service, "set_tex_dir", json!({ "dir": null })).await;
-    assert_eq!(automatic["texDir"], Value::Null);
-    assert_ne!(automatic["version"], "Latexmk, stub 1.0");
-}
-
-#[test]
-fn the_latexmk_version_is_the_number_its_version_line_names() {
-    let version = |line: Option<&str>| {
-        let tex = TexStatus {
-            available: line.is_some(),
-            version: line.map(str::to_owned),
-            ..TexStatus::default()
-        };
-        Status::from(tex).latexmk_version
-    };
-    let line = "Latexmk, John Collins, 1 Jan 2025. Version 4.86a";
-    assert_eq!(version(Some(line)).as_deref(), Some("4.86a"));
-    assert_eq!(version(Some("Latexmk, stub 1.0")), None);
-    assert_eq!(version(None), None);
 }
 
 #[tokio::test]

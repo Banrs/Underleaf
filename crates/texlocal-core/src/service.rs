@@ -3,9 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
-use regex::Regex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -23,33 +22,6 @@ const SEARCH_LIMIT: usize = 100;
 const NO_LATEXMK: &str = "That folder doesn't contain latexmk. Choose the folder with TeX's programs, such as /Library/TeX/texbin.";
 const NO_TEXPRESSO: &str =
     "That folder doesn't contain the texpresso program. Choose the folder it's in.";
-
-/// `status`'s answer: what the look for TeX found, and latexmk's version
-/// number from its version line ("4.86"), as Settings shows it.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Status {
-    #[serde(flatten)]
-    pub tex: TexStatus,
-    pub latexmk_version: Option<String>,
-}
-
-static LATEXMK_VERSION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Version (\d[\w.]*)").unwrap());
-
-impl From<TexStatus> for Status {
-    fn from(tex: TexStatus) -> Self {
-        let version = tex
-            .version
-            .as_deref()
-            .and_then(|line| LATEXMK_VERSION.captures(line));
-        let latexmk_version = version.map(|found| found[1].to_owned());
-        Self {
-            tex,
-            latexmk_version,
-        }
-    }
-}
 
 pub struct Service {
     pub data_dir: PathBuf,
@@ -120,7 +92,7 @@ impl Service {
     // ---------- status ----------
 
     /// Probe the current TeX choice, including installs made while the app is open.
-    pub async fn status(&self) -> Status {
+    pub async fn status(&self) -> TexStatus {
         let app = AppSettings::read(&self.data_dir);
         let (tex_path, texpresso_path) = tex::tool_paths(&app);
         let shown = |dir: Option<PathBuf>| dir.map(|d| d.to_string_lossy().into_owned());
@@ -129,7 +101,7 @@ impl Service {
         found.tex_dir = shown(app.tex_dir);
         found.texpresso_dir = shown(app.texpresso_dir);
         self.tex_found.send_replace(found.available);
-        found.into()
+        found
     }
 
     /// Whether the last `status` found TeX.
@@ -144,9 +116,9 @@ impl Service {
         tex::tool_paths(&AppSettings::read(&self.data_dir))
     }
 
-    /// Choose TeXpresso's folder; None or empty goes back to the TeX path.
-    pub async fn set_texpresso_dir(&self, dir: Option<&str>) -> Result<Status, CoreError> {
-        let chosen = dir.map(str::trim).filter(|d| !d.is_empty()).map(Path::new);
+    /// Choose TeXpresso's folder; None goes back to the TeX path.
+    pub async fn set_texpresso_dir(&self, dir: Option<&str>) -> Result<TexStatus, CoreError> {
+        let chosen = dir.map(Path::new);
         if let Some(dir) = chosen
             && tex::program_at(&dir.join("texpresso")).is_none()
         {
@@ -156,19 +128,14 @@ impl Service {
         Ok(self.status().await)
     }
 
-    /// Choose the TeX folder; None or empty goes back to automatic. A TeX Live
-    /// root is accepted and saved as its bin folder.
-    pub async fn set_tex_dir(&self, dir: Option<&str>) -> Result<Status, CoreError> {
-        let chosen = match dir.map(str::trim).filter(|d| !d.is_empty()) {
-            None => None,
-            Some(dir) => {
-                let dir = Path::new(dir);
-                if !dir.is_absolute() {
-                    return Err(CoreError::bad_request(NO_LATEXMK));
-                }
-                Some(tex::tex_bin_dir(dir).ok_or_else(|| CoreError::bad_request(NO_LATEXMK))?)
-            }
-        };
+    /// Choose the TeX folder; None goes back to automatic. A TeX Live root is
+    /// accepted and saved as its bin folder.
+    pub async fn set_tex_dir(&self, dir: Option<&str>) -> Result<TexStatus, CoreError> {
+        let chosen = dir
+            .map(|dir| {
+                tex::tex_bin_dir(Path::new(dir)).ok_or_else(|| CoreError::bad_request(NO_LATEXMK))
+            })
+            .transpose()?;
         AppSettings::choose(&self.data_dir, "texDir", chosen.as_deref())?;
         Ok(self.status().await)
     }
@@ -225,19 +192,11 @@ impl Service {
                 s("query")?,
                 SEARCH_LIMIT,
             )?)),
-            // With `free`, a taken name is numbered past ("untitled 2.tex") rather than refused.
             "create_entry" => {
                 let path = s("path")?;
                 let dir = arg::<Option<bool>>(args, "dir")?.unwrap_or(false);
-                let free = arg::<Option<bool>>(args, "free")?.unwrap_or(false);
                 out(self.with_project(s("id")?, |root| {
-                    let made = if free {
-                        projects::create_free(root, path, dir)?
-                    } else {
-                        projects::create_file(root, path, dir)?;
-                        path.to_owned()
-                    };
-                    Ok(json!({ "path": made }))
+                    Ok(json!({ "path": projects::create_free(root, path, dir)? }))
                 })?)
             }
             // A session builds and cleans; this stops a project's build from outside it, as
