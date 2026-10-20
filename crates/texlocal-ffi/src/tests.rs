@@ -89,13 +89,6 @@ fn commands_round_trip_through_the_c_abi() {
     let handle = open_with_project(dir.path());
     assert_eq!(call_raw(handle, "list_projects", None)["ok"][0]["id"], "P");
 
-    std::fs::write(dir.path().join("P/a.tex"), "x").unwrap();
-    let found = call(handle, "search_project", json!({ "id": "P", "query": "x" }));
-    assert_eq!(
-        found["ok"],
-        json!([{ "file": "a.tex", "hits": [{ "file": "a.tex", "line": 1, "column": 0, "length": 1, "before": "", "match": "x", "after": "" }] }])
-    );
-
     let bad = call(handle, "create_entry", json!({ "id": "P", "path": "../x" }));
     assert_eq!(bad["status"], 400);
     assert_eq!(call_raw(handle, "nope", None)["status"], 404);
@@ -301,6 +294,30 @@ fn a_session_saves_the_edits_its_document_source_takes_and_tells_the_listener() 
     unsafe { tl_source_reload(source, b"x".as_ptr(), 1) };
     unsafe { tl_source_free(source) };
     unsafe { tl_close(handle) };
+}
+
+/// So a host can tell whether a replace's edits still fit the text: typed in since, they don't.
+#[test]
+fn a_session_documents_source_answers_the_version_a_replace_is_made_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = open_with_project(dir.path());
+    let session = open_main(handle);
+    unsafe {
+        let source = session_source(handle, session, "main.tex");
+        edit(source, 0, 0, b"% zebra\n");
+        let args = json!({ "session": session, "query": "zebra", "replacement": "okapi" });
+        let replaced = call(handle, "session_replace", args);
+        let version = source_call(source, "version", json!({}));
+        assert_eq!(version.as_ref(), Some(&replaced["ok"]["edits"]["version"]));
+        edit(source, 0, 0, b"x");
+        assert_ne!(source_call(source, "version", json!({})), version);
+        tl_source_free(source);
+
+        let own = tl_source_new(ptr::null(), 0);
+        assert_eq!(source_call(own, "version", json!({})), None);
+        tl_source_free(own);
+        tl_close(handle);
+    }
 }
 
 #[test]

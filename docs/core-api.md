@@ -86,9 +86,9 @@ All take `session` (except `session_open`). Results are the `ok` value.
 | `session_stop_compile` | | null | Drops the queued build too. |
 | `session_clean` | | null | Stops the build, waits for it, removes `build/`; answers when done. Cleans asked together share one answer. |
 | `session_analyze` | `path` | `{tree, words, headingStyles}` | The document the main file reads, from the disk, with the file shown (`path`): when the main file doesn't reach it, the document is that file alone. `tree`: the outline's headings, each `{index, depth, command, level, title, untitled, line, file, foldKey, children?}`; `index` is its place in the outline read in order, `command` its sectioning command without the backslash, `level` that level's name (“Section”), `title` its title as plain text or, `untitled: true`, its level's (“Untitled Section”); `foldKey` names its fold in the ui state; a title that wraps onto the next line (up to a blank line) is still a heading. `words` counts prose only: headings' titles and text, not maths, code, comments, command names or commands' name arguments such as `\include`'s file name or `\usepackage`'s package. `headingStyles`: the levels the main file's class has (Normal Text first, `{title, command, font: {scale, bold, shape}, marker}`), the class read from the main file as the editor has it. The session keeps the outline for `session_outline_current`. Ask again after each `saved`, a tree or a file changed, and when another file is shown. |
-| `session_search` | `query`, `matchCase?` (false), `wholeWord?` (false) | as `search_project` | The open document as the editor has it, the rest from the disk. With `matchCase` only in the query's case; with `wholeWord` only where neither end runs on into a letter, digit or underscore. |
-| `session_replace` | `query`, `replacement`, `matchCase?`, `wholeWord?`, `files?` | `{edits, written}` | `replacement` in place of every match `session_search` would find (all on a line) in every text file, or in those `files` lists. `edits`: the open document's, `{path, version, edits: [{start, length, text}]}` in UTF-16 against its text at `version`, or null; the host applies them at once as one undoable edit, as `toggle_style`'s, and the session saves it as any: the core doesn't write that file. `written`: `[{file, count}]`, the other files changed, by path, each read again and written under the project's lock, each line keeping its own ending. 409 while the open document's change on disk isn't settled (its `conflict` asked or cancelled, a `document_reload` not yet applied), as saves wait then, and with two open documents to edit; 400, writing nothing, for a file with a match that isn't UTF-8. There is no undo across files. |
-| `session_rename_symbol` | `kind` (`label` or `citation`), `from`, `to` | as `session_replace` | `to` in place of `from` in the .tex and .bib files, the open document as the editor has it, wherever it is defined (`\label`; `\bibitem` or a .bib entry's key) and wherever a `\ref` or `\cite` kin names it (`\nocite`, natbib's and biblatex's, `\nameref` and cleveref's too; alone of a list's keys), but not in comments or literal code. A `to` empty or with a space, comma, brace, `%` or `\` is 400, a `from` nothing defines 404 and a `to` defined already 409; and 409 or 400 as for `session_replace`. |
+| `session_search` | `query`, `matchCase?` (false), `wholeWord?` (false) | `[{file, hits: [{file, line, column, length, before, match, after}]}]` | The first 100 lines that have `query`, by file, the files in order of their paths. `line` counts from 1, a line ending where the editor's does (at a carriage return alone too); `column` (from 0) and `length` place a line's first match in UTF-16 units of the line as written, for the editor to select. The open document as the editor has it, the rest from the disk. With `matchCase` only in the query's case; with `wholeWord` only where neither end runs on into a letter, digit or underscore. |
+| `session_replace` | `query`, `replacement`, `matchCase?`, `wholeWord?`, `files?` | `{edits, written}` | `replacement` in place of every match `session_search` would find (all on a line) in every text file, or in those `files` lists. `edits`: the open document's, `{path, version, edits: [{start, length, text}]}` in UTF-16 against its text at `version`, or null; the host applies them at once as one undoable edit, as `toggle_style`'s, if its source still answers that `version` (typed in since, the edits no longer fit and it drops them), and the session saves it as any: the core doesn't write that file. `written`: `[{file, count}]`, the other files changed, by path, each read again and written under the project's lock, each line keeping its own ending. 409 while the open document's change on disk isn't settled (its `conflict` asked or cancelled, a `document_reload` not yet applied), as saves wait then, and with two open documents to edit; 400, writing nothing, for a file with a match that isn't UTF-8. It changes every file or none: one that can't be written answers the file system's error, as a save's, and the files written before it are put back. There is no undo across files. |
+| `session_rename_symbol` | `kind` (`label` or `citation`), `from`, `to` | as `session_replace` | `to` in place of `from` in the .tex and .bib files, the open document as the editor has it, wherever it is defined (`\label`; `\bibitem` or a .bib entry's key) and wherever a `\ref` or `\cite` kin or a .bib entry's `crossref` names it (`\nocite`, natbib's and biblatex's, `\nameref` and cleveref's too; alone of a list's keys), but not in comments or literal code. A `to` empty or with a space, comma, brace, `%` or `\` is 400, a `from` nothing defines 404 and a `to` defined already 409; and 409 or 400 as for `session_replace`. |
 | `session_outline_current` | `path`, `line` | index or null | The heading a line of `path` is under, as its `index` in the outline of the last `session_analyze` sent of those answered: the file's last at or above the line; null above its first. Ask once the analysis it should read has answered. |
 | `session_issue` | `next` | `{index, issue}` or null | The next or previous issue with a place, round the ends; the host opens `issue.file` at `issue.line`. |
 | `session_choose_issue` | `index` (or null) | `{index, issue}` or null | A click in the issue list or the gutter. |
@@ -102,7 +102,7 @@ All take `session` (except `session_open`). Results are the `ok` value.
 | `session_live_caret` | `path`, `offset` | null | On every caret move (UTF-16); told to TeXpresso once it settles (150 ms). |
 | `session_live_log` | `shown` | null | Whether the host shows the Live Preview Log. While it does, each `live` event carries the log, and one comes at once. |
 
-Every other command (`file_tree`, `search_project`, `synctex_*`, `set_ui_state`,
+Every other command (`file_tree`, `synctex_*`, `set_ui_state`,
 `pdf_path` for a new main file's PDF, …) is the service's. While the
 PDF shown is the live document, pass `live: true, session: <the session's number>` to
 `synctex_forward` and `synctex_inverse`.
@@ -140,7 +140,6 @@ Service commands (`tl_call`):
 | `create_project` | `name`, `template?` (article), `engine?` | the project (`{id, name, mtime, mainFile}`) | A name taken is numbered past (“Paper 2”); `id`/`name` say which. A name the path rules refuse is 400. With `engine`, the project is made with it; an unknown engine is 400, and nothing is made. |
 | `free_project_name` | `name?` (“Untitled”) | `{name}` | The first free name of the series “Untitled”, “Untitled 2”, … (in any case, where the volume ignores case), creating nothing: for the New Project field to offer. |
 | `create_entry` | `id`, `path`, `dir?` (false) | `{path}` | Makes an empty file, or with `dir` a folder, at `path`; a name taken is numbered past (“untitled 2.tex”), and `path` says which. A path outside the project, or the project's `.texlocal.json`, is 400. |
-| `search_project` | `id`, `query` | `[{file, hits: [{file, line, column, length, before, match, after}]}]` | The first 100 lines that have `query` (in any case), by file, the files in order of their paths. `line` counts from 1, a line ending where the editor's does (at a carriage return alone too); `column` (from 0) and `length` place a line's first match in UTF-16 units of the line as written, for the editor to select. |
 | `kill_all` | | null | Stops every build and live preview at once, on no session's queue: for a host's quit while calls are in flight, when `tl_close` can't be used. |
 | `locate` | `path` | `{id, path}` or null | The project an absolute path is in, as its folder's name, and the path in it, spelt as the disk spells it; null outside every project. |
 | `status` | | `{available, version, latexmkVersion, texDir, found, texpresso, texpressoDir}` | `latexmkVersion`: the number latexmk's version line names (“4.86”), or null. `set_tex_dir` and `set_texpresso_dir` answer the same. |
@@ -202,7 +201,7 @@ editor's thread.
   | `insert_newline` | `selection` | as `type` |
   | `partner` | `at` | the matching bracket's offset, or null |
   | `completions` | `caret`, [`explicit` false] | the offered completions; in a file's argument (`\input`, `\includegraphics`, `\bibliography`) the project's files, of `kind` `file`; the project's own commands and environments come first; a citation from a .bib entry has a `detail` (“Knuth · 1984 · The TeXbook”: its authors' last names, year and title, as far as it has them), to show beside its key, and an item with none to say has no `detail` |
-  | `definition` | `at` | `{kind, name, places: [{file, line, column, length}]}`, or null where no name is or nothing defines it. `kind` `label`, `citation`, `environment` or `command`: the key a `\ref` or `\cite` kin names at `at` (one of a list), a `\begin` or `\end`'s environment, or a command's name, with every place the project defines it (`\label`, `\bibitem` or a .bib entry, `\newenvironment`, `\newcommand` or `\DeclareMathOperator`), its files in the order of their paths, this document as it is now and the others as last scanned. `kind` `file`: the file an `\input`, `\include`, `\subfile`, `\import`, `\subimport` or `\includegraphics` names, found as TeX finds it, at its start (line 1, column 0, length 0). `line` counts from 1; `column` (from 0) and `length` are UTF-16 units of the line. A host goes to the first place. |
+  | `definition` | `at` | `{kind, name, places: [{file, line, column, length}]}`, or null where no name is or nothing defines it. `kind` `label`, `citation`, `environment` or `command`: the key a `\ref` or `\cite` kin (one of a list) or a .bib entry's `crossref` names at `at` or a `\label`, `\bibitem` or .bib entry defines there, a `\begin` or `\end`'s environment, or a command's name, with every place the project defines it (`\label`, `\bibitem` or a .bib entry, `\newenvironment`, `\newcommand` or `\DeclareMathOperator`), its files in the order of their paths, this document as it is now and the others as last scanned. `kind` `file`: the file an `\input`, `\include`, `\subfile`, `\import`, `\subimport` or `\includegraphics` names, found as TeX finds it, at its start (line 1, column 0, length 0). `line` counts from 1; `column` (from 0) and `length` are UTF-16 units of the line. A host goes to the first place. |
   | `start_snippet` | `fields`, `at` | the first field's range |
   | `end_snippet` | | whether one was open |
   | `tab` | `selections`, [`step` 1] | the next field, or the indent |
@@ -217,6 +216,7 @@ editor's thread.
   | `math_at` | `caret` | the maths under the caret, or null |
   | `text_styles` | `selection` | the styles the selection has |
   | `code_ranges` | `selection`, `for` (`spelling` or `writingTools`) | `[{start, length}]`, merged: what the checker leaves alone that overlaps the range (or holds the caret) |
+  | `version` | | a session's document's count of its edits and reloads, which `session_replace`'s `edits` name; null for a source of the host's own |
 
   Lines end at a line feed, and a carriage return before it belongs to the break (CRLF is one).
   A lone CR, NEL (U+0085), LS (U+2028) or PS (U+2029) is not a line break for Return, Delete
@@ -377,14 +377,15 @@ Every change a host follows since commit d6bee12, in the order made.
   named at the offset and the places the project defines it (`{kind, name, places: [{file,
   line, column, length}]}`, or null), for Jump to Definition. A host opens the first place's
   `file` at its `line` and selects `length` units from `column`; one that doesn't ask changes
-  nothing.
+  nothing. It also answers at a `\label`, `\bibitem` or .bib entry's own key, so Rename can
+  start where a name is defined.
 - A `completions` item may have a `detail`: a citation's .bib entry, “Knuth · 1984 · The
   TeXbook”, for a host to show beside its key as Xcode shows a completion's description.
   Items without one have no `detail`, so a host that doesn't read it changes nothing.
-- `session_search {query, matchCase?, wholeWord?}` answers as `search_project` does, but finds
-  the open document's unsaved edits, which Replace would otherwise miss: both hosts move their
-  search to it, and `search_project` goes once they have. Both end a line where the editor
-  does, at a carriage return alone too.
+- `session_search {query, matchCase?, wholeWord?}` takes the place of the service's
+  `search_project`, which is gone, and answers as it did, but finds the open document's unsaved
+  edits, which Replace would otherwise miss. It ends a line where the editor does, at a carriage
+  return alone too.
 - `session_replace` is new, for Replace All: a host applies its `edits` to the open document as
   one undoable edit, at once, and may show `written`'s counts; the core has written the other
   files.
@@ -392,3 +393,10 @@ Every change a host follows since commit d6bee12, in the order made.
   answers as `session_replace`, and a host applies the answer the same way.
 - The `tree` event also comes when another app (by hand, git, a sync client) changes the main
   file in `.texlocal.json`, so a host marking the tree's `main` follows it with nothing to do.
+- `session_replace` and `session_rename_symbol` change every file or none: a file that can't be
+  written puts back those written before it, and the error comes with no `edits` to apply. A
+  citation's rename reaches .bib entries' `crossref` fields, and `definition` answers at one.
+- `tl_source_call` answers `version` for a session's document, the one `session_replace`'s and
+  `session_rename_symbol`'s `edits` name. Both hosts apply those edits only while it is the
+  same, as they apply them only to the file they name, so typing between the call and its
+  answer no longer shifts them.
