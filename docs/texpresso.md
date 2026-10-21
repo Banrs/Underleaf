@@ -84,6 +84,9 @@ TEXLOCAL_TEXPRESSO=/absolute/path/to/texpresso \
 
 Stub-engine tests in `src/session/tests.rs` cover the session in `cargo test --workspace`.
 
+CI has no TeX, so `.github/workflows/tex-check.yml` runs this nightly on macOS, with TinyTeX and
+the engine built from `tools/texpresso`, beside the core's other tests that need TeX Live.
+
 ## Boundaries
 
 - Live Preview uses XeTeX whatever the project's engine.
@@ -92,7 +95,7 @@ Stub-engine tests in `src/session/tests.rs` cover the session in `cargo test --w
 - The live document has no links (MuPDF's PDF device carries no annotations); a build's PDF has
   them.
 - Final output and bibliography tools need a Compile; live sessions read the build folder's
-  auxiliary files.
+  auxiliary files, again after each Compile, so its citations and references fill in live.
 - Closing the project stops its preview; an app opens one session of a project at a time.
 - A file TeXpresso can't be sent (a path outside the project, a folder, text with a NUL) is
   reported until it is accepted, and doesn't block other files.
