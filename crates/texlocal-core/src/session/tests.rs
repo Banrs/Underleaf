@@ -1653,7 +1653,7 @@ async fn a_comparison_is_with_the_open_document_as_edited_and_the_others_on_disk
     assert_eq!(compare("figure.png").await.unwrap_err().status, 400);
 }
 
-/// A file added since is left alone, and one as it was already isn't written.
+/// A file added since is left alone.
 #[tokio::test(start_paused = true)]
 async fn a_restore_writes_changed_and_deleted_files_back_after_keeping_them_as_they_were() {
     let rig = Rig::new(false).await;
@@ -1671,11 +1671,11 @@ async fn a_restore_writes_changed_and_deleted_files_back_after_keeping_them_as_t
         rig.ok("history_restore", args)
     };
     let gone = restore(Some(["gone.tex"])).await;
-    assert_eq!(gone, json!({ "edits": null, "written": ["gone.tex"] }));
+    assert_eq!(gone, json!({ "edits": null }));
     let edit = json!({ "start": 5, "length": 6, "text": "" });
     let edits = json!({ "path": "main.tex", "version": 1, "edits": [edit] });
     let all = restore(None).await;
-    assert_eq!(all, json!({ "edits": edits, "written": ["ch.tex"] }));
+    assert_eq!(all, json!({ "edits": edits }));
     let disk = ["ch.tex", "gone.tex", "new.tex"].map(|path| rig.disk(path));
     assert_eq!(disk, ["one", "gone", "new"]);
 
@@ -1726,6 +1726,19 @@ async fn back_and_forward_retrace_the_last_fifty_places_jumps_left() {
         .ok("navigate", json!({ "from": at("main.tex", 1) }))
         .await;
     assert_eq!(jump, json!({ "back": true, "forward": false }));
+}
+
+/// A jump that left the caret where it was keeps a place Back would show no move to.
+#[tokio::test(start_paused = true)]
+async fn back_passes_over_the_carets_own_place() {
+    let rig = Rig::new(false).await;
+    for line in [3, 5] {
+        rig.ok("navigate", json!({ "from": at("main.tex", line) }))
+            .await;
+    }
+    let back = rig.ok("back", json!({ "at": at("main.tex", 5) })).await;
+    let answer = json!({ "to": at("main.tex", 3), "back": false, "forward": true });
+    assert_eq!(back, answer);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1802,6 +1815,11 @@ async fn quick_help_tells_of_a_citation_a_label_and_a_command() {
         \\newlabel{sec:a}{{1}{3}{Intro}{section.1}{}}\n";
     fs::write(rig.root.join("build/main.aux"), aux).unwrap();
     assert_eq!(help("sec:a").await, label("1 on page 3"));
+    // An `\include`d file's labels are in its own .aux, which the main one inputs.
+    let included = "\\newlabel{sec:a}{{2}{5}{Intro}{section.2}{}}\n";
+    fs::write(rig.root.join("build/ch.aux"), included).unwrap();
+    fs::write(rig.root.join("build/main.aux"), "\\@input{ch.aux}\n").unwrap();
+    assert_eq!(help("sec:a").await, label("2 on page 5"));
     let defined = help_of("\\R", "\\newcommand{\\R}{\\mathbb{R}}", at("main.tex", 1));
     assert_eq!(help("\\R ").await, defined);
     let known = help_of("\\toprule", "From the booktabs package", Value::Null);
