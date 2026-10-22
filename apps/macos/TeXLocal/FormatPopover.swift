@@ -115,44 +115,18 @@ struct FormatPanel: View {
     /// Notes' half-point separator: a `Divider` framed to half a point still inks a whole one.
     private var separator: some View { Rectangle().fill(.separator).frame(height: 0.5) }
 
+    /// Notes' style toggles, as the accessory bar's, which draw their own hover, press and on; one size for the three, 36 by
+    /// 23 pt in its padding, where its own would differ by the symbol.
     private func toggle(_ command: MenuCommand, on: Bool) -> some View {
-        Toggle(command.title, systemImage: command.style!.symbol, isOn: Binding(get: { on }, set: { _ in
-            app.perform(command, on: project)
-        }))
-        .toggleStyle(GlassTile())
-        .help(command.style!.help)
-    }
-
-    /// Notes' style toggles: the symbol alone, on the accent's glass while on, 24 pt high at a 29 pt pitch (27.2).
-    fileprivate struct GlassTile: ToggleStyle {
-        static let side: CGFloat = 24, width: CGFloat = 29
-
-        func makeBody(configuration: Configuration) -> some View { Tile(configuration: configuration) }
-
-        /// Off, the symbol alone has nothing for the pointer to light, so a fill shows where a click would land.
-        private struct Tile: View {
-            let configuration: Configuration
-            @State private var hovering = false
-
-            var body: some View {
-                let on = configuration.isOn
-                Button { configuration.isOn.toggle() } label: {
-                    configuration.label
-                        .labelStyle(.iconOnly)
-                        .imageScale(.large)
-                        .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                        .frame(width: GlassTile.width, height: GlassTile.side)
-                        .background(hovering && !on ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear),
-                                    in: .rect(cornerRadius: FormatPanel.highlightRadius))
-                        .glassEffect(on ? .regular.tint(.accentColor).interactive() : .identity,
-                                     in: .rect(cornerRadius: FormatPanel.highlightRadius))
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering = $0 }
-                .accessibilityAddTraits(on ? [.isToggle, .isSelected] : .isToggle)
-            }
+        Toggle(isOn: Binding(get: { on }, set: { _ in app.perform(command, on: project) })) {
+            Label(command.title, systemImage: command.style!.symbol)
+                .labelStyle(.iconOnly)
+                .imageScale(.large)
+                .frame(width: 12, height: 15)
         }
+        .toggleStyle(.button)
+        .buttonStyle(.accessoryBar)
+        .help(command.style!.help)
     }
 
     private func row(_ style: HeadingStyle, layout: Layout, checked: Bool) -> some View {
