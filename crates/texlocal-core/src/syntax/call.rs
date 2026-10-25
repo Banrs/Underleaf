@@ -167,7 +167,7 @@ pub fn call(command: &str, args_json: &str) -> Option<String> {
             let catalog = &*catalog::CATALOG;
             json(json!({ "templates": catalog.templates, "symbolGroups": catalog.symbol_groups }))
         }
-        Free::HeadingStyles => json(headings::heading_styles(None, false)),
+        Free::HeadingStyles => json(headings::heading_styles(None)),
         Free::ThemeColors { theme, appearance } => {
             json(theme::theme_colors(theme::theme(&theme)?, &appearance))
         }
