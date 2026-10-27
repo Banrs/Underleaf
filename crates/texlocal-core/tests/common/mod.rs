@@ -20,6 +20,7 @@ pub struct Library {
 impl Library {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("data")).unwrap();
         let service = Arc::new(Service::new(dir.path().join("data")));
         Self { dir, service }
     }
@@ -39,7 +40,7 @@ impl Library {
     pub async fn create(&self, name: &str, template: &str) -> String {
         let made = self
             .call(
-                "create_project",
+                "CreateProject",
                 json!({ "name": name, "template": template }),
             )
             .await;
@@ -104,7 +105,7 @@ impl Rig {
             seen: Mutex::default(),
             asked: AtomicU64::default(),
         };
-        rig.call("session_open", json!({ "id": rig.id, "session": SESSION }));
+        rig.call("OpenProject", json!({ "id": rig.id, "autoCompile": false }));
         rig
     }
 
@@ -113,20 +114,20 @@ impl Rig {
     }
 
     pub fn call(&self, command: &str, args: Value) -> Value {
-        answer(command, self.try_call(command, args))
+        self.call_to(SESSION, command, args)
+    }
+
+    pub fn call_to(&self, session: u64, command: &str, args: Value) -> Value {
+        answer(command, self.reply(self.send(session, command, args)))
     }
 
     pub fn try_call(&self, command: &str, args: Value) -> Result<Value, CoreError> {
-        self.reply(self.send(command, args))
+        self.reply(self.send(SESSION, command, args))
     }
 
-    pub fn send(&self, command: &str, mut args: Value) -> u64 {
-        if command.starts_with("session_") {
-            let args = args.as_object_mut().unwrap();
-            args.entry("session").or_insert(json!(SESSION));
-        }
+    pub fn send(&self, session: u64, command: &str, args: Value) -> u64 {
         let id = self.asked.fetch_add(1, Ordering::Relaxed);
-        self.sessions.send(id, command, args);
+        self.sessions.send_to(id, session, command, args);
         id
     }
 
@@ -134,15 +135,12 @@ impl Rig {
         let mut reply = self.find(|e| e["reply"] == id);
         match reply.get_mut("ok") {
             Some(ok) => Ok(ok.take()),
-            None => Err(CoreError {
-                kind: serde_json::from_value(reply["kind"].take()).unwrap(),
-                message: reply["error"].as_str().unwrap().to_owned(),
-            }),
+            None => Err(serde_json::from_value(reply["error"].take()).unwrap()),
         }
     }
 
     pub fn open_document(&self, path: &str) -> texlocal_core::session::Document {
-        self.call("session_open_document", json!({ "path": path }));
+        self.call("OpenDocument", json!({ "path": path }));
         self.sessions.document(SESSION, path).unwrap()
     }
 
