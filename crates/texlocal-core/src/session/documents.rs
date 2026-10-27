@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use texlocal_latex::syntax::TextEdit;
 
@@ -22,9 +22,26 @@ pub(super) const MAX_EDITED: u64 = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Conflict {
+pub(crate) enum DiskConflict {
     Changed,
     Gone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Resolution {
+    Save,
+    Revert,
+    Cancel,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CloseReason {
+    Closed,
+    Gone,
+    Deleted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +58,8 @@ pub(crate) struct Doc {
     disk_text: Option<String>,
     newline: &'static str,
     disk_stamp: Option<Stamp>,
-    pub conflict: Option<Conflict>,
-    pub asking: Option<Conflict>,
+    pub conflict: Option<DiskConflict>,
+    pub asking: Option<DiskConflict>,
     held: bool,
     error: Option<String>,
     pub reloads: VecDeque<Reload>,
@@ -129,12 +146,12 @@ impl Actor {
     pub fn close_document(&mut self, path: &str) -> Result<Value, CoreError> {
         let closed = self.flush(Some(path), true)?;
         if closed {
-            self.close_doc(path, "closed");
+            self.close_doc(path, CloseReason::Closed);
         }
         Ok(json!({ "closed": closed }))
     }
 
-    pub fn close_doc(&mut self, path: &str, reason: &str) {
+    pub fn close_doc(&mut self, path: &str, reason: CloseReason) {
         if self.docs.remove(path).is_some() {
             lock(&self.shared).remove(path);
             self.emit("document_closed", json!({ "path": path, "reason": reason }));
@@ -158,8 +175,8 @@ impl Actor {
                 let doc = self.docs.get_mut(&path).expect("found by its id");
                 if !doc.reloads.is_empty() {
                     doc.reloads.clear();
-                    doc.conflict = Some(Conflict::Changed);
-                    self.ask(&path, Conflict::Changed);
+                    doc.conflict = Some(DiskConflict::Changed);
+                    self.ask(&path, DiskConflict::Changed);
                 }
             }
             None => self.reloaded(&path, version),
@@ -318,7 +335,7 @@ impl Actor {
         Ok(saved)
     }
 
-    fn ask(&mut self, path: &str, kind: Conflict) {
+    fn ask(&mut self, path: &str, kind: DiskConflict) {
         if let Some(doc) = self.docs.get_mut(path) {
             doc.asking = Some(kind);
             self.emit("conflict", json!({ "path": path, "kind": kind }));
@@ -326,7 +343,7 @@ impl Actor {
         }
     }
 
-    pub fn resolve(&mut self, path: &str, answer: &str) -> Result<Value, CoreError> {
+    pub fn resolve(&mut self, path: &str, answer: Resolution) -> Result<Value, CoreError> {
         let doc = self
             .docs
             .get_mut(path)
@@ -335,30 +352,31 @@ impl Actor {
             return Ok(Value::Null);
         };
         match (kind, answer) {
-            (_, "cancel") => (doc.asking, doc.held) = (None, true),
-            (Conflict::Changed, "save") => {
+            (_, Resolution::Cancel) => (doc.asking, doc.held) = (None, true),
+            (DiskConflict::Changed, Resolution::Save) => {
                 (doc.asking, doc.conflict, doc.force) = (None, None, true);
             }
-            (Conflict::Changed, "revert") | (Conflict::Gone, "save") => {
+            (DiskConflict::Changed, Resolution::Revert)
+            | (DiskConflict::Gone, Resolution::Save) => {
                 (doc.asking, doc.conflict) = (None, None);
             }
-            (Conflict::Gone, "close") => {
-                self.close_doc(path, "closed");
+            (DiskConflict::Gone, Resolution::Close) => {
+                self.close_doc(path, CloseReason::Closed);
                 return Ok(Value::Null);
             }
             _ => {
-                return Err(CoreError::bad_request(format!(
-                    "Can't answer “{answer}” here"
-                )));
+                return Err(CoreError::bad_request(
+                    "That answer doesn't fit this conflict",
+                ));
             }
         }
         self.publish_doc(path);
         match answer {
-            "save" => Ok(json!({ "saved": self.save_edits(true)? })),
-            "revert" => {
+            Resolution::Save => Ok(json!({ "saved": self.save_edits(true)? })),
+            Resolution::Revert => {
                 match self.docs[path].disk_text.clone() {
                     Some(text) => self.request_reload(path, &text, Reload::Revert),
-                    None => self.close_doc(path, "gone"),
+                    None => self.close_doc(path, CloseReason::Gone),
                 }
                 Ok(Value::Null)
             }
@@ -386,7 +404,7 @@ impl Actor {
         let Some(doc) = self.docs.get_mut(path) else {
             return;
         };
-        if doc.conflict == Some(Conflict::Gone) {
+        if doc.conflict == Some(DiskConflict::Gone) {
             doc.conflict = None;
         }
         if as_left(&abs, doc.disk_stamp, doc.disk_text.as_deref()) {
@@ -412,12 +430,12 @@ impl Actor {
         doc.disk_text = disk.map(|(text, _)| text);
         match (doc.disk_text.clone(), doc.dirty()) {
             (_, true) => {
-                if doc.conflict.replace(Conflict::Changed).is_none() {
-                    self.ask(path, Conflict::Changed);
+                if doc.conflict.replace(DiskConflict::Changed).is_none() {
+                    self.ask(path, DiskConflict::Changed);
                 }
             }
             (Some(text), false) => self.request_reload(path, &text, Reload::Disk),
-            (None, false) => self.close_doc(path, "gone"),
+            (None, false) => self.close_doc(path, CloseReason::Gone),
         }
     }
 
@@ -426,11 +444,11 @@ impl Actor {
             return;
         };
         if !doc.dirty() {
-            return self.close_doc(path, "gone");
+            return self.close_doc(path, CloseReason::Gone);
         }
         doc.disk_stamp = None;
-        if doc.conflict.replace(Conflict::Gone) != Some(Conflict::Gone) {
-            self.ask(path, Conflict::Gone);
+        if doc.conflict.replace(DiskConflict::Gone) != Some(DiskConflict::Gone) {
+            self.ask(path, DiskConflict::Gone);
         }
     }
 }
