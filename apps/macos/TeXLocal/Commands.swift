@@ -125,8 +125,7 @@ enum MenuCommand: CaseIterable {
 }
 
 enum Prompt: Identifiable, Hashable {
-    case gotoLine, gotoPage, rename(Definition), saveVersion
-    case versionHistory
+    case gotoLine, gotoPage, rename(Definition), saveVersion, versionHistory
 
     var id: Self { self }
 }
@@ -216,7 +215,7 @@ extension AppModel {
                     try await project.exportZip(forArxiv: arxiv)
                 }
             }
-        case .projectSearch: searchFocusToken += 1
+        case .projectSearch: window?.focusSearch()
         case .fileNew, .fileNewFolder:
             window?.revealSidebar()
             newEntry = NewEntry(directory: command == .fileNewFolder)
