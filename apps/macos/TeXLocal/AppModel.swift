@@ -159,7 +159,7 @@ final class AppModel {
     @discardableResult
     func openWindow(beside window: WindowModel?) -> WindowModel { newWindow?(window) ?? WindowModel(app: self) }
 
-    func window(showing id: String) -> WindowModel? { windows.first { $0.shows(id) } }
+    func window(showing id: String) -> WindowModel? { windows.first { $0.shownProject?.id == id || $0.opening == id } }
 
     func canChange(_ project: ProjectInfo) -> Bool { !project.opened && window(showing: project.id) == nil }
 
@@ -261,13 +261,14 @@ final class AppModel {
 
     func quit() async -> Bool {
         for window in windows where window.project?.isOpen == true {
-            guard await window.project?.save() != false else {
+            guard await window.project?.saveBeforeLeaving() != false else {
                 window.controller?.show()
                 return false
             }
         }
         for window in windows {
             guard await window.end() else {
+                for ended in windows where ended.project?.closed == true { await ended.close() }
                 window.controller?.show()
                 return false
             }
