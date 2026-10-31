@@ -34,7 +34,7 @@ nonisolated extension Decoder {
     }
 }
 
-nonisolated let protocolDigest = "6dfca741bf1bae5dc985d5f774cba6d25e1a49a61073ebc7cdb1ed67f9d7c5a5"
+nonisolated let protocolDigest = "6716ff164f222e4ad48d88927f051d99f7e50c00477a52749f93af06bf88d43d"
 
 nonisolated protocol LibraryRequest: WireRequest {}
 
@@ -1198,6 +1198,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case diskFull = "disk_full"
     case notSaved = "not_saved"
     case trashFailed = "trash_failed"
+    case noTrash = "no_trash"
     case unreadable
     case overOneMb = "over_one_mb"
     case openedElsewhere = "opened_elsewhere"
@@ -1226,6 +1227,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case changedOnDisk = "changed_on_disk"
     case editsUnsaved = "edits_unsaved"
     case oneDocument = "one_document"
+    case notUtf8Name = "not_utf8_name"
     case notUtf8File = "not_utf8_file"
     case tooLargeToKeep = "too_large_to_keep"
     case renamedSymbolUnfit = "renamed_symbol_unfit"

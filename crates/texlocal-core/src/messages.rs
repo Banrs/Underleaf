@@ -35,6 +35,7 @@ texlocal_latex::messages! {
     disk_full(file) = "The file “{file}” couldn’t be saved because there isn’t enough space.";
     not_saved(file, error) = "The file “{file}” couldn’t be saved ({error}).";
     trash_failed(error) = "Could not move the item to Trash: {error}";
+    no_trash = "There's no Trash on this computer to move it to.";
 
     unreadable(name, error) = "“{name}” can't be read ({error}), so it was left as it is. Correct it, or delete it to start again.";
     over_one_mb = "it's over 1 MB";
@@ -66,6 +67,7 @@ texlocal_latex::messages! {
     changed_on_disk(path) = "“{path}” changed on disk, so nothing was changed. Keep your edits or the disk’s first, then try again.";
     edits_unsaved = "Some edits aren’t saved, so they’d be left out. Save them, then try again.";
     one_document = "Only one open document can be edited at once: close the others first.";
+    not_utf8_name(path) = "The name of “{path}” isn't UTF-8, so it can't be copied as it is. Rename it, then try again.";
     not_utf8_file(path) = "“{path}” isn't UTF-8 text, and writing it would change it, so nothing was changed. Convert it to UTF-8 to edit it.";
     too_large_to_keep(path) = "“{path}” is too large for the version history to keep, so nothing was changed, as it couldn’t be put back.";
     renamed_symbol_unfit = "Only a label or a citation is renamed";
