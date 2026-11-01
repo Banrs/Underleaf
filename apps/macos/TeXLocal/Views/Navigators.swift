@@ -1,10 +1,35 @@
 import AppKit
 import SwiftUI
 
-/// The navigator chooser across the sidebar's top, as Xcode's: a tabs-role segmented control at the large size,
-/// its segments filling the width and starting 8 pt in from the sidebar's edges, where Xcode's start.
-final class NavigatorBar: NSView {
-    private let control = NSSegmentedControl()
+/// The sidebar's content from the toolbar's foot, so its lists scroll beneath the chooser but not on into the titlebar, as
+/// Xcode's stop.
+final class NavigatorArea: NSViewController {
+    private let pane: NSViewController
+
+    init(_ pane: NSViewController) {
+        self.pane = pane
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = NSView(frame: pane.view.frame)
+        addChild(pane)
+        view.addSubview(pane.view)
+        pane.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            pane.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            pane.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            pane.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pane.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+}
+
+/// The navigator chooser: a tabs-role segmented control at the large size, its segments sharing the sidebar's width, as
+/// Xcode's choosers do however few their choices.
+private final class NavigatorChooser: NSSegmentedControl {
     private weak var project: ProjectModel?
     private var watch: Task<Void, Never>?
 
@@ -12,32 +37,24 @@ final class NavigatorBar: NSView {
         self.project = project
         super.init(frame: .zero)
         let all = Navigator.allCases
-        control.segmentCount = all.count
+        segmentCount = all.count
         for (index, navigator) in all.enumerated() {
-            control.setImage(NSImage(systemSymbolName: navigator.symbol, accessibilityDescription: navigator.title), forSegment: index)
-            control.setToolTip("\(navigator.title) (⌘\(index + 1))", forSegment: index)
+            setImage(NSImage(systemSymbolName: navigator.symbol, accessibilityDescription: navigator.title), forSegment: index)
+            setToolTip("\(navigator.title) (⌘\(index + 1))", forSegment: index)
         }
-        control.trackingMode = .selectOne
-        control.role = .tabs
-        control.controlSize = .large
-        control.segmentDistribution = .fillEqually
-        control.setAccessibilityLabel(String(localized: "Navigators"))
-        control.target = self
-        control.action = #selector(choose)
-        control.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(control)
-        NSLayoutConstraint.activate([
-            control.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            control.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            control.topAnchor.constraint(equalTo: topAnchor),
-            control.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-        watch = track({ project.navigator.shown }) { [weak self] in self?.control.selectedSegment = all.firstIndex(of: $0)! }
+        segmentDistribution = .fillEqually
+        trackingMode = .selectOne
+        role = .tabs
+        controlSize = .large
+        setAccessibilityLabel(String(localized: "Navigators"))
+        target = self
+        action = #selector(choose)
+        watch = track({ project.navigator.shown }) { [weak self] in self?.selectedSegment = all.firstIndex(of: $0)! }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func choose() { project?.showNavigator(Navigator.allCases[control.selectedSegment]) }
+    @objc private func choose() { project?.showNavigator(Navigator.allCases[selectedSegment]) }
 }
 
 extension Navigator {
@@ -62,54 +79,156 @@ extension Navigator {
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
 }
 
-/// The filter at the navigator's foot, as Xcode's: a large field 7 pt in from the sidebar's edges, its toggles inside
-/// its trailing end, beside an add menu in Files.
-struct NavigatorFilter: View {
-    @Environment(WindowModel.self) private var window
-    let project: ProjectModel
+/// The filter bar at the navigator's foot, built as Xcode's large one is: interactive Liquid Glass, which swells under a press,
+/// around a large search field 28 pt tall and 8 pt from the bar's edges, and in Files around a 28 pt add menu 7 pt in, 8 pt
+/// before the field; in Issues a toggle inside the field's trailing end shows only errors.
+final class NavigatorFilterBar: NSView {
+    private let field = FilterField()
+    private let fieldGlass = NSGlassEffectView()
+    private let addGlass = NSGlassEffectView()
+    private let onlyErrors = NSButton()
+    private let windowModel: WindowModel
+    private let project: ProjectModel
+    private var watch: Task<Void, Never>?
 
-    var body: some View {
-        @Bindable var navigator = project.navigator
-        HStack(spacing: 6) {
-            switch navigator.shown {
-            case .files:
-                Menu {
-                    ForEach([MenuCommand.fileNew, .fileNewFolder, .fileUpload], id: \.self) { command in
-                        Button(command.title) { window.perform(command, on: project) }
-                    }
-                } label: {
-                    Image(systemName: "plus").accessibilityLabel("Add")
-                }
-                .menuIndicator(.hidden)
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .fixedSize()
-                SearchField.filter($navigator.fileFilter)
-            case .outline: SearchField.filter($navigator.outlineFilter)
-            case .search: SearchField.filter($navigator.searchFilter)
-            case .issues:
-                SearchField(text: $navigator.issueFilter, prompt: String(localized: "Filter"), symbol: SearchField.filterSymbol,
-                            trailingRoom: Self.toggle)
-                .overlay(alignment: .trailing) {
-                    Toggle(isOn: Binding { !navigator.showsWarnings } set: { navigator.showsWarnings = !$0 }) {
-                        Label("Only Errors", systemImage: "exclamationmark.octagon")
-                    }
-                    .toggleStyle(.button)
-                    .buttonStyle(.borderless)
-                    .labelStyle(.iconOnly)
-                    .imageScale(.large)
-                    .help("Show only errors")
-                    .padding(.trailing, 7)
-                }
-            }
+    init(project: ProjectModel, window: WindowModel) {
+        (self.project, windowModel) = (project, window)
+        super.init(frame: .zero)
+        field.controlSize = .large
+        field.drawsBackground = false
+        field.placeholderString = String(localized: "Filter")
+        field.setAccessibilityLabel(String(localized: "Filter"))
+        (field.cell as? NSSearchFieldCell)?.searchButtonCell?.image = NSImage(systemSymbolName: SearchField.filterSymbol, accessibilityDescription: nil)
+        field.sendsSearchStringImmediately = true
+        field.target = self
+        field.action = #selector(filter)
+
+        onlyErrors.setButtonType(.pushOnPushOff)
+        onlyErrors.isBordered = false
+        onlyErrors.image = NSImage(systemSymbolName: "exclamationmark.octagon", accessibilityDescription: String(localized: "Only Errors"))
+        onlyErrors.alternateImage = NSImage(systemSymbolName: "exclamationmark.octagon.fill", accessibilityDescription: String(localized: "Only Errors"))
+        onlyErrors.toolTip = String(localized: "Show only errors")
+        onlyErrors.setAccessibilityLabel(String(localized: "Only Errors"))
+        onlyErrors.target = self
+        onlyErrors.action = #selector(toggleErrors)
+        let content = NSView()
+        content.addSubview(field)
+        content.addSubview(onlyErrors)
+        fieldGlass.contentView = content
+
+        let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: String(localized: "Add"))!,
+                           target: self, action: #selector(showAdd(_:)))
+        add.isBordered = false
+        add.setAccessibilityLabel(String(localized: "Add"))
+        addGlass.contentView = add
+
+        for glass in [addGlass, fieldGlass] {
+            glass.cornerRadius = Self.height / 2
+            glass.effectIsInteractive = true
+            addSubview(glass)
         }
-        .controlSize(.large)
-        .padding(7)
+        watch = track({ Shown(project.navigator) }) { [weak self] in self?.show($0) }
     }
 
-    private static let toggle: CGFloat = 24
+    required init?(coder: NSCoder) { fatalError() }
+
+    private nonisolated struct Shown: Equatable, Sendable {
+        let navigator: Navigator, text: String, onlyErrors: Bool
+
+        @MainActor init(_ model: NavigatorModel) {
+            (navigator, text, onlyErrors) = (model.shown, model[keyPath: model.shown.filter], !model.showsWarnings)
+        }
+    }
+
+    private func show(_ shown: Shown) {
+        if field.stringValue != shown.text, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true { field.stringValue = shown.text }
+        addGlass.isHidden = shown.navigator != .files
+        onlyErrors.isHidden = shown.navigator != .issues
+        onlyErrors.state = shown.onlyErrors ? .on : .off
+        (field.cell as? FilterField.Cell)?.room = onlyErrors.isHidden ? 0 : Self.toggleRoom
+        needsLayout = true
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.height + 2 * 8) }
+
+    override func layout() {
+        super.layout()
+        let y = (bounds.height - Self.height) / 2
+        addGlass.frame = NSRect(x: 7, y: y, width: Self.height, height: Self.height)
+        let minX = addGlass.isHidden ? 8 : addGlass.frame.maxX + 8
+        fieldGlass.frame = NSRect(x: minX, y: y, width: bounds.width - minX - 8, height: Self.height)
+        field.frame = fieldGlass.bounds
+        onlyErrors.frame = NSRect(x: fieldGlass.bounds.maxX - 7 - 17, y: fieldGlass.bounds.midY - 8.5, width: 17, height: 17)
+    }
+
+    @objc private func filter() { project.navigator[keyPath: project.navigator.shown.filter] = field.stringValue }
+
+    @objc private func toggleErrors() { project.navigator.showsWarnings = onlyErrors.state == .off }
+
+    @objc private func showAdd(_ button: NSButton) {
+        let menu = NSMenu()
+        for command in [MenuCommand.fileNew, .fileNewFolder, .fileUpload] {
+            let item = menu.addItem(withTitle: command.title, action: #selector(add(_:)), keyEquivalent: "")
+            (item.target, item.representedObject) = (self, command)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+    }
+
+    @objc private func add(_ item: NSMenuItem) {
+        if let command = item.representedObject as? MenuCommand { windowModel.perform(command, on: project) }
+    }
+
+    /// Xcode's large filter field and add menu, and the macOS UI Kit's large search field: 28 pt tall.
+    private static let height: CGFloat = 28
+    /// Xcode's field toggles: 17 pt, 7 pt from the field's end.
+    private static let toggleRoom: CGFloat = 7 + 17
 }
 
+/// Xcode's navigator filter field, a large DVTSearchField, laid out as it lays out: its symbol 15 pt square 6 pt in, its text
+/// from 22 pt, its clear button 17 pt square 6 pt from the end, before any room kept for toggles over its end.
+private final class FilterField: NSSearchField {
+    final class Cell: NSSearchFieldCell {
+        var room: CGFloat = 0
+
+        override func searchButtonRect(forBounds rect: NSRect) -> NSRect {
+            NSRect(x: rect.minX + 6, y: rect.midY - 7.5, width: 15, height: 15)
+        }
+
+        override func cancelButtonRect(forBounds rect: NSRect) -> NSRect {
+            NSRect(x: rect.maxX - room - 6 - 17, y: rect.midY - 8.5, width: 17, height: 17)
+        }
+
+        override func searchTextRect(forBounds rect: NSRect) -> NSRect {
+            NSRect(x: rect.minX + 22, y: rect.midY - 8, width: cancelButtonRect(forBounds: rect).minX - 6 - rect.minX - 22, height: 20)
+        }
+    }
+
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set {}
+    }
+}
+
+private extension Navigator {
+    var filter: ReferenceWritableKeyPath<NavigatorModel, String> {
+        switch self {
+        case .files: \.fileFilter
+        case .outline: \.outlineFilter
+        case .search: \.searchFilter
+        case .issues: \.issueFilter
+        }
+    }
+}
+
+private struct Chooser: NSViewRepresentable {
+    let project: ProjectModel
+
+    func makeNSView(context: Context) -> NavigatorChooser { NavigatorChooser(project: project) }
+    func updateNSView(_ view: NavigatorChooser, context: Context) {}
+}
+
+/// The sidebar as Xcode's navigator area: the shown navigator scrolls beneath the chooser at its top, softly, its rows
+/// starting 8 pt below it, as Xcode's do.
 struct NavigatorPane: View {
     let project: ProjectModel
     let field: FieldHandle
@@ -125,6 +244,8 @@ struct NavigatorPane: View {
         }
         .searching(project)
         .environment(\.sidebarRowSize, .small)
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .safeAreaBar(edge: .top, spacing: 0) { Chooser(project: project).controlSize(.large).padding(.horizontal, 7).padding(.bottom, 8) }
     }
 }
 
@@ -227,8 +348,11 @@ private struct IssueRow: View {
         Label {
             Text(item.message.text).lineLimit(place == project.chosenIssue ? nil : 3)
         } icon: {
-            Image(systemName: item.isError ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+            // Xcode's issue icons: an 18 pt image at the row's text size, where a sidebar row would draw its symbols larger.
+            Image(systemName: item.isError ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
                 .symbolRenderingMode(.multicolor)
+                .font(.body)
+                .frame(width: 18, height: 18)
         }
         .navigatorRow()
         .help([item.message.text, item.explain?.text].compactMap(\.self).joined(separator: "\n\n"))

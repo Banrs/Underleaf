@@ -20,7 +20,6 @@ struct SearchField: NSViewRepresentable {
     let prompt: String
     var symbol: String?
     var large = false
-    var trailingRoom: CGFloat = 0
     var handle: FieldHandle?
     var step: (@MainActor (Int) -> Void)?
     var move: (@MainActor (Int) -> Void)?
@@ -67,8 +66,7 @@ struct SearchField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSSearchField {
-        let view = RoomySearchField()
-        (view.cell as? RoomySearchField.Cell)?.room = trailingRoom
+        let view = NSSearchField()
         view.sendsSearchStringImmediately = true
         view.delegate = context.coordinator
         view.target = context.coordinator
@@ -106,25 +104,6 @@ struct SearchField: NSViewRepresentable {
             cell.searchMenuTemplate = menu
         }
     }
-}
-
-/// Keeps the text and the clear button clear of a control laid over the field's trailing end.
-final class RoomySearchField: NSSearchField {
-    final class Cell: NSSearchFieldCell {
-        var room: CGFloat = 0
-
-        override func searchTextRect(forBounds rect: NSRect) -> NSRect { super.searchTextRect(forBounds: rect.insetBy(trailing: room)) }
-        override func cancelButtonRect(forBounds rect: NSRect) -> NSRect { super.cancelButtonRect(forBounds: rect.insetBy(trailing: room)) }
-    }
-
-    override class var cellClass: AnyClass? {
-        get { Cell.self }
-        set {}
-    }
-}
-
-private extension NSRect {
-    func insetBy(trailing: CGFloat) -> NSRect { NSRect(x: minX, y: minY, width: width - trailing, height: height) }
 }
 
 final class FindPassingTextView: NSTextView {
