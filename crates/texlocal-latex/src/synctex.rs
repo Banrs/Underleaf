@@ -201,7 +201,6 @@ struct Reader {
     pending: Vec<Vec<u32>>,
     last_kern: Option<u32>,
     last_glue: Option<u32>,
-    form_depth: i32,
     ignored_forms: i32,
 }
 
@@ -251,7 +250,6 @@ impl SyncTex {
             pending: vec![Vec::new()],
             last_kern: None,
             last_glue: None,
-            form_depth: 0,
             ignored_forms: 0,
         };
         for line in lines {
@@ -261,6 +259,7 @@ impl SyncTex {
         }
         let mut s = reader.s;
         s.unlink_refs();
+        s.nodes.shrink_to_fit();
         Some(s)
     }
 
@@ -349,7 +348,7 @@ impl Reader {
                 self.form = None;
                 return true;
             }
-            b'>' if self.form.is_some() && self.parent == self.form && self.form_depth > 0 => {
+            b'>' if self.form.is_some() && self.parent == self.form => {
                 self.end_form();
                 return true;
             }
@@ -654,7 +653,6 @@ impl Reader {
         let Some((tag, _)) = number(&line[1..], 0) else {
             return;
         };
-        self.form_depth += 1;
         if self
             .form
             .is_some_and(|form| self.s.node(form).parent.is_some())
@@ -670,7 +668,6 @@ impl Reader {
 
     fn end_form(&mut self) {
         let form = self.form.expect("a form is open");
-        self.form_depth -= 1;
         if let Some(outer) = self.s.node(form).parent {
             self.s.nodes[form as usize].parent = None;
             (self.child, self.form, self.parent) = (Some(form), Some(outer), Some(outer));
@@ -984,7 +981,7 @@ impl SyncTex {
                     for other in hboxes.filter(|&other| self.contains(hit, other)) {
                         node = self.smallest(other, node);
                     }
-                    let node = self.deepest(hit, node)?;
+                    let node = self.deepest(hit, node, false).node?;
                     (self.closest_children(hit, node), node)
                 }
                 None => {
@@ -1130,51 +1127,21 @@ impl SyncTex {
         }
     }
 
-    fn deepest(&self, hit: Point, id: u32) -> Option<u32> {
-        self.node(id).child?;
-        for child in self.children(id) {
-            if let Some(deep) = self
-                .contains(hit, child)
-                .then(|| self.deepest(hit, child))
-                .flatten()
-            {
-                return Some(deep);
-            }
-        }
-        if self.node(id).kind == Kind::VBox {
-            let mut best = NOWHERE;
-            for child in self.children(id).filter(|&c| self.node(c).child.is_some()) {
-                let distance = self.distance(hit, child);
-                if distance <= best.distance {
-                    best = Near {
-                        node: Some(child),
-                        distance,
-                    };
-                }
-            }
-            if best.node.is_some() {
-                return best.node;
-            }
-        }
-        self.contains(hit, id).then_some(id)
-    }
-
-    fn deepest_anywhere(&self, hit: Point, id: u32) -> Near {
+    fn deepest(&self, hit: Point, id: u32, anywhere: bool) -> Near {
         if self.node(id).child.is_none() {
             return NOWHERE;
         }
-        if let Some(deep) = self
-            .children(id)
-            .map(|child| self.deepest_anywhere(hit, child))
-            .find(|deep| deep.node.is_some())
-        {
+        let near = self.children(id);
+        let near = near.filter(|&child| anywhere || self.contains(hit, child));
+        let mut deep = near.map(|child| self.deepest(hit, child, anywhere));
+        if let Some(deep) = deep.find(|deep| deep.node.is_some()) {
             return deep;
         }
         if self.node(id).kind == Kind::VBox {
             let mut best = NOWHERE;
             for child in self.children(id).filter(|&c| self.node(c).child.is_some()) {
                 let distance = self.distance(hit, child);
-                if distance < best.distance {
+                if distance < best.distance || (!anywhere && distance == best.distance) {
                     best = Near {
                         node: Some(child),
                         distance,
@@ -1248,7 +1215,7 @@ impl SyncTex {
         }
         for side in [&mut left, &mut right] {
             if let Some(node) = side.node {
-                let deep = self.deepest_anywhere(hit, node);
+                let deep = self.deepest(hit, node, true);
                 if deep.node.is_some() {
                     *side = deep;
                 }
