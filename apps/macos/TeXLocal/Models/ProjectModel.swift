@@ -49,7 +49,7 @@ final class ProjectModel {
     var openPath: String? { store.openFile?.path }
     var openKind: FileKind? { store.openFile?.kind }
     private var analysis: Analysis? { isLaTeX ? store.outline : nil }
-    var outline: [Heading] { analysis?.outline ?? [] }
+    private(set) var outline: [Heading] = []
     var outlineTree: [OutlineNode] { analysis?.tree ?? [] }
     var headingStyles: [HeadingStyle] { store.outline?.headingStyles ?? HeadingStyle.standard }
     var words: Int? { analysis?.words }
@@ -132,7 +132,9 @@ final class ProjectModel {
     var isLaTeX: Bool { openKind == .tex }
     var sourceToolsEnabled: Bool { isLaTeX && window?.showSource == true }
 
-    var headingCommand: String { outline.first { $0.file == openPath && $0.line == cursorLine }?.command ?? "" }
+    var headingCommand: String { outline.first { isOpenFile($0.file) && $0.line == cursorLine }?.command ?? "" }
+
+    func isOpenFile(_ path: String) -> Bool { openPath.map { path.caseInsensitiveCompare($0) == .orderedSame } ?? false }
     var editsText: Bool { openKind?.isText == true }
 
     var saveFailure: String? {
@@ -226,8 +228,12 @@ final class ProjectModel {
         switch section {
         case .project(let now):
             if let error = now.problem, error != problem { window?.report(String(localized: "Couldn’t Read the Project’s Settings"), error.text) }
-        case .lifecycle, .tree, .buildLog: break
-        case .openFile, .outline: findHeadings()
+        case .lifecycle, .buildLog: break
+        case .tree: tree.arrived()
+        case .openFile, .outline:
+            let now = analysis?.outline ?? []
+            if now != outline { outline = now }
+            findHeadings()
         case .documents(let documents):
             for document in documents {
                 guard let error = document.error, before.first(where: { $0.path == document.path })?.error == nil else { continue }
@@ -318,8 +324,7 @@ final class ProjectModel {
     }
 
     private func heading(at line: Int) -> Int? {
-        guard let openPath else { return nil }
-        return outline.lastIndex { $0.line <= line && $0.file.caseInsensitiveCompare(openPath) == .orderedSame }
+        outline.lastIndex { $0.line <= line && isOpenFile($0.file) }
     }
 
     func replaceAll() async {
