@@ -2,13 +2,18 @@ import AppKit
 import SwiftUI
 
 /// Find's header, laid out as Xcode's Find navigator lays out its own (IDEFindNavigatorQueryParametersController, read from its
-/// nib and measured in Xcode) from the controls Apple documents for each part: a row 2 pt under the chooser with a borderless
-/// Find or Replace pop-up and a borderless Aa toggle, gray off and accent on, the query field under it, whose menu holds Match
-/// Case and Whole Words, and in Replace the replacement field with Replace and Replace All push buttons at its end; then the
-/// count of results, centred in a 22 pt band. Fields and buttons are regular, 24 pt, with small button titles, as Xcode's are,
-/// and none is glass: Xcode's sit in a scroll edge's bar, and only the filter bar floats over the list.
+/// nib and code and measured in Xcode): a row 2 pt under the chooser with Xcode's breadcrumb, borderless pop-ups without arrows,
+/// an item off its first choice in the accent colour, a chevron after each that turns down under the pointer, and a borderless
+/// Aa toggle, regular and gray off, bold and accent on; the query field under it and, in Replace, the replacement field, each
+/// keeping its recents in its symbol's menu, with Replace and Replace All push buttons at its end; then the count of results,
+/// centred in a 22 pt band. Fields and buttons are regular, 24 pt, with small button titles, as Xcode's are, and none is glass:
+/// Xcode's sit in a scroll edge's bar, and only the filter bar floats over the list.
 final class FindHeader: NSView, NSSearchFieldDelegate {
     private let mode = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let criteria = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// The mark after each breadcrumb item: Xcode's chevron between them, a down chevron after the one under the pointer.
+    private let marks = [NSImageView(), NSImageView()]
+    private var hovered: NSPopUpButton?
     private let usages = NSTextField(labelWithString: "")
     private let matchCase = NSButton(title: "Aa", target: nil, action: nil)
     private let query = NavigatorField()
@@ -27,11 +32,23 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
         super.init(frame: .zero)
         let small = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         mode.addItems(withTitles: [String(localized: "Find"), String(localized: "Replace")])
-        mode.isBordered = false
-        mode.controlSize = .small
-        mode.font = small
+        criteria.addItems(withTitles: [String(localized: "Containing"), String(localized: "Matching Word")])
+        // A pop-up draws a choice as its menu closes but sends it only once the menu has faded, so each shows a title item set
+        // as the header lays out, rather than the chosen one in the old one's width.
+        for (pop, action) in [(mode, #selector(chooseMode)), (criteria, #selector(chooseCriteria))] {
+            pop.isBordered = false
+            (pop.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+            (pop.cell as? NSPopUpButtonCell)?.usesItemFromMenu = false
+            pop.controlSize = .small
+            pop.font = small
+            (pop.target, pop.action) = (self, action)
+        }
         mode.toolTip = String(localized: "Find or replace")
-        (mode.target, mode.action) = (self, #selector(chooseMode))
+        for mark in marks {
+            mark.contentTintColor = .secondaryLabelColor
+            mark.setAccessibilityElement(false)
+        }
+        criteria.toolTip = String(localized: "Match text anywhere, or only whole words")
 
         usages.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
         usages.lineBreakMode = .byTruncatingMiddle
@@ -39,7 +56,6 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
 
         matchCase.setButtonType(.pushOnPushOff)
         matchCase.isBordered = false
-        matchCase.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
         matchCase.toolTip = String(localized: "Match Case")
         matchCase.setAccessibilityLabel(String(localized: "Match Case"))
         (matchCase.target, matchCase.action) = (self, #selector(toggleCase))
@@ -55,7 +71,8 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
         query.setAccessibilityLabel(query.placeholderString)
         replacement.placeholderString = String(localized: "With")
         replacement.setAccessibilityLabel(String(localized: "Replace With"))
-        (replacement.cell as? NSSearchFieldCell)?.searchButtonCell = nil
+        query.keepRecents(as: "Find Queries")
+        replacement.keepRecents(as: "Replacements")
 
         // Neither is the default button, since Replace All can't be undone file by file.
         for (button, action) in [(replace, #selector(replaceChosen)), (replaceAll, #selector(replaceEvery))] {
@@ -68,7 +85,7 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
         count.font = small
         count.textColor = .secondaryLabelColor
         count.alignment = .center
-        for view in [mode, usages, matchCase, query, replacement, replace, replaceAll, count] { addSubview(view) }
+        for view in [mode, criteria, usages, matchCase, query, replacement, replace, replaceAll, count] + marks { addSubview(view) }
         field.field = query
         watch = track({ Shown(project) }) { [weak self] in self?.show($0) }
     }
@@ -101,11 +118,18 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
             where field.stringValue != text && (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
             field.stringValue = text
         }
-        mode.selectItem(at: shown.replacing ? 1 : 0)
+        // As in Xcode's breadcrumb, whose components use the accent colour only when they're off their first, default choice.
+        for (pop, index) in [(mode, shown.replacing ? 1 : 0), (criteria, shown.wholeWords ? 1 : 0)] {
+            pop.selectItem(at: index)
+            pop.contentTintColor = index == 0 ? nil : .controlAccentColor
+            (pop.cell as? NSPopUpButtonCell)?.menuItem = NSMenuItem(title: pop.titleOfSelectedItem ?? "", action: nil, keyEquivalent: "")
+        }
         usages.stringValue = shown.usages.map { String(localized: "Usages of \($0)") } ?? ""
-        (mode.isHidden, matchCase.isHidden, usages.isHidden) = (shown.usages != nil, shown.usages != nil, shown.usages == nil)
+        for view in [mode, criteria, matchCase] + marks { view.isHidden = shown.usages != nil }
+        usages.isHidden = shown.usages == nil
         matchCase.state = shown.matchCase ? .on : .off
         matchCase.contentTintColor = shown.matchCase ? .controlAccentColor : .secondaryLabelColor
+        matchCase.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: shown.matchCase ? .bold : .regular)
         for view in [replacement, replace, replaceAll] { view.isHidden = !shown.replacing }
         replace.isEnabled = shown.chosen
         // Replace All changes every match in the project, so it waits until the filter no longer hides any.
@@ -114,19 +138,8 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
             : String(localized: "Replace all search results")
         count.stringValue = String(AttributedString(localized: "^[\(shown.hits) result](inflect: true) in ^[\(shown.files) file](inflect: true)").characters)
         count.isHidden = shown.hits == 0
-        query.searchMenuTemplate = options(shown)
         if resized { invalidateIntrinsicContentSize() }
         needsLayout = true
-    }
-
-    private func options(_ shown: Shown) -> NSMenu {
-        let menu = NSMenu()
-        for (title, isOn, action) in [(String(localized: "Match Case"), shown.matchCase, #selector(toggleCase)),
-                                      (String(localized: "Whole Words"), shown.wholeWords, #selector(toggleWords))] {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            (item.target, item.state) = (self, isOn ? .on : .off)
-        }
-        return menu
     }
 
     override var isFlipped: Bool { true }
@@ -142,6 +155,18 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
         let width = bounds.width
         let pop = mode.intrinsicContentSize, aa = matchCase.intrinsicContentSize
         mode.frame = NSRect(x: 3, y: (Self.row - pop.height) / 2, width: pop.width, height: pop.height)
+        // Xcode's breadcrumb leaves 7 pt of ink before its chevron and 8 after; the pop-ups pad their titles by 3 and 6.
+        for (index, item) in [mode, criteria].enumerated() {
+            let mark = marks[index]
+            mark.image = item == hovered ? Self.down : index == 0 ? Self.forward : nil
+            if index > 0 {
+                let size = item.intrinsicContentSize
+                item.frame = NSRect(x: marks[index - 1].frame.maxX + 2, y: (Self.row - size.height) / 2, width: size.width, height: size.height)
+            }
+            let size = mark.image?.size ?? Self.forward.size
+            mark.frame = NSRect(x: item.frame.maxX + 1, y: (Self.row - size.height) / 2, width: size.width, height: size.height)
+        }
+        updateTrackingAreas()
         usages.frame = NSRect(x: 8, y: (Self.row - 14) / 2, width: width - 16, height: 14)
         matchCase.frame = NSRect(x: width - 7 - aa.width, y: (Self.row - aa.height) / 2, width: aa.width, height: aa.height)
         var y = Self.row + 2
@@ -159,9 +184,34 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
         count.frame = NSRect(x: 6, y: y + 5 + (Self.band - label) / 2, width: width - 12, height: label)
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        for item in [mode, criteria] {
+            addTrackingArea(NSTrackingArea(rect: item.frame, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self,
+                                           userInfo: ["item": item]))
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) { hover(event.trackingArea?.userInfo?["item"] as? NSPopUpButton) }
+    override func mouseExited(with event: NSEvent) { hover(nil) }
+
+    private func hover(_ item: NSPopUpButton?) {
+        hovered = item
+        needsLayout = true
+    }
+
+    private static let forward = mark("chevron.forward"), down = mark("chevron.down")
+
+    private static func mark(_ name: String) -> NSImage {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)!
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: NSFont.smallSystemFontSize, weight: .regular))!
+    }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard control === query, selector == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else { return false }
         let step = NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? -1 : 1
+        query.remember()
         if !project.search.step(step, in: project.navigator.filtered(project.search.groups ?? [])) { NSSound.beep() }
         return true
     }
@@ -172,9 +222,17 @@ final class FindHeader: NSView, NSSearchFieldDelegate {
 
     @objc private func chooseMode() { project.search.replacing = mode.indexOfSelectedItem == 1 }
     @objc private func toggleCase() { project.search.asked.matchCase.toggle() }
-    @objc private func toggleWords() { project.search.asked.wholeWords.toggle() }
-    @objc private func replaceChosen() { Task { await project.replaceChosen() } }
-    @objc private func replaceEvery() { Task { await project.replaceAll() } }
+    @objc private func chooseCriteria() { project.search.asked.wholeWords = criteria.indexOfSelectedItem == 1 }
+
+    @objc private func replaceChosen() {
+        replacement.remember()
+        Task { await project.replaceChosen() }
+    }
+
+    @objc private func replaceEvery() {
+        replacement.remember()
+        Task { await project.replaceAll() }
+    }
 
     /// The rows' heights: the mode row, regular fields and buttons, and Xcode's band for the count.
     private static let row: CGFloat = 20, field: CGFloat = 24, button: CGFloat = 24, band: CGFloat = 22
