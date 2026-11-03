@@ -50,15 +50,14 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
 
     /// The pages in view, by index, and the pixels per point they show at: what covers are drawn for.
     var coverPages: CoverPages {
-        guard let document, hasShownArea, !UserDefaults.standard.bool(forKey: "PDFCoversOff") else { return CoverPages() }
         let shown = shownRect
-        var indices: [Int] = []
-        for y in [shown.maxY - 1, shown.midY, shown.minY + 1] {
-            if let page = page(for: CGPoint(x: shown.midX, y: y), nearest: true), !indices.contains(document.index(for: page)) {
-                indices.append(document.index(for: page))
-            }
-        }
-        return CoverPages(indices: indices, scale: scaleFactor * (window?.backingScaleFactor ?? 2))
+        // Every page from the top of the shown area to its foot, as at a low zoom many show; not `visiblePages`, which
+        // lags a zoom or scroll (it held the first of the 7 pages in view right after a zoom to 10%).
+        guard let document, hasShownArea, !UserDefaults.standard.bool(forKey: "PDFCoversOff"),
+              let top = page(for: CGPoint(x: shown.midX, y: shown.maxY - 1), nearest: true),
+              let foot = page(for: CGPoint(x: shown.midX, y: shown.minY + 1), nearest: true) else { return CoverPages() }
+        let (first, last) = (document.index(for: top), document.index(for: foot))
+        return CoverPages(indices: Array(min(first, last)...max(first, last)), scale: scaleFactor * (window?.backingScaleFactor ?? 2))
     }
 
     /// Whole pages drawn off the main thread, on a document no other thread touches, to stand in for its pages while
@@ -95,6 +94,8 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         change()
         CATransaction.commit()
         self.covers = [:]
+        // PDFKit drew the last tile in view 7–13 ms after a swap and 12–18 ms after a live page (392-page test PDF, a 700 ×
+        // 900 pt pane at fit width and at 25%, the Mac otherwise idle), so 400 ms leaves room for a busy one.
         restart(&uncovering, after: .milliseconds(400)) { [weak self] in
             for case let overlay as PageOverlay in self?.overlays.objectEnumerator()?.allObjects ?? [] { overlay.uncover() }
         }
@@ -254,9 +255,11 @@ final class PageOverlay: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// The cover is the whole page, so it follows the overlay, which PDFKit trims by a fraction of a point after a page is
+    /// inserted in place (612 × 792 to 611.94 × 791.74 for a Letter page), rather than going.
     override func setFrameSize(_ newSize: NSSize) {
-        if newSize != frame.size { uncover() }
         super.setFrameSize(newSize)
+        drawing.frame = bounds
     }
 
     func cover(_ image: CGImage) {
