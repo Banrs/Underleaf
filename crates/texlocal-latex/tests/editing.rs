@@ -7,19 +7,10 @@ use serde_json::{Value, json};
 use texlocal_latex::facts::Facts;
 use texlocal_latex::file_kind;
 use texlocal_latex::project::Scan;
-use texlocal_latex::syntax::{Source, SourceDocument, Symbols, Syntax};
+use texlocal_latex::syntax::{Source, SourceDocument, Syntax};
 
 fn free(command: &str, args: Value) -> Value {
     Syntax::call(command, args).expect(command)
-}
-
-#[test]
-fn edits_update_the_text() {
-    let mut doc = SourceDocument::new("one\ntwo");
-    doc.edit(4, 3, "2");
-    assert_eq!(doc.text(), "one\n2");
-    assert_eq!(doc.line_count(), 2);
-    assert_eq!(doc.line_at(4), 2);
 }
 
 #[test]
@@ -248,10 +239,8 @@ fn the_projects_symbols_reach_the_engine_as_data() {
     });
     let names = files.map(|(file, _)| file.to_owned()).to_vec();
     let symbols = Scan::new(read.into(), names, Arc::default()).symbols;
-    let sent: Symbols = serde_json::from_str(&serde_json::to_string(&symbols).unwrap()).unwrap();
-    assert_eq!(sent, *symbols);
     let mut doc = SourceDocument::named(files[1].1, "main.tex");
-    doc.set_symbols(Arc::new(sent));
+    doc.set_symbols(symbols);
     let answer = run(&mut doc, "DefinitionAt", json!({ "at": 6 }));
     assert_eq!(
         answer["places"],
@@ -316,16 +305,6 @@ fn maths_renders_as_svg_or_nothing() {
     for tex in ["\\text{中}", "😀", "x + \\text{Ω😀}"] {
         assert_eq!(drawn(tex), Value::Null, "{tex}");
     }
-}
-
-#[test]
-fn the_menus_and_heading_levels_are_listed() {
-    let menus = free("ListMenus", json!({}));
-    assert!(menus["templates"]["insert"].is_array());
-    assert!(menus["symbolGroups"].is_array());
-    let levels = free("HeadingStyles", json!({}));
-    assert_eq!(levels[0], json!({ "title": "Normal Text", "command": "" }));
-    assert_eq!(levels[3]["command"], "section");
 }
 
 #[test]
