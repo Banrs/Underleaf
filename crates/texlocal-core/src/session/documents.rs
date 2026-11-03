@@ -94,6 +94,11 @@ impl Docs {
         Arc::clone(&self.shared)
     }
 
+    /// Each open document as the task about to run finds it, which it reads as it goes.
+    pub fn handles(&self) -> HashMap<String, Document> {
+        lock(&self.shared).clone()
+    }
+
     pub fn get_mut(&mut self, path: &str) -> Option<&mut Doc> {
         self.docs.get_mut(path)
     }
@@ -249,8 +254,7 @@ impl Actor {
     }
 
     fn touched(&mut self, path: &str, edit: Option<&TextEdit>) {
-        self.edits += 1;
-        self.last_edits.insert(path.to_owned(), self.edits);
+        self.builds.edited(Some(path));
         self.mark_outdated(Some(path));
         self.live_issues_edited(path, edit);
     }
