@@ -63,11 +63,9 @@ final class ProjectModel {
     private(set) var currentHeading: Int?
     @ObservationIgnored private var currentLine = 1
     @ObservationIgnored private var caretMoved = false
-    @ObservationIgnored private(set) var caret: (path: String, offset: Int)?
     var trail = Trail()
 
     private var root: URL? { store.project.map { URL(filePath: $0.root, directoryHint: .isDirectory) } }
-    @ObservationIgnored private var composingPath: String?
 
     var compiling: Bool { store.build?.compiling == true }
     var outdated: Bool { store.build?.outdated == true }
@@ -191,10 +189,7 @@ final class ProjectModel {
         initialLoadComplete = true
     }
 
-    func cursorMoved(to line: Int, column: Int, shownColumn: Int, caret offset: Int, in path: String?) {
-        let moved = caret?.path != path || caret?.offset != offset
-        caret = path.map { ($0, offset) }
-        if moved { liveCaret() }
+    func cursorMoved(to line: Int, column: Int, shownColumn: Int) {
         if shownColumn != self.shownColumn { self.shownColumn = shownColumn }
         guard line != cursorLine || column != cursorColumn else { return }
         (cursorLine, cursorColumn, currentLine) = (line, column, line)
@@ -262,12 +257,6 @@ final class ProjectModel {
         guard let opened = await alerting("Couldn’t Open “\(path.fileName)”", { try await session.call(Open(path: path)) }) ?? nil,
               opened == openPath, editsText else { return }
         views?.reveal(opened, line: line, column: column, length: length, atTop: atTop, focus: focus)
-    }
-
-    func composing(_ composing: Bool, in path: String?) {
-        guard let path = composing ? path : composingPath else { return }
-        composingPath = composing ? path : nil
-        session.send(Composing(path: path, composing: composing))
     }
 
     func url(_ path: String) -> URL? { root.map { $0.appending(path: path) } }

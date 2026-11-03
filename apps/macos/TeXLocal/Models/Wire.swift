@@ -290,14 +290,6 @@ nonisolated extension Completions {
     }
 }
 
-nonisolated struct Composing: SessionRequest {
-    typealias Reply = Done
-    static let command = "Composing"
-
-    var path: String
-    var composing: Bool
-}
-
 nonisolated struct CoreError: Decodable, Hashable, Sendable {
     var kind: ErrorKind
     var message: Message
@@ -880,14 +872,6 @@ nonisolated struct ListMenus: SyntaxRequest {
 nonisolated struct ListVersions: SessionRequest {
     typealias Reply = [Snapshot]
     static let command = "ListVersions"
-}
-
-nonisolated struct LiveCaret: SessionRequest {
-    typealias Reply = Done
-    static let command = "LiveCaret"
-
-    var path: String
-    var offset: Int
 }
 
 nonisolated struct LiveDocument: Decodable, Hashable, Sendable {

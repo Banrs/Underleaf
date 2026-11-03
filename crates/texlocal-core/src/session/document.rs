@@ -15,6 +15,7 @@ struct Text {
     source: SourceDocument,
     version: u64,
     closed: bool,
+    composing: bool,
 }
 
 struct Cell {
@@ -40,6 +41,7 @@ impl Document {
             source,
             version: 0,
             closed: false,
+            composing: false,
         });
         Self(Arc::new(Cell { id, text, tx, scan }))
     }
@@ -85,6 +87,24 @@ impl Document {
         held.version += 1;
         let (doc, version) = (self.0.id, held.version);
         let _ = self.0.tx.send(Msg::Edited { doc, version, edit });
+    }
+
+    pub fn select(&self, selection: TextRange, mirroring: bool) {
+        lock(&self.0.text).source.select(selection, mirroring);
+        let caret = selection.start as usize;
+        let _ = self.0.tx.send(Msg::Selected {
+            doc: self.0.id,
+            caret,
+        });
+    }
+
+    /// Marked text is being composed, which autosave waits out.
+    pub fn compose(&self, composing: bool) {
+        lock(&self.0.text).composing = composing;
+    }
+
+    pub(crate) fn composing(&self) -> bool {
+        lock(&self.0.text).composing
     }
 
     pub fn editable(&self) -> bool {

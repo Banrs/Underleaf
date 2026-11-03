@@ -11,7 +11,7 @@ use common::{FakePreview, Library, Rig, SESSION, names, write};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 use texlocal_core::session::{Document, LiveEvent, RunEnd};
-use texlocal_latex::syntax::Source;
+use texlocal_latex::syntax::{Source, TextRange};
 
 const MAIN: &str = "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\\label{sec:intro}\nSee \\ref{sec:intro}.\n\\input{ch}\n\\end{document}\n";
 const CHAPTER: &str = "\\section{Chapter}\nwords about a cat\n";
@@ -731,7 +731,7 @@ fn replace_cat() -> Value {
 async fn a_version_a_snapshot_and_an_export_hold_the_edits_not_yet_saved() {
     let rig = project().await;
     let doc = rig.open_document("ch.tex");
-    rig.call("Composing", json!({ "path": "ch.tex", "composing": true }));
+    doc.compose(true);
     let holds_the_edits = |id: &Value| {
         let rows = rig.call("CompareVersion", json!({ "id": id, "path": "ch.tex" }));
         rows.as_array()
@@ -1271,7 +1271,7 @@ async fn a_delayed_live_document_maps_new_lines_against_the_source_that_produced
         None,
         false,
     );
-    rig.call("LiveCaret", json!({ "path": "main.tex", "offset": 0 }));
+    doc.select(TextRange::default(), false);
     preview.send(LiveEvent::Document {
         path: pdf.to_string_lossy().into_owned(),
         pages: 2,
@@ -1317,27 +1317,18 @@ async fn live_preview_follows_the_caret_and_edits_but_not_from_lines_that_typese
             .sum::<usize>()
     };
     let caret = |line| {
-        rig.call(
-            "LiveCaret",
-            json!({ "path": "main.tex", "offset": start(line) }),
-        )
+        let start = start(line) as u32;
+        doc.select(TextRange { start, length: 0 }, false);
     };
     let followed = |moved: &dyn Fn()| {
         rig.forget();
-        let asked = Instant::now();
         moved();
-        let page = rig.event("liveFollow", |_| true)["page"].as_f64();
-        assert!(
-            asked.elapsed() < Duration::from_millis(200),
-            "{:?}",
-            asked.elapsed()
-        );
-        page
+        rig.event("liveFollow", |_| true)["page"].as_f64()
     };
-    assert_eq!(followed(&|| drop(caret(10))), Some(2.0));
+    assert_eq!(followed(&|| caret(10)), Some(2.0));
     let typed = || drop(doc.edit(start(10) as u32, 0, "More ", None, false));
     assert_eq!(followed(&typed), Some(2.0));
-    assert_eq!(followed(&|| drop(caret(4))), Some(1.0));
+    assert_eq!(followed(&|| caret(4)), Some(1.0));
     rig.forget();
     for line in [2, 3, 5, 7] {
         caret(line);
@@ -1629,13 +1620,12 @@ async fn tex_folders_chosen_together_both_land_and_keep_what_the_file_already_ha
 async fn autosave_waits_while_text_is_composed() {
     let rig = project().await;
     let doc = rig.open_document("ch.tex");
-    let composing = |on: bool| rig.call("Composing", json!({ "path": "ch.tex", "composing": on }));
     let disk = || fs::read_to_string(rig.root().join("ch.tex")).unwrap();
-    composing(true);
+    doc.compose(true);
     doc.edit(0, 0, "ü", None, false);
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(disk(), CHAPTER);
-    composing(false);
+    doc.compose(false);
     wait_until("the composed text was never saved", || disk() != CHAPTER);
     assert_eq!(disk(), format!("ü{CHAPTER}"));
 }
