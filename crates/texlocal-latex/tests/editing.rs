@@ -189,9 +189,16 @@ fn a_section_folds_to_the_next_heading() {
 }
 
 #[test]
-fn a_reference_leads_to_its_label() {
-    let mut doc = SourceDocument::new("\\label{a} \\ref{a}");
-    let answer = run(&mut doc, "DefinitionAt", json!({ "at": 15 }));
+fn a_reference_leads_to_its_label_once_a_scan_has_read_it() {
+    let text = "\\label{a} \\ref{a}";
+    let mut doc = SourceDocument::named(text, "main.tex");
+    let at = json!({ "at": 15 });
+    assert_eq!(run(&mut doc, "DefinitionAt", at.clone()), Value::Null);
+    let read = Arc::new(Facts::read(text, file_kind("main.tex")));
+    let files = vec!["main.tex".to_owned()];
+    let read = [(files[0].clone(), read)].into();
+    doc.set_symbols(Scan::new(read, files, Arc::default()).symbols);
+    let answer = run(&mut doc, "DefinitionAt", at);
     assert_eq!(answer["kind"], "label");
     assert_eq!(answer["places"][0]["column"], 7);
 }
@@ -204,12 +211,14 @@ fn the_symbol_under_the_caret_is_read_from_its_paragraph_alone() {
         "\\begin{verbatim}\nx\n\n\\ref{y}\n\\end{verbatim}\n",
         "\\begin{comment}\nx\n\n\\ref{y}\n\\end{comment}\n",
         "\\begin{verbatim}\n\n\\ref{y}\n\\end{verbatim}\n\\ref{z}",
+        "\\begin{verbatim}\n\n\\ref{y}\n\\end{verbatim}\\ref{z}",
+        "\\begin{verbatim}\n\n\\ref{y}\\end{verbatim}\\ref{z}",
     ] {
         let mut doc = SourceDocument::named(text, "main.tex");
         let whole = Facts::read(text, file_kind("main.tex"));
         for at in 0..=text.encode_utf16().count() as u32 {
             let read = doc
-                .symbol_at(&whole, at)
+                .symbol_in(&whole, 0, at)
                 .map(|(kind, name, _)| json!({ "kind": kind, "name": name }));
             let answer = run(&mut doc, "SymbolAt", json!({ "at": at }));
             assert_eq!(answer, read.unwrap_or_default(), "{text:?} at {at}");
