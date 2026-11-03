@@ -4,10 +4,10 @@ Last updated 2026-11-03. Any agent can pick up from here. Read `AGENTS.md` first
 
 ## Branches
 
-- **`rewrite/native`:** pull request #128. It holds the native rewrite since #127; see the pull request for its latest
-  CI run. Install it to try with `zsh tools/install-mac.sh --dev`, which installs "TeXLocal Dev" with its own bundle ID
-  and data. It now includes `rewrite/session-parts` (merged in 13cc6d20): the session actor runs as Core, Docs, Tree,
-  Builds and Live parts.
+- **`main`:** holds everything. The November issue batch (#127) and the native rewrite (#128, merged in fd45cf32,
+  including `rewrite/session-parts` from fd45cf32) reached it on 2026-11-04 as a fast-forward; their branches are
+  deleted. Install it to try with `zsh tools/install-mac.sh --dev`, which installs "TeXLocal Dev" with its own bundle
+  ID and data.
 
 ## Open decisions (the owner's)
 
@@ -29,7 +29,7 @@ Last updated 2026-11-03. Any agent can pick up from here. Read `AGENTS.md` first
 - **`aProjectOpenInAnotherWindowIsntMovedToTheTrash`** can't take a project back out of `~/.Trash` if it regresses,
   since the test never learns where it went. The other Trash tests do.
 - **`two_projects_compile_and_preview_at_once`** times out in CI's TeX check now and then (at 2aeaa68f, 5dee352d and
-  8b9b8c05, from about a dozen runs) and passes locally. Since 1cec5214 a timeout names the line in the test that waited.
+  8b9b8c05, from about a dozen runs) and passes locally. Since fd45cf32 a timeout names the line in the test that waited.
 - **The real-TeX tests** (`cargo test --no-fail-fast -p texlocal-core -- --ignored`) time out under heavy load (load
   average ~28), so run them alone. Their Live Preview tests need `TEXLOCAL_TEXPRESSO` set to a helper built after
   8e899bcb, such as `~/Applications/TeXLocal Dev.app/Contents/Helpers/texpresso`. The Nov 2 helper in
