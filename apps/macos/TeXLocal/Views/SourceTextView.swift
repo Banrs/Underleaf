@@ -73,16 +73,18 @@ final class SourceTextView: NSTextView, NSTextStorageDelegate, NSAccessibilityCu
 
     @discardableResult
     func apply(_ edits: [TextEdit], named name: String, selecting: [NSRange]? = nil) -> Bool {
-        guard !edits.isEmpty else { return false }
+        guard isEditable, document.editable, !edits.isEmpty else { return false }
         let selections = selecting ?? document.map(selectedRanges.map(\.rangeValue), through: edits)
         undoManager?.beginUndoGrouping()
         for edit in edits.reversed() where shouldChangeText(in: edit.range, replacementString: edit.text) {
             textStorage?.replaceCharacters(in: edit.range, with: edit.text)
-            didChangeText()
+            super.didChangeText()
         }
+        if !selections.isEmpty { setSelectedRanges(selections.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false) }
+        // The selections are set before mirroring, so the mirror's edits move them as typing's do.
+        mirror()
         undoManager?.setActionName(name)
         undoManager?.endUndoGrouping()
-        if !selections.isEmpty { setSelectedRanges(selections.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false) }
         scrollRangeToVisible(selectedRange())
         return true
     }
