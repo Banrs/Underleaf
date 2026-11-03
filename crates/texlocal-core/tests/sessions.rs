@@ -1385,12 +1385,15 @@ async fn a_live_output_claiming_more_than_was_sent_ends_the_preview_which_needs_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_error_is_placed_by_its_root_relative_name_with_the_main_file_in_a_folder() {
     let preview = Arc::new(FakePreview::default());
-    let files = [("sub/main.tex", MAIN), ("ch.tex", BROKEN)];
+    let files = [
+        ("sub/main.tex", MAIN),
+        ("ch.tex", BROKEN),
+        (".texlocal.json", r#"{"mainFile":"sub/main.tex"}"#),
+    ];
     let rig = Rig::previewing(&files, |_| {}, Arc::clone(&preview)).await;
-    let main = json!({ "patch": { "mainFile": "sub/main.tex" } });
-    rig.call("SetSettings", main);
-    rig.open_document("ch.tex");
+    // A later watcher read must not send a new source after this fake's only acknowledgement.
     rig.call("StartLive", json!({}));
+    rig.open_document("ch.tex");
     *preview.log.lock().unwrap() =
         "(sub/main.tex (ch.tex\n! Undefined control sequence.\nl.3 \\undefinedcommand\n".into();
     preview.send(LiveEvent::Synced(preview.revision()));
@@ -1730,4 +1733,116 @@ async fn a_folder_opened_in_place_keeps_its_own_build_folder_as_sources() {
         "main.tex",
     ];
     assert_eq!(zip_names(&dest), exported);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_file_restored_unchanged_releases_its_question_and_saves_the_edits() {
+    let rig = project().await;
+    let doc = rig.open_document("ch.tex");
+    let path = rig.root().join("ch.tex");
+    doc.edit(0, 0, "mine ", None, false).unwrap();
+    fs::remove_file(&path).unwrap();
+    asked(&rig, "ch.tex", "gone");
+    rig.section("tree", |tree| {
+        !names(tree, "path").contains(&"ch.tex".into())
+    });
+    rig.forget();
+
+    fs::write(&path, CHAPTER).unwrap();
+    rig.section("tree", |tree| {
+        names(tree, "path").contains(&"ch.tex".into())
+    });
+    assert_eq!(rig.call("Save", json!({ "reporting": true })), true);
+    rig.section("documents", |documents| {
+        documents.as_array().unwrap().iter().any(|doc| {
+            doc["path"] == "ch.tex" && doc["conflict"].is_null() && doc["asking"] == false
+        })
+    });
+    assert_eq!(fs::read_to_string(path).unwrap(), format!("mine {CHAPTER}"));
+    assert_eq!(rig.call("CloseProject", json!({})), true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_acknowledgement_keeps_the_shown_pdfs_source_snapshot() {
+    let preview = Arc::new(FakePreview::default());
+    let rig = Rig::previewing(&[("main.tex", PICTURED)], |_| {}, Arc::clone(&preview)).await;
+    let pdf = rig.library.path("live.pdf");
+    fs::write(pdf.with_extension("synctex"), PICTURED_SYNCTEX).unwrap();
+    let doc = rig.open_document("main.tex");
+    rig.call("StartLive", json!({}));
+    let typeset = preview.revision();
+    preview.send(LiveEvent::Document {
+        path: pdf.to_string_lossy().into_owned(),
+        pages: 2,
+        run: RunEnd::Complete,
+        changed: Vec::new(),
+        revision: typeset,
+    });
+    rig.event("liveDocument", |_| true);
+    doc.edit(0, 0, &"% comment\n".repeat(20), None, false);
+    wait_until("the edit reaches Live Preview", || {
+        preview.revision() > typeset
+    });
+    preview.send(LiveEvent::Synced(preview.revision()));
+    let moved = json!({ "file": "main.tex", "line": 30 });
+    assert_eq!(rig.call("SynctexForward", moved)["page"], 2.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_a_folder_leaves_nested_links_unread() {
+    let rig = project().await;
+    let folder = rig.library.path("Import");
+    let outside = rig.library.path("External");
+    write(&folder, &[("plot.png", "png")]);
+    write(&outside, &[("private.png", "private")]);
+    std::os::unix::fs::symlink(&outside, folder.join("linked")).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o0)).unwrap();
+    let asked = rig.send(
+        SESSION,
+        "ImportFiles",
+        json!({ "dir": "", "paths": [folder] }),
+    );
+    let imported = rig.reply(asked);
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(imported.unwrap()["existing"], json!([]));
+    assert_eq!(
+        fs::read(rig.root().join("Import/plot.png")).unwrap(),
+        b"png"
+    );
+    assert!(!rig.root().join("Import/linked").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_sources_reload_after_external_edits_and_retargeting_the_folder() {
+    let rig = Rig::open_with(&[("main.tex", MAIN)], |library| {
+        for (folder, text) in [("one", "first\n"), ("two", "second\n")] {
+            write(&library.path(folder), &[("ch.tex", text)]);
+        }
+        std::os::unix::fs::symlink(
+            library.path("one"),
+            library.project_root("P").join("shared"),
+        )
+        .unwrap();
+    })
+    .await;
+    let doc = rig.open_document("shared/ch.tex");
+    let written = rig.library.path("one/written");
+    fs::write(&written, "first edited\n").unwrap();
+    fs::rename(&written, rig.library.path("one/ch.tex")).unwrap();
+    take_reload(&rig, &doc);
+    assert_eq!(doc.with(|source| source.text()), "first edited\n");
+    rig.call("Save", json!({ "reporting": false }));
+
+    let next = rig.root().join(".next-link");
+    std::os::unix::fs::symlink(rig.library.path("two"), &next).unwrap();
+    fs::rename(next, rig.root().join("shared")).unwrap();
+    take_reload(&rig, &doc);
+    assert_eq!(doc.with(|source| source.text()), "second\n");
+    rig.call("Save", json!({ "reporting": false }));
+
+    let written = rig.library.path("two/written");
+    fs::write(&written, "second edited\n").unwrap();
+    fs::rename(&written, rig.library.path("two/ch.tex")).unwrap();
+    take_reload(&rig, &doc);
+    assert_eq!(doc.with(|source| source.text()), "second edited\n");
 }

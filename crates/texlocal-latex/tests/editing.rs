@@ -88,6 +88,17 @@ fn return_after_begin_closes_the_environment() {
 }
 
 #[test]
+fn return_after_begin_keeps_an_existing_end_beyond_the_mirroring_limit() {
+    let text = format!(
+        "\\begin{{itemize}}\n{}\\end{{itemize}}",
+        "word ".repeat(6000)
+    );
+    let mut doc = SourceDocument::new(&text);
+    let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(15) }));
+    assert_eq!(answer["edit"]["text"], "\n  ");
+}
+
+#[test]
 fn return_after_an_item_starts_another() {
     let mut doc = SourceDocument::new("\\begin{itemize}\n\\item one");
     let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(25) }));
@@ -201,6 +212,34 @@ fn a_reference_leads_to_its_label_once_a_scan_has_read_it() {
     let answer = run(&mut doc, "DefinitionAt", at);
     assert_eq!(answer["kind"], "label");
     assert_eq!(answer["places"][0]["column"], 7);
+}
+
+#[test]
+fn a_bibtex_cross_reference_after_a_blank_line_leads_to_its_parent() {
+    let text = "@book{child,
+  title={Child},
+
+  crossref={parent}
+}
+
+@book{parent, title={Parent}}";
+    let path = "refs.bib";
+    let mut doc = SourceDocument::named(text, path);
+    let read = Arc::new(Facts::read(text, file_kind(path)));
+    let files = vec![path.to_owned()];
+    let read = [(path.to_owned(), read)].into();
+    doc.set_symbols(Scan::new(read, files, Arc::default()).symbols);
+    let answer = run(
+        &mut doc,
+        "DefinitionAt",
+        json!({ "at": text.find("parent").unwrap() + 1 }),
+    );
+    assert_eq!(answer["kind"], "citation");
+    assert_eq!(answer["name"], "parent");
+    assert_eq!(
+        answer["places"],
+        json!([{ "file": path, "line": 7, "column": 6, "length": 6 }])
+    );
 }
 
 #[test]
