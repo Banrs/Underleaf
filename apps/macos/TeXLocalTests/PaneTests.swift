@@ -83,7 +83,7 @@ struct PaneTests {
         #expect(item.keyEquivalent == "s" && item.keyEquivalentModifierMask == [.command, .control])
     }
 
-    @Test func draggingTheBuildPanelShutOrOpenIsWhatTheProjectShows() throws {
+    @Test func theBuildPanelShownIsWhatItsSplitItemSaysHoweverItCollapsesAndFocusLeavesIt() throws {
         let defaults = TestDefaults()
         let (window, workspace) = open(defaults.window())
         defer { workspace.close(); window.close() }
@@ -91,13 +91,24 @@ struct PaneTests {
         let panel = try #require(area.splitViewItems.last)
         #expect(panel.isCollapsed && !workspace.project.panel.shown)
         panel.isCollapsed = false
-        workspace.dragged(workspace.columns.splitView)
-        #expect(!workspace.project.panel.shown)
-        workspace.dragged(area.splitView)
         #expect(workspace.project.panel.shown)
+        window.layoutIfNeeded()
+        let field = try #require(panel.bottomAlignedAccessoryViewControllers.first?.view.descendants(of: NSSearchField.self).first)
+        #expect(window.makeFirstResponder(field))
         panel.isCollapsed = true
-        workspace.dragged(area.splitView)
-        #expect(!workspace.project.panel.shown)
+        #expect(!workspace.project.panel.shown && window.firstResponder === workspace.pdf.view)
+    }
+
+    @Test func eachPaneAndTheBuildPanelEndInTheirOwnBarAndTheEditorScrollsBeneathIt() throws {
+        let defaults = TestDefaults()
+        let (window, workspace) = open(defaults.window())
+        defer { workspace.close(); window.close() }
+        let area = try #require(workspace.splitViewItems[1].viewController as? NSSplitViewController)
+        let items = workspace.columns.splitViewItems + [try #require(area.splitViewItems.last)]
+        let bars = try items.map { try #require($0.bottomAlignedAccessoryViewControllers.first) }
+        #expect(bars.count == 3 && bars.prefix(2).allSatisfy { $0.view.frame.height >= 20 })
+        workspace.view.layoutSubtreeIfNeeded()
+        #expect(workspace.views.editor.scrollView.safeAreaInsets.bottom >= bars[0].view.frame.height)
     }
 
     @Test func theSplitViewsKeepTheSidebarInspectorAndBuildPanelUnderTheirAutosaveNames() async throws {

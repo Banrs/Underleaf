@@ -21,6 +21,7 @@ final class WorkspaceController: ThinSplitViewController {
     private var quieting = 0
     private var quietScrollViews: [NSScrollView] = []
     private var watches: [Task<Void, Never>] = []
+    private var collapses: [NSKeyValueObservation] = []
 
     init(window: WindowModel, views: WorkspaceViews, size: CGSize) {
         self.window = window
@@ -40,10 +41,17 @@ final class WorkspaceController: ThinSplitViewController {
         buildSidebar()
         buildArea(size: size)
         addSplitViewItem(inspectorItem)
-        for item in [sidebarItem, sourceItem, pdfItem, panelItem, inspectorItem] {
-            item!.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        for item in splitItems {
+            item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         }
         watch()
+        collapses = splitItems.map { item in
+            let id = ObjectIdentifier(item)
+            return item.observe(\.isCollapsed, options: .prior) { [weak self] _, change in
+                let before = change.isPrior
+                MainActor.assumeIsolated { self?.collapse(id, before: before) }
+            }
+        }
         NotificationCenter.default.addObserver(toolbar, selector: #selector(WorkspaceToolbar.fit), name: NSView.frameDidChangeNotification, object: area.view)
     }
 
@@ -52,6 +60,7 @@ final class WorkspaceController: ThinSplitViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         inspectorMount.shown = !inspectorItem.isCollapsed
+        views.inspectorShown = !inspectorItem.isCollapsed
         if !panelItem.isCollapsed { project.panel.shown = true }
     }
 
@@ -68,11 +77,6 @@ final class WorkspaceController: ThinSplitViewController {
         let both = window.showSource && window.showPDF
         let area = both ? 2 * ColumnMetrics.paneMinimum + columns.splitView.dividerThickness : ColumnMetrics.paneMinimum
         if areaItem.minimumThickness != area { areaItem.minimumThickness = area }
-    }
-
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        if views.inspectorShown == inspectorItem.isCollapsed { views.inspectorShown.toggle() }
     }
 
     /// The width of the toolbar's middle section: the columns between the sidebar and the inspector.
@@ -114,30 +118,17 @@ final class WorkspaceController: ThinSplitViewController {
         pdfItem.addTopAlignedAccessoryViewController(pdfFind)
         columns.addSplitViewItem(sourceItem)
         columns.addSplitViewItem(pdfItem)
-        // The bar lies over an empty hard-edge accessory in each pane. One accessory across both panes has a hard pocket of
-        // no colour, resting at AppKit's gray (40 over the 30 editor in Dark, 253 over a 238 pane in Light) and no longer
-        // blurring the PDF once it has been hidden; a pane's own rests at the pane's colour, as Xcode's bar rests at its
-        // editor's (probed on 27.2).
-        for item in [sourceItem!, pdfItem!] {
-            let space = NSView()
-            space.heightAnchor.constraint(equalToConstant: BarMetrics.height).isActive = true
-            item.addBottomAlignedAccessoryViewController(accessory(space, edge: .hard))
+        for (item, side) in [(sourceItem!, StatusBar.Side.source), (pdfItem!, .pdf)] {
+            item.addBottomAlignedAccessoryViewController(accessory(hostingView(StatusBar(project: project, side: side))))
         }
-        let bar = hostingView(StatusBar(project: project))
-        bar.sizingOptions = []
-        bar.safeAreaRegions = []
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        columns.view.addSubview(bar)
-        NSLayoutConstraint.activate([bar.leadingAnchor.constraint(equalTo: columns.view.leadingAnchor),
-                                     bar.trailingAnchor.constraint(equalTo: columns.view.trailingAnchor),
-                                     bar.bottomAnchor.constraint(equalTo: columns.view.bottomAnchor),
-                                     bar.heightAnchor.constraint(equalToConstant: BarMetrics.height)])
+        area.columns = columns
 
         panelItem = NSSplitViewItem(viewController: host(BuildPanel(project: project), height: app.buildPanelHeight))
         panelItem.minimumThickness = ColumnMetrics.panelMinimum
         panelItem.holdingPriority = .defaultLow + 1
         panelItem.canCollapse = true
         panelItem.isCollapsed = true
+        panelItem.addBottomAlignedAccessoryViewController(accessory(hostingView(BuildPanelBar(project: project))))
         let columnsItem = NSSplitViewItem(viewController: columns)
         columnsItem.minimumThickness = 200
         area.addSplitViewItem(columnsItem)
@@ -151,7 +142,6 @@ final class WorkspaceController: ThinSplitViewController {
             inspectorMount.shown = true
             inspectorItem.viewController.view.layoutSubtreeIfNeeded()
         }
-        views.inspectorShown = inspectorItem.isCollapsed
         super.toggleInspector(sender)
     }
 
@@ -164,8 +154,23 @@ final class WorkspaceController: ThinSplitViewController {
         searchField.focus()
     }
 
-    func dragged(_ split: NSSplitView) {
-        if split === area.splitView, project.panel.shown == panelItem.isCollapsed { project.panel.shown.toggle() }
+    /// However an item collapses, by a drag, VoiceOver or a command, the models follow it, and the keyboard leaves it for a
+    /// pane still shown rather than falling to the window; its accessories lie beside its view, not in it.
+    private func collapse(_ id: ObjectIdentifier, before: Bool) {
+        guard let item = splitItems.first(where: { ObjectIdentifier($0) == id }) else { return }
+        guard before else {
+            if item === panelItem, project.panel.shown == item.isCollapsed { project.panel.shown.toggle() }
+            if item === inspectorItem { views.inspectorShown = !item.isCollapsed }
+            return
+        }
+        guard !item.isCollapsed, let window = view.window, let responder = window.firstResponder as? NSView,
+              ([item.viewController] + item.topAlignedAccessoryViewControllers + item.bottomAlignedAccessoryViewControllers)
+                .contains(where: { responder.isDescendant(of: $0.view) }) else { return }
+        if item !== sourceItem, !sourceItem.isCollapsed, views.editor.shown {
+            views.focusEditor()
+        } else {
+            window.makeFirstResponder(pdf.view)
+        }
     }
 
     private func host(_ content: some View, width: CGFloat = 0, height: CGFloat = 0, mount: Mount? = nil) -> NSViewController {
@@ -217,13 +222,6 @@ final class WorkspaceController: ThinSplitViewController {
             }
             quiet(false)
         }
-        if let responder = view.window?.firstResponder as? NSView {
-            if !window.showSource, responder.isDescendant(of: sourceItem.viewController.view) {
-                view.window?.makeFirstResponder(pdf.view)
-            } else if !window.showPDF, responder.isDescendant(of: pdfItem.viewController.view) {
-                views.focusEditor()
-            }
-        }
     }
 
     private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool, done: @escaping @MainActor () -> Void = {}) {
@@ -245,6 +243,7 @@ final class WorkspaceController: ThinSplitViewController {
     }
 
     private var splitViews: [NSSplitView] { [splitView, columns.splitView, area.splitView] }
+    private var splitItems: [NSSplitViewItem] { [sidebarItem, sourceItem, pdfItem, panelItem, inspectorItem] }
 
     func quiet(_ resizing: Bool) {
         quieting += resizing ? 1 : -1
@@ -293,6 +292,7 @@ final class WorkspaceController: ThinSplitViewController {
         if !panelItem.isCollapsed { keepPanelHeight() }
         for split in splitViews { split.autosaveName = nil }
         watches.forEach { $0.cancel() }
+        collapses = []
         toolbar.close()
     }
 
@@ -325,8 +325,14 @@ private struct Pane<Content: View>: View {
 /// The status bar's top edge drags the Logs panel's divider beneath it, opening the panel when it's collapsed, as dragging
 /// Xcode's debug bar does; only the edge, since a divider's rect takes clicks from the bar's buttons.
 private final class AreaSplitViewController: ThinSplitViewController {
+    weak var columns: NSSplitViewController?
+
     override func splitView(_ splitView: NSSplitView, additionalEffectiveRectOfDividerAt dividerIndex: Int) -> NSRect {
-        let line = splitView.arrangedSubviews[0].frame.maxY - BarMetrics.height
-        return NSRect(x: 0, y: line - 2, width: splitView.bounds.width, height: splitView.dividerThickness + 4)
+        let given = super.splitView(splitView, additionalEffectiveRectOfDividerAt: dividerIndex)
+        guard let bar = columns?.splitViewItems.first(where: { !$0.isCollapsed })?.bottomAlignedAccessoryViewControllers.first
+        else { return given }
+        let line = splitView.arrangedSubviews[0].frame.maxY - bar.view.frame.height
+        let edge = NSRect(x: 0, y: line - 2, width: splitView.bounds.width, height: splitView.dividerThickness + 4)
+        return given.isEmpty ? edge : given.union(edge)
     }
 }
