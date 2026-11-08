@@ -468,6 +468,7 @@ nonisolated struct ImportFiles: SessionRequest {
 
 nonisolated struct Imported: Decodable, Hashable, Sendable {
     var existing: [Clash]
+    var paths: [String]
 }
 
 nonisolated struct IncludeGraphics: SyntaxRequest {
@@ -905,6 +906,7 @@ nonisolated struct Open: SessionRequest {
 nonisolated struct OpenFile: Decodable, Hashable, Sendable {
     var path: String
     var kind: FileKind
+    var text: Bool
 }
 
 nonisolated struct OpenPath: LibraryRequest {
