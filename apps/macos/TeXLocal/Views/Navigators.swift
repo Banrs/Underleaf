@@ -90,7 +90,6 @@ final class NavigatorFilterBar: NSView {
         add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: String(localized: "Add"))
         (add.bezelStyle, add.borderShape, add.controlSize) = (.glass, .circle, .large)
         (add.target, add.action) = (self, #selector(showAdd(_:)))
-        add.setAccessibilityLabel(String(localized: "Add"))
         addSubview(add)
 
         fieldGlass.cornerRadius = Self.height / 2 - 1
@@ -220,10 +219,10 @@ final class FilterToggle: NSButton {
         isBordered = false
         // Shows the alternate image when on; by default a borderless one looks the same on and off.
         (cell as? NSButtonCell)?.showsStateBy = .contentsCellMask
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        alternateImage = NSImage(systemSymbolName: symbol + ".fill", accessibilityDescription: nil)
+        // VoiceOver reads the shown image's description: a label set on the button never reaches its cell.
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        alternateImage = NSImage(systemSymbolName: symbol + ".fill", accessibilityDescription: label)
         toolTip = help
-        setAccessibilityLabel(label)
     }
 
     required init?(coder: NSCoder) { fatalError() }
