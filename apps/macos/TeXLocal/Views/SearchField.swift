@@ -11,7 +11,7 @@ struct FilterField<Toggles: View>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            let symbol = Image(systemName: "line.3.horizontal.decrease.circle").fontWeight(.medium)
+            let symbol = Image(systemName: "line.3.horizontal.decrease.circle")
             if options.isEmpty {
                 symbol.foregroundStyle(.filterSymbol).accessibilityHidden(true)
             } else {
@@ -19,10 +19,11 @@ struct FilterField<Toggles: View>: View {
                     Section("Show") { ForEach(options.indices, id: \.self) { Toggle(options[$0].title, isOn: options[$0].isOn) } }
                 } label: {
                     // A plain menu button draws no indicator of its own.
-                    HStack(spacing: -1.5) {
+                    HStack(spacing: -1) {
                         symbol
                         Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
                     }
+                    .padding(.trailing, -1)
                     .foregroundStyle(.filterSymbol)
                     .accessibilityLabel("Filter Options")
                 }
@@ -50,7 +51,6 @@ struct FilterToggle: View {
     var body: some View {
         Toggle(label, systemImage: symbol, isOn: $isOn)
             .symbolVariant(isOn ? .fill : .none)
-            .fontWeight(.medium)
             .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.filterSymbol))
             .help(help)
     }
