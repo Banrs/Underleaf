@@ -1223,6 +1223,60 @@ async fn a_build_sends_its_sections_and_its_log_before_it_finishes_and_its_pdf_f
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_main_change_rejects_a_late_success_from_the_previous_target() {
+    let files = [
+        ("main.tex", MAIN),
+        ("ch.tex", CHAPTER),
+        ("build/ch.pdf", "pdf"),
+    ];
+    let rig = Rig::open_with(&files, |library| {
+        stub_tex(library);
+        let script = format!(
+            "{}{}",
+            LATEXMK.split_once("line=$(grep").unwrap().0,
+            r#"mkfifo "$out/$stem.log"
+echo $$ > "$out/$stem.pid"
+echo "./$main:3: Undefined control sequence."
+"#
+        );
+        program(&library.path("tex/bin/latexmk"), &script);
+    })
+    .await;
+    rig.section("outline", |o| !o.is_null());
+    rig.call("Compile", json!({}));
+    let build_dir = rig.root().join("build");
+    let pid = build_dir.join("main.pid");
+    wait_until("the old compiler exits before its log is read", || {
+        pid.exists() && !alive(&pid)
+    });
+    rig.forget();
+    rig.call("SetSettings", json!({ "patch": { "mainFile": "ch.tex" } }));
+    let pdf = rig.section("shownPdf", |_| true);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(build_dir.join("main.log"))
+        .unwrap();
+    let finished = rig.event("buildFinished", |_| true);
+    let said = rig.said();
+    let pid = build_dir.join("ch.pid");
+    wait_until(
+        "the replacement compiler exits before its log is read",
+        || pid.exists() && !alive(&pid),
+    );
+    rig.forget();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(build_dir.join("ch.log"))
+        .unwrap();
+    assert_eq!(rig.event("buildFinished", |_| true)["announce"], true);
+    assert!(pdf["path"].as_str().unwrap().ends_with("build/ch.pdf"));
+    assert!(!said.iter().any(|kind| kind == "build"));
+    assert_eq!(finished["announce"], false);
+    assert!(!said.iter().any(|kind| kind == "buildLog"));
+    assert_eq!(said.iter().filter(|kind| *kind == "shownPdf").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_builds_error_is_listed_and_marks_its_line_in_one_section() {
     let rig = Rig::open_with(&[("main.tex", BROKEN)], stub_tex).await;
     let doc = rig.open_document("main.tex");
@@ -1250,6 +1304,23 @@ async fn a_failed_builds_error_is_listed_and_marks_its_line_in_one_section() {
         (&edited["outdated"], &edited["lines"]),
         (&json!(true), &json!({}))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overflowing_edit_range_keeps_an_earlier_live_issue() {
+    let (rig, preview) = Rig::previewing(&[("main.tex", BROKEN)], |_| {}).await;
+    let doc = rig.open_document("main.tex");
+    rig.call("StartLive", json!({}));
+    *preview.log.lock().unwrap() =
+        "./main.tex:3: Undefined control sequence.\nl.3 \\undefinedcommand\n".into();
+    preview.typeset(Path::new("live.pdf"), 1, preview.revision());
+    rig.section("live", |l| l["lines"]["main.tex"][0]["line"] == 3);
+    rig.forget();
+    doc.edit(u32::MAX, 1, "", None, false);
+    doc.edit(0, 0, "% more\n", None, false);
+    rig.call("LiveLog", json!({ "shown": true }));
+    let live = rig.section("live", |_| true);
+    assert_eq!(live["lines"]["main.tex"][0]["line"], 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1311,6 +1382,61 @@ async fn a_delayed_live_document_maps_new_lines_against_the_source_that_produced
         "y": picture["v"].as_f64().unwrap() - picture["height"].as_f64().unwrap() / 2.0 });
     let back = rig.call("SynctexInverse", at);
     assert_eq!((&back["line"], &back["column"]), (&json!(7), &json!(0)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_for_a_superseded_pdf_is_dropped() {
+    let (rig, preview) = Rig::previewing(&[("main.tex", PICTURED)], |_| {}).await;
+    let [first, next] = ["first.pdf", "next.pdf"].map(|name| rig.library.path(name));
+    fs::write(first.with_extension("synctex"), PICTURED_SYNCTEX).unwrap();
+    let changed = PICTURED_SYNCTEX
+        .replace("{2\n", "{3\n")
+        .replace("}2\n", "}3\n");
+    fs::write(next.with_extension("synctex"), changed).unwrap();
+    let doc = rig.open_document("main.tex");
+    rig.call("StartLive", json!({}));
+    preview.typeset(&first, 2, preview.revision());
+    rig.event("liveDocument", |_| true);
+    rig.forget();
+    let start = PICTURED.find("Last paragraph.").unwrap();
+    doc.select(
+        TextRange {
+            start: start as u32,
+            length: 0,
+        },
+        false,
+    );
+    doc.with(|_| {
+        wait_until("the caret settles after the follow starts", || {
+            *preview.caret.lock().unwrap() == Some(start)
+        });
+        preview.typeset(&next, 3, preview.revision());
+        rig.event("liveDocument", |_| true);
+    });
+    assert_eq!(rig.event("liveFollow", |_| true)["page"], 3.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_live_source_maps_inverse_sync_against_its_saved_text() {
+    let (rig, preview) =
+        Rig::previewing(&[("main.tex", PICTURED), ("ch.tex", CHAPTER)], |_| {}).await;
+    let pdf = rig.library.path("live.pdf");
+    fs::write(pdf.with_extension("synctex"), PICTURED_SYNCTEX).unwrap();
+    let doc = rig.open_document("main.tex");
+    rig.call("StartLive", json!({}));
+    preview.typeset(&pdf, 2, preview.revision());
+    rig.event("liveDocument", |_| true);
+    let last = rig.call("SynctexForward", json!({ "file": "main.tex", "line": 10 }));
+    doc.edit(0, 0, &"% comment\n".repeat(20), None, false);
+    rig.open_document("ch.tex");
+    assert!(rig.sessions.document(SESSION, "main.tex").is_none());
+    let at = json!({ "page": last["page"], "x": last["h"].as_f64().unwrap() + 1.0,
+        "y": last["v"].as_f64().unwrap() - last["height"].as_f64().unwrap() / 2.0 });
+    let back = rig.call("SynctexInverse", at);
+    assert_eq!(
+        (&back["file"], &back["line"]),
+        (&json!("main.tex"), &json!(30))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1660,6 +1786,31 @@ async fn tex_folders_chosen_together_both_land_and_keep_what_the_file_already_ha
     let stored = read_json(&rig.library.path("state/.texlocal-app.json"));
     let expected = json!({ "later": true, "texDir": tex, "texpressoDir": texpresso });
     assert_eq!(stored, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overflowing_output_span_is_ignored() {
+    let rig = Rig::open_with(&[("main.tex", MAIN)], |library| {
+        let append = json!(["append", "out", u64::MAX, "x".repeat(131073)]);
+        let script = format!(
+            r#"#!/bin/sh
+echo '["live",4]'
+echo '["append","out",0,"kept"]'
+echo '{append}'
+echo '["page",0,"JVBER"]'
+while read -r _; do :; done
+"#
+        );
+        let texpresso = library.path("texpresso");
+        program(&texpresso.join("texpresso"), &script);
+        app_settings(library, json!({ "texpressoDir": texpresso }));
+    })
+    .await;
+    rig.call("StartLive", json!({}));
+    assert_eq!(rig.event("livePage", |_| true)["pdf"], "JVBER");
+    rig.forget();
+    rig.call("LiveLog", json!({ "shown": true }));
+    assert_eq!(rig.section("liveLog", |_| true), "kept");
 }
 
 #[tokio::test(flavor = "multi_thread")]
