@@ -58,7 +58,7 @@ Single-hit replacement checks current text.
 
 `MenuCommand` in `Commands.swift` supplies titles, shortcuts and an optional `EditorCommand` or `PDFAction`. Menus in
 `AppCommands.swift`, toolbar and context menus reach `WindowModel.perform(_:on:)`; `AppModel.isEnabled` is their shared
-rule. Menu-bar editing commands also require the source to have the keyboard.
+rule. `CommandItem` menu items and Inline Math also require the source to have the keyboard.
 
 Bold goes through `ProjectViews` to `SourceEditor.swift`, which asks `SourceDocument` for core edits and uses
 `SourceTextView.apply(_:named:)`. Compile sends a session request that saves before building; sections and the finished
@@ -217,6 +217,19 @@ The reviews kept these workarounds and measured choices; the commits record thei
 | PDF resize pinning, `lastPlace` and `pendingReveal` | Keeps the viewport stable and defers reveals until sized, including collapsed panes; `83192619`, `123f7bc7`, `2474a01f` |
 | `wordOnly` and `hideLinkBorders` | Quiet double-clicks need a matched word; hyperref boxes should not show; `cbfbb071`, `df039828` |
 | `markedBadBoxes` beside the view's marks | Build sections repeat; asking for areas again costs a core call; `b75203a0` |
+| Log's native text view inside the SwiftUI build panel | Keeps selection, copy, find and tail following; `3cd21d5a` |
+| Status bar's secondary resting ink | Hover and press promote it to primary; `83192619` |
+| Filter placeholder, symbol and off-toggle inks | Measured active/inactive glass treatment; `7d049148` |
+| Standard sidebar rows and Outline's extra 6 pt | Preserve native row sizing and align iconless headings; `a083766b`, `b5e509ec` |
+| Native two-line Settings and Inspector labels | Replaced forwarding initialisers with SwiftUI's own labels; `fc7d5d1f` |
+| Live rename remapping beside saved UI remapping | Keeps folder/fold changes made while the request waits; `e47188c9` |
+| Source restoration after a failed editor call | Recovers the core's copy from the shown text; `2b041a6e` |
+| SessionClient's owned tasks and late-reply checks | Closing cancels work and refuses late results; `0b23c1e9` |
+| Replace All's displayed query and options | Must act on the displayed search, which may trail the field; `96d27a1e` |
+| Announcement-only failures while an alert is up | Deliberate per-window presentation policy; `762f5d20`, `a9ebd24b` |
+| Completion's longest-detail measurement | Details truncate before commands and remain whole in help and VoiceOver; `a0d7ad89` |
+| Zoom's font-sized measurement and padding calculation | Keeps native sizing without label-driven movement; `5e97d6aa`, `a8899b51` |
+| File-drop URL validation before dropping | Filters files and chooses copy or move before accepting them; `6238052d` |
 
 ## Checking a change
 
