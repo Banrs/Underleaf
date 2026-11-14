@@ -1053,6 +1053,15 @@ async fn an_export_holds_the_sources_and_opens_as_a_new_project() {
         rig.call("ExportZip", json!({ "dest": inside, "forArxiv": false }));
     }
     assert_eq!(zip_names(&inside), ["ch.tex", "main.tex"]);
+
+    fs::remove_file(&inside).unwrap();
+    let alias = rig.library.path("Alias");
+    std::os::unix::fs::symlink(rig.root(), &alias).unwrap();
+    let dest = alias.join("Shared.zip");
+    for _ in 0..2 {
+        rig.call("ExportZip", json!({ "dest": dest, "forArxiv": false }));
+        assert_eq!(zip_names(&dest), ["ch.tex", "main.tex"]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2067,6 +2076,42 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
         rig.refuse("AddCitation", json!({ "entry": "<html>" })),
         ErrorKind::Invalid
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetched_citation_avoids_keys_typed_since_the_last_scan() {
+    let rig = Rig::open(&[
+        ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),
+        ("refs.bib", ""),
+    ])
+    .await;
+    rig.section("outline", |o| !o.is_null());
+    let doc = rig.open_document("refs.bib");
+    doc.edit(
+        0,
+        0,
+        "@book{lovelace1843notes,title={Existing}}",
+        None,
+        false,
+    )
+    .unwrap();
+    let added = rig.call(
+        "AddCitation",
+        json!({ "entry": "@misc{k,author={Ada Lovelace},title={Notes},year={1843}}" }),
+    );
+    assert_eq!(added["key"], "lovelace1843notesa");
+    let edit = &added["edits"]["edits"]["edits"][0];
+    doc.edit(
+        edit["start"].as_u64().unwrap() as u32,
+        0,
+        edit["text"].as_str().unwrap(),
+        None,
+        false,
+    )
+    .unwrap();
+    let bib = doc.with(|source| source.text());
+    assert_eq!(bib.matches("{lovelace1843notes,").count(), 1);
+    assert_eq!(bib.matches("{lovelace1843notesa,").count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
