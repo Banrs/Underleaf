@@ -11,10 +11,7 @@ final class HoverHelp {
     /// The key the pointer rests on, in the text view's coordinates.
     private var anchor: (range: NSRange, rect: NSRect)?
 
-    init(for text: SourceTextView) {
-        self.text = text
-        popover.behavior = .applicationDefined
-    }
+    init(for text: SourceTextView) { self.text = text }
 
     isolated deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 
