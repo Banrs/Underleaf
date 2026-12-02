@@ -530,28 +530,37 @@ fn unknown_commands_and_bad_arguments_are_refused() {
 
 #[test]
 fn maths_renders_as_svg_or_nothing() {
-    let svg = free(
-        "RenderMath",
-        json!({ "tex": "x^2", "display": false, "size": 13 }),
-    );
-    assert!(svg["svg"].as_str().unwrap().starts_with("<svg"));
-    assert!(svg["width"].as_f64().unwrap() > 0.0);
-    let broken = free(
-        "RenderMath",
-        json!({ "tex": "\\frac{", "display": false, "size": 13 }),
-    );
-    assert_eq!(broken, Value::Null);
     let drawn = |tex: &str| {
         free(
             "RenderMath",
             json!({ "tex": tex, "display": false, "size": 13 }),
         )
     };
-    assert!(drawn("\\alpha + \\text{é}")["svg"].is_string());
-    for tex in ["\\text{中}", "😀", "x + \\text{Ω😀}"] {
+    for tex in [
+        "x^2",
+        r"\alpha + \text{é}",
+        r"\ce{H2O}",
+        r"\pu{12 kg}",
+        r"x\tag*{A}",
+        r"x\tag*{$x^2$}",
+    ] {
+        let image = drawn(tex);
+        let svg = image["svg"].as_str().expect(tex);
+        assert!(svg.starts_with("<svg") && svg.contains("<path"), "{tex}");
+        assert!(!svg.contains("<text"), "{tex}");
+        assert!(image["width"].as_f64().unwrap() > 0.0, "{tex}");
+    }
+    assert_eq!(drawn(r"x\tag*{A}"), drawn(r"x\tag*{\text{A}}"));
+    for tex in [
+        "\\frac{",
+        "\\text{中}",
+        "😀",
+        "x + \\text{Ω😀}",
+        r"x\tag*{x^2}",
+    ] {
         assert_eq!(drawn(tex), Value::Null, "{tex}");
     }
-    for tag in [r"\tag{\text{A}}", r"\tag {\text{A}}"] {
+    for tag in [r"\tag{\text{A}}", r"\tag {\text{A}}", r"\tag{10}"] {
         let mut doc = SourceDocument::new(&format!("$x{tag}$"));
         let math = run(&mut doc, "MathAt", json!({ "caret": 1 }));
         let tex = math["tex"].as_str().unwrap();
@@ -586,6 +595,25 @@ fn maths_renders_as_svg_or_nothing() {
     let tex = math["tex"].as_str().unwrap();
     assert!(tex.contains("\\texlocal@optional"), "{tex}");
     assert!(sane(tex).is_some(), "{tex}");
+}
+
+#[test]
+fn the_tenth_equation_renders_like_an_explicit_ten() {
+    let first_nine = r"x\\".repeat(9);
+    let render = |tag: &str| {
+        let tex = format!(r"\begin{{gather}}{first_nine}x{tag}\end{{gather}}");
+        let image = free(
+            "RenderMath",
+            json!({ "tex": tex, "display": true, "size": 13 }),
+        );
+        image["svg"]
+            .as_str()
+            .expect("numbered equations")
+            .to_owned()
+    };
+    let numbered = render("");
+    assert_eq!(numbered, render(r"\tag{10}"));
+    assert_ne!(numbered, render(r"\tag{1}"));
 }
 
 #[test]
