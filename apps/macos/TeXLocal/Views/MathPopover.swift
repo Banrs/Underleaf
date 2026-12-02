@@ -9,7 +9,6 @@ final class MathPopover {
     private var rendering: Task<Void, Never>?
 
     init() {
-        popover.behavior = .applicationDefined
         popover.animates = false
         content.sizingOptions = .preferredContentSize
         popover.contentViewController = content
