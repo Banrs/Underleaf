@@ -17,7 +17,7 @@ TeXLocal runs no AI service, carries no token costs and sends nothing anywhere b
 ## 1. AI through MCP
 
 TeXLocal will run a local MCP server, so an agent the user already has can work on a project on their Mac. The server
-is in `texlocal-core`, over the requests it already answers.
+is in `texlocal-mcp`, over requests `texlocal-core` answers; `docs/mcp.md` has the design.
 
 - Claude Desktop, Claude Code and Codex connect to a local server. ChatGPT and Claude on the web only reach servers on
   the public internet, so they are left out rather than given a tunnel to the Mac.
