@@ -313,8 +313,11 @@ impl SourceDocument {
                 let found = moves.iter().find(|&&(start, end, _)| {
                     (start <= at && at < end) || (at == end && at == to && end == len)
                 });
-                let at = found.map_or(at, |&(start, _, first)| at - start + first);
-                // A line moved to the end has no newline, so one selected with it ends with the text.
+                let at = found
+                    .map_or(at, |&(start, _, first)| at - start + first)
+                    .min(len);
+                // A line moved to the end has no newline, so one selected with it, or a caret inside its CRLF, ends
+                // with the text.
                 span(at, (selection.length as usize).min(len.saturating_sub(at)))
             })
             .collect();

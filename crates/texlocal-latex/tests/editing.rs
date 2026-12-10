@@ -278,6 +278,18 @@ fn lines_move_duplicate_and_delete() {
 }
 
 #[test]
+fn a_caret_inside_a_crlf_moved_to_the_last_line_stays_inside_the_text() {
+    let mut doc = SourceDocument::new("one\r\ntwo");
+    let moved = run(
+        &mut doc,
+        "MoveLines",
+        json!({ "selections": [caret(4)], "up": false }),
+    );
+    assert_eq!(moved["edits"][0]["text"], "two\r\none");
+    assert_eq!(moved["selections"], json!([caret(8)]));
+}
+
+#[test]
 fn tab_indents_and_shift_tab_outdents_every_selected_line() {
     for (text, step, tabbed) in [("a\nb", 1, "  a\n  b"), ("    a\n\tb", -1, "  a\n  b")] {
         let mut doc = SourceDocument::new(text);
