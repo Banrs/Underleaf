@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use texlocal_core::agents::Agent;
+use texlocal_core::agents::AgentActivity::{Compiling, Working};
 use texlocal_core::session::{ProjectOpen, Sessions};
 
 use crate::text;
@@ -1333,6 +1334,9 @@ impl ServerHandler for Tools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // The menu bar shows what the agent is doing until the call is answered.
+        let building = request.name == "compile";
+        let _calling = (self.agent).calling(if building { Compiling } else { Working });
         // A cancelled call, or one whose client went away, stops waiting, on the app's question or on a build.
         let answer = tokio::select! {
             answer = self.call(&request, &context) => answer,

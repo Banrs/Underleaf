@@ -82,6 +82,16 @@ pub(crate) struct AgentInfo {
     folder: Option<String>,
     // Whether the app is asking the user whether to let it work on that project.
     asking: bool,
+    // What it is doing now, while a call it made is answered.
+    activity: Option<AgentActivity>,
+}
+
+// What an agent's calls in flight are doing: building, or anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivity {
+    Compiling,
+    Working,
 }
 
 pub(crate) struct Agents {
@@ -209,6 +219,8 @@ pub struct Agent {
     // Held while the connection is asked about a folder, so it is asked about one at a time and an answer is for the
     // folder shown.
     asking: tokio::sync::Mutex<()>,
+    // The calls in flight, each with what it does.
+    calls: Mutex<Vec<AgentActivity>>,
 }
 
 impl Service {
@@ -246,6 +258,7 @@ impl Service {
                 session: None,
                 folder: None,
                 asking: false,
+                activity: None,
             };
             held.connected.insert(id, info);
             id
@@ -257,6 +270,7 @@ impl Service {
             program: program.to_owned(),
             refused: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -332,6 +346,50 @@ impl Agent {
         // or its day ending applies at once.
         lock(&self.refused).insert(folder.to_owned());
         refusal()
+    }
+}
+
+impl Agent {
+    /// Counts a call as in flight until the guard is dropped, when it is answered or given up.
+    pub fn calling(&self, activity: AgentActivity) -> Calling<'_> {
+        self.calls(|calls| calls.push(activity));
+        Calling {
+            agent: self,
+            activity,
+        }
+    }
+
+    // Changes the calls in flight, and publishes what the agent is doing if that changed.
+    fn calls(&self, change: impl FnOnce(&mut Vec<AgentActivity>)) {
+        let changed = {
+            let mut held = lock(&self.service.agents.held);
+            let mut calls = lock(&self.calls);
+            change(&mut calls);
+            let activity = (calls.iter().copied()).min_by_key(|a| *a != AgentActivity::Compiling);
+            held.connected
+                .get_mut(&self.id)
+                .is_some_and(|agent| std::mem::replace(&mut agent.activity, activity) != activity)
+        };
+        if changed {
+            self.service.publish_agents();
+        }
+    }
+}
+
+/// A call in flight; see [`Agent::calling`].
+pub struct Calling<'a> {
+    agent: &'a Agent,
+    activity: AgentActivity,
+}
+
+impl Drop for Calling<'_> {
+    fn drop(&mut self) {
+        let activity = self.activity;
+        self.agent.calls(|calls| {
+            if let Some(at) = calls.iter().position(|a| *a == activity) {
+                calls.swap_remove(at);
+            }
+        });
     }
 }
 

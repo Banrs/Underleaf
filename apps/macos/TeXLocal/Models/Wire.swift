@@ -48,6 +48,10 @@ nonisolated enum AgentAccess: String, Codable, CaseIterable, Hashable, Sendable 
     case never, whileOpen, always
 }
 
+nonisolated enum AgentActivity: String, Decodable, CaseIterable, Hashable, Sendable {
+    case compiling, working
+}
+
 nonisolated struct AgentAddReference: SessionRequest {
     typealias Reply = AddedCitation
     static let command = "AgentAddReference"
@@ -120,6 +124,7 @@ nonisolated struct AgentInfo: Decodable, Hashable, Sendable {
     var session: UInt64?
     var folder: String?
     var asking: Bool
+    var activity: AgentActivity?
 }
 
 nonisolated struct AgentIssue: Decodable, Hashable, Sendable {

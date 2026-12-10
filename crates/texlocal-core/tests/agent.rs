@@ -5,6 +5,7 @@ use std::time::Duration;
 use common::{Rig, SESSION};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
+use texlocal_core::agents::AgentActivity;
 
 const MAIN: &str = "\\documentclass{article}
 \\begin{document}
@@ -273,6 +274,38 @@ async fn an_answer_for_a_day_lets_the_program_in_and_dont_allow_keeps_nothing() 
         serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"],
         Value::Null
     );
+}
+
+fn doing(program: &'static str, activity: Value) -> impl Fn(&Value) -> bool {
+    move |e: &Value| {
+        e["type"] == "library"
+            && e["value"]["type"] == "agents"
+            && (e["value"]["value"]["connected"].as_array().unwrap().iter())
+                .any(|agent| agent["program"] == program && agent["activity"] == activity)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_calls_show_what_it_is_doing_until_they_are_answered() {
+    let rig = project().await;
+    let agent = rig.library.service.connect_agent("claude");
+    rig.find(doing("claude", Value::Null));
+    rig.forget();
+    let working = agent.calling(AgentActivity::Working);
+    rig.find(doing("claude", json!("working")));
+    rig.forget();
+    let building = agent.calling(AgentActivity::Compiling);
+    rig.find(doing("claude", json!("compiling")));
+    rig.forget();
+    let also = agent.calling(AgentActivity::Working);
+    rig.listen(Duration::from_millis(200));
+    assert!(!rig.heard("library"), "{:?}", rig.said());
+    drop(building);
+    rig.find(doing("claude", json!("working")));
+    drop(also);
+    rig.forget();
+    drop(working);
+    rig.find(doing("claude", Value::Null));
 }
 
 fn asking_at(folder: &std::path::Path) -> impl Fn(&Value) -> bool {
