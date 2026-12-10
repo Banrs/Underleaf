@@ -765,6 +765,58 @@ async fn a_named_version_is_listed_compared_and_restored() {
     assert_eq!(empty, ErrorKind::Invalid);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_from_outside_keeps_the_files_before_and_after_it_as_versions() {
+    let rig = project().await;
+    let reasons = || {
+        let versions = rig.call("ListVersions", json!({}));
+        let reasons = versions.as_array().unwrap().iter();
+        let reasons = reasons.filter_map(|version| version["reason"].as_str().map(str::to_owned));
+        reasons.collect::<Vec<_>>()
+    };
+    // The session's own saves aren't from outside.
+    let doc = rig.open_document("ch.tex");
+    doc.edit(0, 0, "% typed\n", None, false);
+    rig.call("Save", json!({ "reporting": true }));
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(reasons().is_empty(), "{:?}", reasons());
+    fs::write(rig.root().join("main.tex"), "theirs\n").unwrap();
+    fs::write(rig.root().join("new.tex"), "added\n").unwrap();
+    // The state before it is kept, unless the latest version holds it already.
+    let latest = || rig.call("ListVersions", json!({}))[0]["reason"].clone();
+    wait_until("a version after the change", || latest() == "outside");
+    let versions = rig.call("ListVersions", json!({}));
+    let before = versions[1]["id"].clone();
+    let old = rig.call("CompareVersion", json!({ "id": before, "path": "ch.tex" }));
+    assert!(
+        old.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["type"] == "same"),
+        "{old}"
+    );
+    let changed = names(&versions[0]["changed"], "path");
+    assert_eq!(changed, ["main.tex", "new.tex"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_while_the_project_was_closed_is_kept_as_a_version_on_opening() {
+    let rig = project().await;
+    rig.call("SaveVersion", json!({ "name": "Draft" }));
+    rig.call("CloseProject", json!({}));
+    fs::write(rig.root().join("ch.tex"), "theirs\n").unwrap();
+    rig.call("OpenProject", json!({ "id": rig.id, "autoCompile": false }));
+    let reasons = || {
+        let versions = rig.call("ListVersions", json!({}));
+        let reasons = versions.as_array().unwrap().iter();
+        reasons
+            .map(|version| version["reason"].clone())
+            .collect::<Vec<_>>()
+    };
+    wait_until("a version of the change", || reasons().len() >= 2);
+    assert_eq!(reasons()[0], "whileClosed");
+}
+
 fn replace_cat() -> Value {
     json!({ "query": "cat", "replacement": "dog", "matchCase": false, "wholeWord": false })
 }

@@ -116,6 +116,7 @@ pub(crate) enum Timer {
     Disk,
     Log,
     Issues,
+    Outside,
 }
 
 impl Timer {
@@ -128,6 +129,7 @@ impl Timer {
             Self::Halting | Self::Issues => 1000,
             Self::Restart | Self::Disk => 180,
             Self::Log => 200,
+            Self::Outside => 3000,
         })
     }
 }
@@ -260,7 +262,7 @@ impl Actor {
         };
         actor.reopen(ui.file.clone());
         actor.publish_all(nodes);
-        actor.core.snapshot_soon();
+        actor.core.opened_history();
         Ok((actor, ui))
     }
 
@@ -394,6 +396,7 @@ impl Actor {
                 Timer::Disk => self.live.refresh_disk(cx, docs),
                 Timer::Log => self.live.publish_log(cx),
                 Timer::Issues => self.live.issues_settled(cx, docs, &self.tree),
+                Timer::Outside => cx.outside_settled(),
             }
         }
     }

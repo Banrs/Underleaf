@@ -314,6 +314,7 @@ impl Docs {
                     (doc.disk_text, doc.disk_stamp) = (Some(text), Some(stamp));
                     (doc.saved, doc.force, doc.error) = (version, false, None);
                     cx.after(Timer::Symbols);
+                    cx.wrote(Some(vec![path.to_owned()]));
                     cx.snapshot_soon();
                     Ok(true)
                 }

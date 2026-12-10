@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 use texlocal_latex::diff::{DiffLine, compare, edit_to};
 
-use super::actor::{Actor, Core};
+use super::actor::{Actor, Core, Timer};
 use super::edits::{DocumentEdits, ProjectEdits};
 use super::{Msg, Pending};
 use crate::messages;
@@ -32,6 +32,37 @@ impl Core {
     pub fn snapshot_soon(&self) {
         let project = self.project.clone();
         self.off_thread(move |history| history.take(&project, Taken::Auto), drop);
+    }
+
+    /// Notes the session's own writes, at `paths` or anywhere, so they aren't taken for changes from outside.
+    pub fn wrote(&self, paths: Option<Vec<String>>) {
+        let project = self.project.clone();
+        self.off_thread(
+            move |history| history.note(&project, paths.as_deref()),
+            drop,
+        );
+    }
+
+    /// On opening, keeps a version of what changed while the project was closed, then an automatic one.
+    pub fn opened_history(&self) {
+        let project = self.project.clone();
+        let opened = move |history: &History| {
+            let _ = history.opened(&project);
+            history.take(&project, Taken::Auto)
+        };
+        self.off_thread(opened, drop);
+    }
+
+    /// Looks for changes from outside TeXLocal once files changed on disk, and keeps the result once they are quiet.
+    pub fn changed_on_disk(&mut self) {
+        let project = self.project.clone();
+        self.off_thread(move |history| history.outside(&project), drop);
+        self.after(Timer::Outside);
+    }
+
+    pub fn outside_settled(&self) {
+        let project = self.project.clone();
+        self.off_thread(move |history| history.settled(&project), drop);
     }
 
     pub fn stop_history(&self) {
@@ -121,7 +152,10 @@ impl Actor {
                 actor.snapshots -= 1;
                 reply.send(match done {
                     Some(done) if actor.core.writes_history.load(Ordering::Acquire) => {
-                        done.and_then(|done| then(actor, done))
+                        let done = done.and_then(|done| then(actor, done));
+                        // What it wrote is TeXLocal's own.
+                        actor.core.wrote(None);
+                        done
                     }
                     _ => Err(super::stopped()),
                 });
