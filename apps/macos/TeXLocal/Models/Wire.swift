@@ -59,6 +59,27 @@ nonisolated struct AgentInfo: Decodable, Hashable, Sendable {
     var asking: Bool
 }
 
+nonisolated struct AgentIssue: Decodable, Hashable, Sendable {
+    var kind: AgentIssueKind
+    var from: AgentIssueFrom
+    var file: String?
+    var line: Int?
+    var message: String
+}
+
+nonisolated enum AgentIssueFrom: String, Decodable, CaseIterable, Hashable, Sendable {
+    case build, check
+}
+
+nonisolated enum AgentIssueKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case error, warning, badBox
+}
+
+nonisolated struct AgentIssues: Decodable, Hashable, Sendable {
+    var build: BuildSummary
+    var issues: [AgentIssue]
+}
+
 nonisolated struct AgentsState: Decodable, Hashable, Sendable {
     var access: AgentAccess
     var connected: [AgentInfo]
@@ -120,7 +141,7 @@ nonisolated struct BadBoxAreas: SessionRequest {
 }
 
 nonisolated struct BuildAndWait: SessionRequest {
-    typealias Reply = IssueList
+    typealias Reply = AgentIssues
     static let command = "BuildAndWait"
 }
 
@@ -637,22 +658,6 @@ nonisolated struct InverseLoc: Decodable, Hashable, Sendable {
     var column: Int?
 }
 
-nonisolated struct Issue: Decodable, Hashable, Sendable {
-    var kind: IssueKind
-    var from: IssueFrom
-    var file: String?
-    var line: Int?
-    var message: String
-}
-
-nonisolated enum IssueFrom: String, Decodable, CaseIterable, Hashable, Sendable {
-    case build, check
-}
-
-nonisolated enum IssueKind: String, Decodable, CaseIterable, Hashable, Sendable {
-    case error, warning, badBox
-}
-
 nonisolated struct IssueLine: Decodable, Hashable, Sendable {
     var line: Int
     var error: Bool
@@ -664,13 +669,8 @@ nonisolated struct IssueLine: Decodable, Hashable, Sendable {
     var index: Int?
 }
 
-nonisolated struct IssueList: Decodable, Hashable, Sendable {
-    var build: BuildSummary
-    var issues: [Issue]
-}
-
 nonisolated struct Issues: SessionRequest {
-    typealias Reply = IssueList
+    typealias Reply = AgentIssues
     static let command = "Issues"
 }
 
@@ -1542,7 +1542,7 @@ nonisolated enum Severity: String, Decodable, CaseIterable, Hashable, Sendable {
     case error, warning
 }
 
-nonisolated struct Shown: Decodable, Hashable, Sendable {
+nonisolated struct ShownFile: Decodable, Hashable, Sendable {
     var path: String
     var line: Int?
 }
@@ -1609,7 +1609,7 @@ nonisolated struct Summary: Decodable, Hashable, Sendable {
     var pdf: String?
     var build: BuildSummary
     var documents: [OpenDocument]
-    var shown: Shown?
+    var shown: ShownFile?
 }
 
 nonisolated struct Symbol: Decodable, Hashable, Sendable {

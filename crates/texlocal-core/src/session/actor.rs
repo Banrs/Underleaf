@@ -14,7 +14,7 @@ use texlocal_latex::wordmatch::{PdfHit, PdfPage};
 use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
-use super::agent::{FileText, HeadingList, IssueList, Summary};
+use super::agent::{AgentIssues, FileText, HeadingList, Summary};
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, ProjectEdits};
@@ -89,8 +89,8 @@ requests! {
         ProjectSummary {} -> Summary = Ok(actor.summary()),
         ReadText { path: RelPath, from: Option<u32>, to: Option<u32> } -> FileText
             => actor.read_text(path.0, from, to, pending),
-        Issues {} -> IssueList = Ok(actor.builds.issues()),
-        BuildAndWait {} -> IssueList => actor.build_and_wait(pending),
+        Issues {} -> AgentIssues = Ok(actor.builds.issues()),
+        BuildAndWait {} -> AgentIssues => actor.build_and_wait(pending),
         LabelIndex { name: Option<String> } -> Vec<Indexed> => actor.tree.indexed(SymbolKind::Label, name, pending),
         CitationIndex { key: Option<String> } -> Vec<Indexed>
             => actor.tree.indexed(SymbolKind::Citation, key, pending),

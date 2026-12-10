@@ -32,7 +32,7 @@ pub(crate) struct Summary {
     // The files open in the editor, and whether each has edits not yet saved.
     documents: Vec<OpenDocument>,
     // The file shown in the editor and the line its caret is on.
-    shown: Option<Shown>,
+    shown: Option<ShownFile>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -62,7 +62,7 @@ struct OpenDocument {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct Shown {
+struct ShownFile {
     path: String,
     line: Option<u32>,
 }
@@ -82,17 +82,17 @@ pub(crate) struct FileText {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct IssueList {
+pub(crate) struct AgentIssues {
     pub build: BuildSummary,
-    pub issues: Vec<Issue>,
+    pub issues: Vec<AgentIssue>,
 }
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Issue {
-    pub kind: IssueKind,
+pub(crate) struct AgentIssue {
+    pub kind: AgentIssueKind,
     // A build's log, or the project's own checks, which run as the sources change.
-    pub from: IssueFrom,
+    pub from: AgentIssueFrom,
     pub file: Option<String>,
     pub line: Option<u32>,
     pub message: String,
@@ -100,7 +100,7 @@ pub(crate) struct Issue {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum IssueKind {
+pub(crate) enum AgentIssueKind {
     Error,
     Warning,
     BadBox,
@@ -108,7 +108,7 @@ pub(crate) enum IssueKind {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum IssueFrom {
+pub(crate) enum AgentIssueFrom {
     Build,
     Check,
 }
@@ -145,7 +145,7 @@ impl Actor {
                 let doc = self.docs.get(&path)?;
                 Some(doc.doc.with(|source| source.line_at(*offset as u32)))
             });
-            Shown { path, line }
+            ShownFile { path, line }
         });
         Summary {
             name: self.core.project.name(),
@@ -191,7 +191,7 @@ impl Actor {
         });
     }
 
-    pub fn build_and_wait(&mut self, reply: Pending<IssueList>) {
+    pub fn build_and_wait(&mut self, reply: Pending<AgentIssues>) {
         if let Err(err) = self.compile(false) {
             return reply.send(Err(err));
         }

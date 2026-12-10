@@ -10,7 +10,9 @@ use texlocal_latex::message::Message;
 use texlocal_latex::syntax::TextRange;
 
 use super::actor::{Actor, Core, Later};
-use super::agent::{BuildSummary, Issue, IssueFrom, IssueKind, IssueList, LastBuild};
+use super::agent::{
+    AgentIssue, AgentIssueFrom, AgentIssueKind, AgentIssues, BuildSummary, LastBuild,
+};
 use super::documents::Docs;
 use super::state::SessionSection;
 use super::{Document, Msg, Pending};
@@ -120,7 +122,7 @@ pub(crate) struct Builds {
     cleaners: Vec<Pending<()>>,
     cleaning: bool,
     /// Agents waiting for the build they asked for, answered once no build is running or queued.
-    pub waiting: Vec<Pending<IssueList>>,
+    pub waiting: Vec<Pending<AgentIssues>>,
 }
 
 impl Builds {
@@ -350,11 +352,11 @@ impl Builds {
 
     /// The last build's errors, warnings and bad boxes, then the checks on lines the build didn't flag, as `publish`
     /// shows them.
-    pub fn issues(&self) -> IssueList {
+    pub fn issues(&self) -> AgentIssues {
         let place = |issue: &LogItem| (issue.file.clone(), issue.line);
         let built: HashSet<_> = self.built().map(place).collect();
-        let issue = |from: fn(&LogItem) -> IssueKind, came: fn() -> IssueFrom| {
-            move |item: &LogItem| Issue {
+        let issue = |from: fn(&LogItem) -> AgentIssueKind, came: fn() -> AgentIssueFrom| {
+            move |item: &LogItem| AgentIssue {
                 kind: from(item),
                 from: came(),
                 file: item.file.clone(),
@@ -363,24 +365,24 @@ impl Builds {
             }
         };
         let severity = |item: &LogItem| match item.kind {
-            Severity::Error => IssueKind::Error,
-            Severity::Warning => IssueKind::Warning,
+            Severity::Error => AgentIssueKind::Error,
+            Severity::Warning => AgentIssueKind::Warning,
         };
-        let mut issues: Vec<Issue> = self
+        let mut issues: Vec<AgentIssue> = self
             .built()
-            .map(issue(severity, || IssueFrom::Build))
+            .map(issue(severity, || AgentIssueFrom::Build))
             .collect();
         issues.extend(
             self.bad_boxes()
                 .iter()
-                .map(issue(|_| IssueKind::BadBox, || IssueFrom::Build)),
+                .map(issue(|_| AgentIssueKind::BadBox, || AgentIssueFrom::Build)),
         );
         let checks = self
             .checks
             .iter()
             .filter(|check| !built.contains(&place(check)));
-        issues.extend(checks.map(issue(severity, || IssueFrom::Check)));
-        IssueList {
+        issues.extend(checks.map(issue(severity, || AgentIssueFrom::Check)));
+        AgentIssues {
             build: self.summary(),
             issues,
         }
