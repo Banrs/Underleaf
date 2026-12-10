@@ -41,6 +41,8 @@ pub(crate) struct AgentCitation {
     pub file: String,
     // Whether the bibliography had the entry already.
     pub had: bool,
+    // The version saved before the entry was added, when one was.
+    pub version: Option<String>,
 }
 
 impl Actor {
@@ -69,6 +71,10 @@ impl Actor {
     fn applied(&mut self, edits: ProjectEdits) -> Result<AgentChange, CoreError> {
         let mut written = edits.written;
         if let Some(doc) = edits.edits {
+            // Planned against the editor's text while the disk has a newer one.
+            if self.docs.reloading(&doc.path) {
+                return Err(CoreError::conflict(messages::changed_meanwhile(&doc.path)));
+            }
             let open = self.docs.get(&doc.path).map(|open| open.doc.snapshot());
             let Some((text, _)) = open.filter(|(_, version)| *version == doc.version) else {
                 return Err(CoreError::conflict(messages::changed_meanwhile(&doc.path)));
@@ -90,7 +96,8 @@ impl Actor {
     /// The file's text as the editor has it once open documents are saved, or `None` when there's no such file.
     fn agent_text(&mut self, path: &str) -> Result<Option<String>, CoreError> {
         self.text_to_edit()?;
-        if let Some(doc) = self.docs.get(path) {
+        // Until the editor takes an earlier write, the disk has the newer text.
+        if let Some(doc) = self.docs.get(path).filter(|_| !self.docs.reloading(path)) {
             return Ok(Some(doc.doc.snapshot().0));
         }
         let abs = self.writable(path)?;
@@ -253,13 +260,15 @@ impl Actor {
     pub fn agent_add_reference(&mut self, id: &str, reply: Pending<AgentCitation>) {
         let finish = |actor: &mut Self, added: AddedCitation| {
             let had = added.edits.is_none();
-            if let Some(edits) = added.edits {
-                actor.applied(edits)?;
-            }
+            let version = match added.edits {
+                Some(edits) => actor.applied(edits)?.version,
+                None => None,
+            };
             Ok(AgentCitation {
                 key: added.key,
                 file: added.file,
                 had,
+                version,
             })
         };
         self.add_reference_then(id, Box::new(finish), reply);

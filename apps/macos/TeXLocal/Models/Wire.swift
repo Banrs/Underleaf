@@ -68,6 +68,7 @@ nonisolated struct AgentCitation: Decodable, Hashable, Sendable {
     var key: String
     var file: String
     var had: Bool
+    var version: String?
 }
 
 nonisolated struct AgentGrant: Decodable, Hashable, Sendable {

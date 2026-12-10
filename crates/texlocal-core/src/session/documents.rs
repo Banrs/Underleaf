@@ -261,6 +261,13 @@ impl Docs {
         docs.filter(|p| within(p, dir)).cloned().collect()
     }
 
+    /// Whether the document at `path` waits for the editor to take the disk's text, which is then the newer.
+    pub fn reloading(&self, path: &str) -> bool {
+        self.docs
+            .get(path)
+            .is_some_and(|doc| doc.reloading.is_some())
+    }
+
     pub fn dirty_paths(&self) -> Vec<String> {
         let docs = self.docs.values().filter(|doc| doc.dirty());
         docs.map(|doc| doc.path.clone()).collect()

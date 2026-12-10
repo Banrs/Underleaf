@@ -448,6 +448,14 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
     .await;
     assert!(ok(&moved).starts_with("Moved notes/todo.tex to figures/todo.tex."));
     assert!(app.root.join("figures/todo.tex").is_file());
+    // Nothing is made or moved out of the project through a link.
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), app.root.join("away")).unwrap();
+    let out = json!({ "from": "figures/todo.tex", "to": "away/todo.tex" });
+    assert!(refused(&call(&client, "move", out).await).contains("leads out of the project"));
+    let made = call(&client, "create_folder", json!({ "path": "away/new" })).await;
+    assert!(refused(&made).contains("leads out of the project"));
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     client.cancel().await.unwrap();
 }
 

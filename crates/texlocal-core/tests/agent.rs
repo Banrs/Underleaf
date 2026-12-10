@@ -435,3 +435,26 @@ async fn an_agents_edit_of_the_shown_document_reaches_the_editor_as_an_undoable_
     );
     assert!(rig.read("ch.tex").contains("\\ref{start}"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_edit_before_the_editor_takes_the_first_keeps_both() {
+    let rig = project().await;
+    let _doc = rig.open_document("main.tex");
+    let edit =
+        |old: &str, new: &str| json!({ "path": "main.tex", "old": old, "new": new, "all": false });
+    ask(&rig, "EditText", edit("Intro", "Opening")).await;
+    // The reload hasn't been applied in the editor: the disk is newer and is what an agent reads and edits.
+    ask(&rig, "EditText", edit("Opening", "Start")).await;
+    assert!(rig.read("main.tex").contains("\\section{Start}"));
+    let read = ask(
+        &rig,
+        "ReadText",
+        json!({ "path": "main.tex", "from": 3, "to": 3 }),
+    )
+    .await;
+    assert!(read["text"].as_str().unwrap().contains("Start"), "{read}");
+    let rename = json!({ "kind": "label", "from": "intro", "to": "start" });
+    let refused = rig.sessions.ask(SESSION, "AgentRename", rename).await;
+    assert_eq!(refused.unwrap_err().kind, ErrorKind::Conflict);
+    assert!(rig.read("main.tex").contains("\\section{Start}"));
+}

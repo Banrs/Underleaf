@@ -170,8 +170,10 @@ impl Actor {
         }
         let unsaved = self.docs.dirty_paths().contains(&path);
         let (root, docs) = (self.core.project.root.clone(), self.docs.handles());
+        // A document the editor hasn't yet taken the disk's text into is read from disk.
+        let in_editor = !self.docs.reloading(&path);
         reply.spawn(move || {
-            let text = match docs.get(&path) {
+            let text = match docs.get(&path).filter(|_| in_editor) {
                 Some(doc) => doc.snapshot().0,
                 None => {
                     let abs = paths::safe_path(&root, &path)?;

@@ -84,6 +84,14 @@ fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
+/// Whether a path made at `rel` stays in the project once the links on its way are followed.
+fn stays_inside(root: &Path, rel: &str) -> bool {
+    let root = real(root);
+    let mut path = root.join(rel);
+    while !path.exists() && path.pop() {}
+    real(&path).starts_with(&root)
+}
+
 // The arguments of each tool. Their doc comments are the descriptions the agent reads.
 
 #[derive(Deserialize, JsonSchema)]
@@ -614,7 +622,7 @@ impl Tools {
 
     /// Finds the project and waits until the agent is let in to it. Gives its session, and a note to say first when
     /// it is the only one open rather than the agent's own.
-    async fn on(&self, named: Option<String>) -> Result<(u64, Option<String>), Failed> {
+    async fn on(&self, named: Option<String>) -> Result<(ProjectOpen, Option<String>), Failed> {
         while self.sessions.open_projects().is_empty() && self.started.elapsed() < RESTORING {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -622,7 +630,7 @@ impl Tools {
         self.agent
             .allowed(project.session, &project.name, &real(&project.root))
             .await?;
-        Ok((project.session, note))
+        Ok((project, note))
     }
 
     async fn ask(&self, session: u64, command: &str, input: Value) -> Result<Value, Failed> {
@@ -643,6 +651,8 @@ impl Tools {
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Answer {
+        // Where a call makes a file or folder, checked once the project is known.
+        let mut made_at: Option<String> = None;
         let (project, ask) = match request.name.as_ref() {
             "projects" => {
                 args::<NoArgs>(request)?;
@@ -777,6 +787,7 @@ impl Tools {
             }
             "move" => {
                 let a: Move = args(request)?;
+                made_at = Some(a.to.clone());
                 let input = json!({ "from": a.from, "to": a.to });
                 (
                     a.project,
@@ -786,6 +797,7 @@ impl Tools {
             "create_folder" => {
                 let a: OnPath = args(request)?;
                 let path = a.path.trim_matches('/').to_owned();
+                made_at = Some(path.clone());
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
                 let input = json!({ "folder": folder, "name": name, "dir": true });
                 let show = move |v: Value| {
@@ -880,7 +892,11 @@ impl Tools {
                 return Err(unknown.into());
             }
         };
-        let (session, note) = self.on(project).await?;
+        let (project, note) = self.on(project).await?;
+        let session = project.session;
+        if let Some(to) = made_at.filter(|to| !stays_inside(&project.root, to)) {
+            return Err(format!("“{to}” leads out of the project through a link.").into());
+        }
         let (text, value) = match ask {
             Ask::Session(command, input, show) => show(self.ask(session, command, input).await?),
             Ask::Unless(command, input, show) => match self.ask(session, command, input).await? {

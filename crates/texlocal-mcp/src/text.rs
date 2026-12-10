@@ -528,7 +528,13 @@ pub(crate) fn reference(added: &Value) -> String {
     if added["had"] == true {
         format!("{file} has this reference already, as “{key}”: cite it with \\cite{{{key}}}.")
     } else {
-        format!("Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.")
+        let added_it = format!("Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.");
+        match added["version"].as_str() {
+            Some(id) => format!(
+                "{added_it}\nVersion {id} holds {file} as it was; restore_version undoes this."
+            ),
+            None => added_it,
+        }
     }
 }
 
