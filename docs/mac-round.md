@@ -102,3 +102,10 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   with an Anonymous checkbox, sending `ExportSubmission` (`dest`, `anonymous`). Show the answer's `warnings` (no
   `.bbl`: compile first; an input left as it is) and, for an anonymous one, its `findings` by file and line, each
   opening its line. The zip is written either way. Agree the picture first.
+- A grid for tables (roadmap step 4, core built). With the caret in a table, `TableAt` gives its columns (alignment,
+  any width, the spec as written), rules between them, rows with their cells (text and range, `\multicolumn` span) and
+  what lies between rows; `refused` says why a table stays as source, and the app then shows the source as it is.
+  Each edit is one change: `SetTableCell`, `InsertTableRow`, `DeleteTableRow`, `InsertTableColumn`,
+  `DeleteTableColumn`, `AlignTableColumn` (a `p{}` column loses its width) and `NextTableCell` for Tab and ⇧Tab. The
+  grid's look over the source, and how it opens and closes, are pictures to agree on screen first. Try it on tables
+  from real papers: booktabs, ruled, spanned, `tabularx` and `longtable`.

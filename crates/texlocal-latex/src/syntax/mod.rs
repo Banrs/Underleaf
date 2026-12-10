@@ -4,6 +4,7 @@ pub mod comments;
 mod complete;
 mod edit;
 mod folds;
+mod grid;
 pub(crate) mod headings;
 mod highlight;
 mod paste;

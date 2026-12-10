@@ -294,6 +294,15 @@ nonisolated struct AgentsState: Decodable, Hashable, Sendable {
     var grants: [AgentGrant]
 }
 
+nonisolated struct AlignTableColumn: SourceRequest {
+    typealias Reply = Change?
+    static let command = "AlignTableColumn"
+
+    var selection: TextRange
+    var column: Int
+    var align: ColumnAlign
+}
+
 nonisolated struct Analysis: Decodable, Hashable, Sendable {
     var tree: [OutlineNode]
     var words: Int
@@ -477,6 +486,10 @@ nonisolated struct CodeRanges: SourceRequest {
     var checker: Checker
 }
 
+nonisolated enum ColumnAlign: String, Codable, CaseIterable, Hashable, Sendable {
+    case left, center, right
+}
+
 nonisolated struct CommentAsTodo: SourceRequest {
     typealias Reply = Change?
     static let command = "CommentAsTodo"
@@ -593,6 +606,22 @@ nonisolated struct DeleteLines: SourceRequest {
     static let command = "DeleteLines"
 
     var selections: [TextRange]
+}
+
+nonisolated struct DeleteTableColumn: SourceRequest {
+    typealias Reply = Change?
+    static let command = "DeleteTableColumn"
+
+    var selection: TextRange
+    var column: Int
+}
+
+nonisolated struct DeleteTableRow: SourceRequest {
+    typealias Reply = Change?
+    static let command = "DeleteTableRow"
+
+    var selection: TextRange
+    var row: Int
 }
 
 nonisolated enum DiffLine: Decodable, Hashable, Sendable {
@@ -1023,6 +1052,24 @@ nonisolated struct InsertTab: SourceRequest {
     var step: Int
 }
 
+nonisolated struct InsertTableColumn: SourceRequest {
+    typealias Reply = Change?
+    static let command = "InsertTableColumn"
+
+    var selection: TextRange
+    var column: Int
+    var right: Bool
+}
+
+nonisolated struct InsertTableRow: SourceRequest {
+    typealias Reply = Change?
+    static let command = "InsertTableRow"
+
+    var selection: TextRange
+    var row: Int
+    var below: Bool
+}
+
 nonisolated struct Insertion: Decodable, Hashable, Sendable {
     var edit: TextEdit
     var caret: Int
@@ -1322,6 +1369,11 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noLabel = "no_label"
     case noCitation = "no_citation"
     case noFile = "no_file"
+    case tableColumnsUnread = "table_columns_unread"
+    case tableRowTooLong = "table_row_too_long"
+    case tableMultirow = "table_multirow"
+    case tableRowsMade = "table_rows_made"
+    case tableUnbalanced = "table_unbalanced"
     case sameWork = "same_work"
     case missingFields = "missing_fields"
     case missingFieldsDoi = "missing_fields_doi"
@@ -1540,6 +1592,14 @@ nonisolated struct MoveLines: SourceRequest {
 
     var selections: [TextRange]
     var up: Bool
+}
+
+nonisolated struct NextTableCell: SourceRequest {
+    typealias Reply = Change?
+    static let command = "NextTableCell"
+
+    var selection: TextRange
+    var step: Int
 }
 
 nonisolated struct Open: SessionRequest {
@@ -2075,6 +2135,16 @@ nonisolated struct SetSettings: SessionRequest {
     var patch: SettingsPatch
 }
 
+nonisolated struct SetTableCell: SourceRequest {
+    typealias Reply = Change?
+    static let command = "SetTableCell"
+
+    var selection: TextRange
+    var row: Int
+    var cell: Int
+    var text: String
+}
+
 nonisolated struct SetTexDir: LibraryRequest {
     typealias Reply = TexStatus
     static let command = "SetTexDir"
@@ -2251,6 +2321,42 @@ nonisolated struct SynctexMatch: SessionRequest {
 nonisolated struct Tabbing: Decodable, Hashable, Sendable {
     var field: TextRange?
     var edits: [TextEdit]
+}
+
+nonisolated struct TableAt: SourceRequest {
+    typealias Reply = TableGrid?
+    static let command = "TableAt"
+
+    var selection: TextRange
+}
+
+nonisolated struct TableGrid: Decodable, Hashable, Sendable {
+    var environment: String
+    var range: TextRange
+    var columns: [TableGridColumn]
+    var rules: [String]
+    var rows: [TableGridRow]
+    var after: [String]
+    var refused: Message?
+}
+
+nonisolated struct TableGridCell: Decodable, Hashable, Sendable {
+    var text: String
+    var range: TextRange
+    var columns: Int
+}
+
+nonisolated struct TableGridColumn: Decodable, Hashable, Sendable {
+    var align: ColumnAlign?
+    var width: String?
+    var spec: String
+}
+
+nonisolated struct TableGridRow: Decodable, Hashable, Sendable {
+    var before: [String]
+    var cells: [TableGridCell]
+    var end: String
+    var after: [String]
 }
 
 nonisolated struct Template: Decodable, Hashable, Sendable {

@@ -46,6 +46,11 @@ crate::messages! {
     no_label(name) = "No label “{name}” is defined.";
     no_citation(name) = "No citation “{name}” is defined.";
     no_file(name) = "No file “{name}” is in the project.";
+    table_columns_unread(text) = "The grid can't read the columns {text} sets out, so this table stays as source.";
+    table_row_too_long(row, columns) = "Row {row} has more cells than the table's {columns} columns, so this table stays as source.";
+    table_multirow = r"\multirow joins cells across rows, which the grid can't show, so this table stays as source.";
+    table_rows_made(command) = r"\{command} makes or marks rows the grid can't see, so this table stays as source.";
+    table_unbalanced = "A brace or environment in this table isn't closed inside it, so the grid can't tell where its cells end.";
 
     same_work(key, kept, line, file) = "“{key}” is the same work as “{kept}”, on line {line} of {file}.";
     missing_fields(kind, key, fields) = "The @{kind} “{key}” has no {fields}.";

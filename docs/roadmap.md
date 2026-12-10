@@ -105,9 +105,14 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 - A formatting bar for people who don't know the commands yet. Bold, italic, underline, headings, blocks, symbols and
   citations are menu commands today; the bar puts them where a newcomer looks, shows the style at the caret, and adds
   inserting a figure from a file and a table by rows and columns.
-- A grid for tables: with the caret in a `tabular`, type in cells, add and remove rows and columns, and set alignment.
-  It is written back in the table's own style with each cell's LaTeX untouched, and a table the grid can't fully read
-  stays as source.
+- A grid for tables (core built; the app's part is in `docs/mac-round.md`): with the caret in a `tabular`,
+  `tabular*`, `tabularx`, `array` or `longtable`, type in cells, add and remove rows and columns, set a column's
+  alignment, and move by cell, Tab in the last cell adding a row. It is written back in the table's own style (indent,
+  spacing around `&`, padding of the changed column, row ends) with each cell's LaTeX untouched, rules and spacing
+  between rows kept, and `\multicolumn` spans and `\cline`/`\cmidrule` ranges counted. A table the grid can't fully
+  read stays as source and says why: too many cells in a row, `\multirow`, a column spec it can't read, a brace or
+  environment left open, or rows made or marked by a command (`\input`, `\csvreader`, `\foreach`, a `longtable`'s
+  `\caption` or `\endhead`), so most long tables stay as source for now.
 - Not planned: a visual mode that hides markup, like Overleaf's or LyX's. It would be a second editor kept in step
   with the source, and the bar, the grid and the maths preview give a newcomer most of it.
 
