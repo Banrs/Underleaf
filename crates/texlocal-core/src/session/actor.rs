@@ -43,6 +43,7 @@ use crate::protocol::requests;
 use crate::service::{InSession, Service};
 use crate::settings::{self, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
+use crate::zipexport::ExportedSubmission;
 
 requests! {
     Session(actor: Actor, pending) {
@@ -100,6 +101,8 @@ requests! {
             = actor.import(&dir, &paths, conflict),
         ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(dest, for_arxiv, true, pending),
         ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, true, pending),
+        ExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
+            => actor.export_submission(dest, anonymous, true, pending),
         SetUiState { patch: UiPatch } -> () = actor.write_ui(patch),
         SynctexForward { file: RelPath, line: u32 } -> ForwardLoc => actor.synctex_forward(file.0, line, pending),
         SynctexInverse { page: f64, x: f64, y: f64, click: Option<PageClick> } -> InverseLoc
@@ -146,6 +149,8 @@ requests! {
         AgentPutBack { path: RelPath, trashed: PathBuf } -> () = actor.agent_put_back(&path.0, &trashed),
         AgentExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.agent_export(dest, for_arxiv, pending),
         AgentExportDocx { to: PathBuf } -> ExportedDocument => actor.agent_export_docx(to, pending),
+        AgentExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
+            => actor.agent_export_submission(dest, anonymous, pending),
         AgentChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.agent_changes_pdf(from, to, pending),
         AgentLookUp { path: RelPath, line: u32, column: u32 } -> Option<QuickHelp>
             => actor.agent_look_up(path.0, line, column, pending),

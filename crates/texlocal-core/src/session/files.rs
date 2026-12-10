@@ -12,7 +12,8 @@ use crate::messages;
 use crate::paths::{self, within};
 use crate::projects::{self, RenameResult};
 use crate::settings::{self, SettingsPatch, UiPatch};
-use crate::{CoreError, sys, zipexport};
+use crate::zipexport::{self, ExportedSubmission};
+use crate::{CoreError, sys};
 
 impl Actor {
     pub fn trash(&mut self, path: &str) -> Result<Option<PathBuf>, CoreError> {
@@ -128,6 +129,21 @@ impl Actor {
         }
         let project = self.core.project.clone();
         reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, replace));
+    }
+
+    /// Writes a copy for a journal to a zip at `dest`, replacing a file there only if `replace`.
+    pub fn export_submission(
+        &mut self,
+        dest: PathBuf,
+        anonymous: bool,
+        replace: bool,
+        reply: Pending<ExportedSubmission>,
+    ) {
+        if let Err(err) = self.docs.save_first(&mut self.core) {
+            return reply.send(Err(err));
+        }
+        let project = self.core.project.clone();
+        reply.spawn(move || zipexport::export_submission(&project, &dest, anonymous, replace));
     }
 
     /// Converts the project to a Word file at `to`, replacing a file there only if `replace`.

@@ -1217,6 +1217,66 @@ async fn an_arxiv_export_leaves_out_comment_threads_and_keeps_other_comments() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_submission_holds_the_flattened_main_file_without_comments_its_bbl_and_only_the_files_it_uses()
+ {
+    let main = "\\documentclass{article}\n% a comment\n\\usepackage{macros}\n\\graphicspath{{figures/}}\n\\author{Ada}\n\\begin{document}\n\\input{intro} % read in\n\\includegraphics{plot}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n";
+    let rig = Rig::open(&[
+        ("main.tex", main),
+        ("intro.tex", "\\section*{Acknowledgements}\n"),
+        ("macros.sty", ""),
+        ("figures/plot.png", "png"),
+        ("figures/unused.png", "png"),
+        ("refs.bib", ""),
+        ("notes.txt", ""),
+        (
+            "build/main.bbl",
+            "\\begin{thebibliography}{1}\n\\end{thebibliography}\n",
+        ),
+    ])
+    .await;
+    let dest = rig.library.path("submission.zip");
+    let exported = rig.call(
+        "ExportSubmission",
+        json!({ "dest": dest, "anonymous": true }),
+    );
+    let expected = [
+        "figures/plot.png",
+        "macros.sty",
+        "main.bbl",
+        "main.tex",
+        "refs.bib",
+    ];
+    assert_eq!(zip_names(&dest), expected);
+    assert_eq!(exported["warnings"], json!([]));
+    let found: Vec<(&str, u64)> = (exported["findings"].as_array().unwrap().iter())
+        .map(|finding| {
+            (
+                finding["file"].as_str().unwrap(),
+                finding["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [("main.tex", 5), ("intro.tex", 1)]);
+    let mut archive = zip::ZipArchive::new(fs::File::open(&dest).unwrap()).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("main.tex")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(!text.contains('%') && !text.contains("\\input"), "{text}");
+    assert!(text.contains("\\section*{Acknowledgements}"));
+
+    fs::remove_file(rig.root().join("build/main.bbl")).unwrap();
+    let exported = rig.call(
+        "ExportSubmission",
+        json!({ "dest": dest, "anonymous": false }),
+    );
+    assert_eq!(exported["warnings"][0]["id"], "no_bbl");
+    assert_eq!(exported["findings"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ui_state_is_written_to_the_state_folder_before_the_close_and_never_to_the_library() {
     let rig = project().await;
     let settings = rig.root().join(".texlocal.json");

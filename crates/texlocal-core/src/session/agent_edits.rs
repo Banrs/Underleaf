@@ -25,6 +25,7 @@ use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
 use crate::settings::{Engine, SettingsPatch};
+use crate::zipexport::ExportedSubmission;
 use crate::{CoreError, lf, lossy_string, messages, packages, sys};
 
 /// How long after an agent's last edit its next one goes without a version of its own, unless the person saved or the
@@ -386,6 +387,19 @@ impl Actor {
     pub fn agent_export_docx(&mut self, to: PathBuf, reply: Pending<ExportedDocument>) {
         match self.agent_destination(&to, "docx") {
             Ok(()) => self.export_docx(to, false, reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    /// Exports a copy for a journal, by the zip export's rules.
+    pub fn agent_export_submission(
+        &mut self,
+        dest: PathBuf,
+        anonymous: bool,
+        reply: Pending<ExportedSubmission>,
+    ) {
+        match self.agent_destination(&dest, "zip") {
+            Ok(()) => self.export_submission(dest, anonymous, false, reply),
             Err(err) => reply.send(Err(err)),
         }
     }

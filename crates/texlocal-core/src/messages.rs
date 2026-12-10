@@ -182,6 +182,8 @@ texlocal_latex::messages! {
     library_too_large(name) = "“{name}” is over 50 MB, more than a library of references holds.";
     no_references(name) = "“{name}” holds no references TeXLocal could read.";
     string_defined_otherwise(name) = "The library’s references use @string “{name}”, which the bibliography defines otherwise, so none were added. Rename one of them, then import again.";
+    no_bbl = "The last build left no .bbl, so the copy has no bibliography for the journal to typeset. Compile the project, then export again.";
+    input_left(name) = r"“{name}” is left to be read in as it is written, so the copy doesn’t hold it: it isn’t a file of the project, \import brings it in from a folder of its own, or it reads itself in.";
     no_latexdiff = "A PDF of what changed is made with latexdiff, which isn’t installed. It is TeX Live’s latexdiff package: install it, or run tlmgr install latexdiff.";
     version_without_main(path) = "That version has no “{path}”, the main file.";
     latexdiff_timed_out = "latexdiff took over five minutes, and was stopped.";

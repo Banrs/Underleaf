@@ -98,3 +98,7 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   `written` is false, show the `issues`: the first says in words why, and one with a fix (`latexdiff` missing offers
   `install:latexdiff.pl`) gets an Install button that sends `ApplyFix` and then tries again. Try it on a real revision,
   with a changed table and equation.
+- A copy for a journal (roadmap step 6, core built): File › Export › Export for Submission…, a save panel for a `.zip`
+  with an Anonymous checkbox, sending `ExportSubmission` (`dest`, `anonymous`). Show the answer's `warnings` (no
+  `.bbl`: compile first; an input left as it is) and, for an anonymous one, its `findings` by file and line, each
+  opening its line. The zip is written either way. Agree the picture first.

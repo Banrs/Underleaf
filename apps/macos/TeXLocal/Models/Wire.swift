@@ -120,6 +120,14 @@ nonisolated struct AgentExportDocx: SessionRequest {
     var to: String
 }
 
+nonisolated struct AgentExportSubmission: SessionRequest {
+    typealias Reply = ExportedSubmission
+    static let command = "AgentExportSubmission"
+
+    var dest: String
+    var anonymous: Bool
+}
+
 nonisolated struct AgentExportZip: SessionRequest {
     typealias Reply = Done
     static let command = "AgentExportZip"
@@ -291,6 +299,12 @@ nonisolated struct Analysis: Decodable, Hashable, Sendable {
     var words: Int
     var headingStyles: [HeadingStyle]
     var packages: [String]
+}
+
+nonisolated struct AnonymityFinding: Decodable, Hashable, Sendable {
+    var file: String
+    var line: Int
+    var message: Message
 }
 
 nonisolated struct AnswerAgent: LibraryRequest {
@@ -717,6 +731,14 @@ nonisolated struct ExportDocx: SessionRequest {
     var to: String
 }
 
+nonisolated struct ExportSubmission: SessionRequest {
+    typealias Reply = ExportedSubmission
+    static let command = "ExportSubmission"
+
+    var dest: String
+    var anonymous: Bool
+}
+
 nonisolated struct ExportZip: SessionRequest {
     typealias Reply = Done
     static let command = "ExportZip"
@@ -727,6 +749,12 @@ nonisolated struct ExportZip: SessionRequest {
 
 nonisolated struct ExportedDocument: Decodable, Hashable, Sendable {
     var warnings: [String]
+}
+
+nonisolated struct ExportedSubmission: Decodable, Hashable, Sendable {
+    var files: [String]
+    var warnings: [Message]
+    var findings: [AnonymityFinding]
 }
 
 nonisolated enum FileKind: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -1489,6 +1517,8 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case libraryTooLarge = "library_too_large"
     case noReferences = "no_references"
     case stringDefinedOtherwise = "string_defined_otherwise"
+    case noBbl = "no_bbl"
+    case inputLeft = "input_left"
     case noLatexdiff = "no_latexdiff"
     case versionWithoutMain = "version_without_main"
     case latexdiffTimedOut = "latexdiff_timed_out"
