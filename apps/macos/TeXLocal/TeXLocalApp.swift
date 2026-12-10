@@ -13,9 +13,11 @@ struct TeXLocalApp: App {
             SidebarCommands()
         }
         // Read here, so the scene follows it: the menu bar shows the agents while any is connected.
-        let connected = !(delegate.app.agents?.connected.isEmpty ?? true)
-        MenuBarExtra("TeXLocal Agents", systemImage: "point.3.connected.trianglepath.dotted", isInserted: .constant(connected)) {
+        let agents = delegate.app.agents?.connected ?? []
+        MenuBarExtra(isInserted: .constant(!agents.isEmpty)) {
             AgentMenu().environment(delegate.app)
+        } label: {
+            AgentMenuIcon(holding: agents.contains { $0.holding != nil })
         }
     }
 }

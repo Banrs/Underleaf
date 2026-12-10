@@ -6,11 +6,18 @@ nonisolated extension ProjectInfo: Identifiable {
 }
 
 nonisolated extension AgentInfo: Identifiable {
-    /// The program, the project it works on and whether TeXLocal is asking about it.
-    var title: String {
-        guard let project else { return program }
-        return asking ? "\(program) – asking to use “\(project)”" : "\(program) – \(project)"
+    /// What the agent is doing now, as the menu bar shows it under its name; none while it is idle.
+    var doing: String? {
+        if asking { return "Asking for Access" }
+        return switch activity {
+        case .compiling: "Compiling"
+        case .working: "Working"
+        case nil: nil
+        }
     }
+
+    /// The project the agent works on, once it is let in.
+    var holding: String? { asking ? nil : project }
 
     /// Whether the agent is asking about the project open in this session.
     func asks(about session: UInt64) -> Bool { asking && self.session == session }
