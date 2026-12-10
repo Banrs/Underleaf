@@ -6,7 +6,8 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::bib::{entries, field, fields, raw_fields, surnames};
+use crate::bib::{entries, field, fields, raw_fields, surnames, year};
+use crate::lookup::Candidate;
 use crate::percent_encoded;
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -16,12 +17,32 @@ pub struct CitationSource {
     pub accept: String,
 }
 
+// What identifies a paper, read from its PDF.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PdfReference {
+    // A DOI or arXiv identifier, as `AddReference` takes it.
+    pub id: Option<String>,
+    // The title its metadata gives, to find it by.
+    pub title: Option<String>,
+}
+
 static DOI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(10\.\d{4,9}/[^\s"<>]+)"#).unwrap());
 static ESCAPED_TWICE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"%25([0-9a-fA-F]{2})").unwrap());
 static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:arxiv:\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/)?(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?(?:\.pdf)?/?$").unwrap()
+});
+/// An identifier a paper gives for itself: arXiv's stamp, or a DOI marked as one.
+static OWN_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\barxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})|(?:doi\.org/|\bdoi:?\s*|digital object identifier:?\s*)10\.\d{4,9}/[^\s"<>]+"#).unwrap()
+});
+/// A title a program left in a PDF's metadata: a file's name or a placeholder.
+static NO_TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:untitled|microsoft word - .*|.*\.(?:tex|dvi|ps|pdf|docx?|odt|rtf|pages|indd))$",
+    )
+    .unwrap()
 });
 
 /// Where to fetch BibTeX for a DOI or an arXiv identifier, given bare or as a link.
@@ -65,6 +86,27 @@ pub fn citation_source(text: &str) -> Option<CitationSource> {
         url: format!("https://doi.org/{encoded}"),
         accept: "application/x-bibtex; charset=utf-8".into(),
     })
+}
+
+/// What a PDF gives to look the paper up by: an identifier marked as one on its first page, else on its second, else
+/// an arXiv identifier as its file's name, and the title its metadata gives. `text` is the pages' text, each ended by a
+/// form feed.
+pub fn pdf_reference(text: &str, title: Option<&str>, file_name: &str) -> PdfReference {
+    let marked = text
+        .split('\u{c}')
+        .take(2)
+        .find_map(|page| OWN_ID.find(page));
+    let id = match marked {
+        Some(marked) => citation_source(marked.as_str()),
+        None => citation_source(file_name),
+    };
+    let title = title
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && !NO_TITLE.is_match(title));
+    PdfReference {
+        id: id.map(|source| source.id),
+        title: title.map(str::to_owned),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -147,7 +189,8 @@ pub fn tidy(source: &str, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
     })
 }
 
-/// The key of an entry in `source` with the same DOI, ignoring case, or the same arXiv identifier, ignoring version.
+/// The key of an entry in `source` with the same DOI, ignoring case, in its `doi` field or its link, or the same arXiv
+/// identifier, ignoring version.
 pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Option<String> {
     let bare = |id: &str| {
         let id = id.trim().to_ascii_lowercase();
@@ -163,14 +206,30 @@ pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Opti
     entries(source).find_map(|(entry, body)| {
         let fields = fields(body);
         let field = |name: &str| field(&fields, name).map(|value| value.trim().to_owned());
+        let linked = field("url").and_then(|url| Some(DOI.find(&url)?.as_str().to_owned()));
         let same_doi = doi
-            .zip(field("doi"))
+            .zip(field("doi").or(linked))
             .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
         let same_eprint = eprint
             .zip(field("eprint"))
             .is_some_and(|(a, b)| bare(a) == bare(&b));
         (same_doi || same_eprint).then(|| entry[2].to_owned())
     })
+}
+
+/// The key of an entry in `source` for a reference found by words: one with its DOI, else one with the same title
+/// and year.
+pub fn entry_for(source: &str, found: &Candidate) -> Option<String> {
+    let title = ascii_word(&found.title);
+    let same = |body: &str| {
+        let fields = fields(body);
+        let year = year(&fields).and_then(|year| year.parse().ok());
+        let same_title = field(&fields, "title").is_some_and(|other| ascii_word(other) == title);
+        same_title && !title.is_empty() && year == found.year
+    };
+    let titled =
+        || entries(source).find_map(|(entry, body)| same(body).then(|| entry[2].to_owned()));
+    find_entry(source, Some(&found.id), None).or_else(titled)
 }
 
 const STOP_WORDS: [&str; 15] = [
@@ -374,5 +433,82 @@ mod tests {
             Some("old")
         );
         assert_eq!(find_entry(bib, Some("10.1/x"), Some("1111.11111")), None);
+        let linked = "@misc{gw, url = {https://doi.org/10.1103/PhysRevLett.116.061102}}";
+        assert_eq!(
+            find_entry(linked, Some("10.1103/physrevlett.116.061102"), None).as_deref(),
+            Some("gw")
+        );
+    }
+
+    #[test]
+    fn a_reference_found_by_words_is_in_the_bibliography_by_doi_or_by_title_and_year() {
+        let bib = "@article{gw, url = {https://doi.org/10.1103/PhysRevLett.116.061102}}\n\
+                   @inproceedings{vaswani, title = {Attention is {All} you Need}, year = {2017}}";
+        let found = |id: &str, title: &str, year| Candidate {
+            id: id.into(),
+            title: title.into(),
+            authors: Vec::new(),
+            year,
+            venue: None,
+            source: crate::lookup::Catalog::Crossref,
+        };
+        let gw = found("10.1103/PHYSREVLETT.116.061102", "Another title", None);
+        assert_eq!(entry_for(bib, &gw).as_deref(), Some("gw"));
+        let attention = found("10.1000/1", "Attention Is All You Need", Some(2017));
+        assert_eq!(entry_for(bib, &attention).as_deref(), Some("vaswani"));
+        let later = found("10.1000/1", "Attention Is All You Need", Some(2018));
+        assert_eq!(entry_for(bib, &later), None);
+    }
+
+    const PREPRINT: &str = "Provided proper attribution is provided, Google hereby grants permission to\n\
+        reproduce the tables and figures in this paper solely for use in journalistic or\nscholarly works.\n\n\
+        Attention Is All You Need\n\narXiv:1706.03762v7 [cs.CL] 2 Aug 2023\n\nAshish Vaswani\u{2217}\n\
+        Google Brain\navaswani@google.com\n\nAbstract\nThe dominant sequence transduction models are based on \
+        complex recurrent or\nconvolutional neural networks.\n\u{c}1 Introduction\nRecurrent neural networks, long \
+        short-term memory [13, doi:10.1162/neco.1997.9.8.1735]\n\u{c}";
+    const LETTER: &str = "PRL 116, 061102 (2016)\nPHYSICAL REVIEW LETTERS\nweek ending\n12 FEBRUARY 2016\n\n\
+        Observation of Gravitational Waves from a Binary Black Hole Merger\nB. P. Abbott et al.*\n\
+        (LIGO Scientific Collaboration and Virgo Collaboration)\n(Received 21 January 2016; published 11 February \
+        2016)\n\nOn September 14, 2015 at 09:50:45 UTC the two detectors [1] 10.1002/andp.19163540702 observed \
+        a transient\ngravitational-wave signal.\n\nDOI: 10.1103/PhysRevLett.116.061102\n\u{c}";
+
+    #[test]
+    fn a_pdf_gives_its_own_identifier_from_its_first_pages_or_its_file_name() {
+        let id = |text: &str, file: &str| pdf_reference(text, None, file).id;
+        assert_eq!(id(PREPRINT, "paper.pdf").as_deref(), Some("1706.03762"));
+        assert_eq!(
+            id(LETTER, "paper.pdf").as_deref(),
+            Some("10.1103/PhysRevLett.116.061102")
+        );
+        let elsevier = "Cell\nVolume 181, Issue 2, 16 April 2020, Pages 271-280.e8\n\
+                        Available online 5 March 2020, https://doi.org/10.1016/j.cell.2020.02.052.\n\u{c}";
+        assert_eq!(
+            id(elsevier, "1-s2.0-S0092867420302294-main.pdf").as_deref(),
+            Some("10.1016/j.cell.2020.02.052")
+        );
+        let cover =
+            "Downloaded from the repository\n\u{c}The DOI Handbook, doi:10.1000/182.\n\u{c}";
+        assert_eq!(id(cover, "handbook.pdf").as_deref(), Some("10.1000/182"));
+        let third = "\u{c}\u{c}doi:10.1000/182\n\u{c}";
+        assert_eq!(id(third, "2106.01234v2.pdf").as_deref(), Some("2106.01234"));
+        assert_eq!(id("Doing 10.1000/182 bare\u{c}", "paper.pdf"), None);
+    }
+
+    #[test]
+    fn a_pdfs_title_is_kept_unless_a_program_left_a_file_name_or_placeholder() {
+        let title = |title| pdf_reference("", Some(title), "paper.pdf").title;
+        assert_eq!(
+            title(" Attention Is All You Need ").as_deref(),
+            Some("Attention Is All You Need")
+        );
+        for left in [
+            "",
+            "Microsoft Word - draft.docx",
+            "main.tex",
+            "Untitled",
+            "paper.dvi",
+        ] {
+            assert_eq!(title(left), None, "{left}");
+        }
     }
 }

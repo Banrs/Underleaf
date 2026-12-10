@@ -1,0 +1,139 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "total-results": 5,
+  "items": [
+   {
+    "DOI": "10.1142/9789814699662_0011",
+    "title": [
+     "Observation of Gravitational Waves from a Binary Black Hole Merger"
+    ],
+    "author": [
+     {
+      "suffix": "et al.",
+      "given": "B. P.",
+      "family": "Abbott"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2017,
+       2,
+       5
+      ]
+     ]
+    },
+    "container-title": [
+     "Centennial of General Relativity"
+    ]
+   },
+   {
+    "DOI": "10.1109/mcse.2021.3059232",
+    "title": [
+     "Reproducing GW150914: The First Observation of Gravitational Waves From a Binary Black Hole Merger"
+    ],
+    "author": [
+     {
+      "given": "Duncan A.",
+      "family": "Brown"
+     },
+     {
+      "given": "Karan",
+      "family": "Vahi"
+     },
+     {
+      "given": "Michela",
+      "family": "Taufer"
+     },
+     {
+      "given": "Von",
+      "family": "Welch"
+     },
+     {
+      "given": "Ewa",
+      "family": "Deelman"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2021,
+       3,
+       1
+      ]
+     ]
+    },
+    "container-title": [
+     "Computing in Science &amp; Engineering"
+    ]
+   },
+   {
+    "DOI": "10.1103/physrevd.94.069903",
+    "title": [
+     "Publisher’s Note: Observing gravitational-wave transient GW150914 with minimal assumptions [Phys. Rev. D<b>93</b>, 122004 (2016)]"
+    ],
+    "author": [
+     {
+      "given": "B. P.",
+      "family": "Abbott"
+     },
+     {
+      "name": "LIGO Scientific Collaboration and Virgo Collaboration"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2016,
+       9,
+       22
+      ]
+     ]
+    },
+    "container-title": [
+     "Physical Review D"
+    ]
+   },
+   {
+    "DOI": "10.33915/etd.10269",
+    "title": [
+     "Development of Eccentric Black Hole Binary Searches in the LIGO and PTA Regimes"
+    ],
+    "author": [
+     {
+      "given": "Belinda D.",
+      "family": "Cheeseboro"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       null
+      ]
+     ]
+    }
+   },
+   {
+    "DOI": "10.1093/bib/bbag239",
+    "title": [
+     "Correction to: Attention is all you need: utilizing attention in AI-enabled drug discovery"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026,
+       3,
+       1
+      ]
+     ]
+    },
+    "container-title": [
+     "Briefings in Bioinformatics"
+    ]
+   }
+  ]
+ }
+}

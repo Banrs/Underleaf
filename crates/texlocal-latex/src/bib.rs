@@ -103,7 +103,7 @@ fn authors(fields: &[(String, String)], name: impl Fn(&str) -> Option<String>) -
         .collect()
 }
 
-fn year(fields: &[(String, String)]) -> Option<String> {
+pub(crate) fn year(fields: &[(String, String)]) -> Option<String> {
     let date = || field(fields, "date").and_then(|date| date.get(..4));
     field(fields, "year").or_else(date).and_then(plain_title)
 }

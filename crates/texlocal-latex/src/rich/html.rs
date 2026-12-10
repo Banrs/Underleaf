@@ -237,7 +237,7 @@ fn start_tag(tag: &str) -> (Element, bool, &str) {
 }
 
 /// Text with its character references replaced, those it doesn't know left as they are.
-fn decoded(text: &str) -> String {
+pub(crate) fn decoded(text: &str) -> String {
     let mut decoded = String::new();
     let mut rest = text;
     while let Some(at) = rest.find('&') {

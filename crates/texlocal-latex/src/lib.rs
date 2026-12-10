@@ -3,6 +3,7 @@ pub mod cite;
 pub mod diff;
 pub mod facts;
 pub mod logparse;
+pub mod lookup;
 pub mod message;
 pub mod messages;
 pub mod project;
