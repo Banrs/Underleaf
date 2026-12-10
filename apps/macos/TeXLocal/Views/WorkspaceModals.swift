@@ -63,7 +63,7 @@ struct WorkspaceModals: ViewModifier {
                 Button("Allow for 24 Hours") { window.app.answerAgent(agent.id, .allowForADay) }
                 Button("Don’t Allow", role: .cancel) { window.app.answerAgent(agent.id, .dontAllow) }
             } message: { agent in
-                Text("“\(agent.program)” is asking to read this project as you edit it, and to compile it. You can change who may use TeXLocal in Settings › Agents.")
+                Text("“\(agent.program)” is asking to read, edit and compile this project. History keeps a version before its edits. You can change who may use TeXLocal in Settings › Agents.")
             }
             .alert("Close “\(project.name)” Without Saving?", item: Binding(get: { project.askingToDiscard }, set: { _ in })) { _ in
                 Button("Close Without Saving", role: .destructive) { project.answerDiscard(true) }

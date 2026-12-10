@@ -35,7 +35,7 @@ struct AgentSettings: View {
                     Text("Never").tag(AgentAccess.never)
                 } label: {
                     Text("Allow Agents to Use TeXLocal")
-                    Text("Agents such as Claude Code and Codex can read your open projects as you edit them, and compile them. TeXLocal asks before an agent first uses a project. With Always, an agent can open TeXLocal.")
+                    Text("Agents such as Claude Code and Codex can read, edit and compile your open projects. TeXLocal asks before an agent first uses a project, and keeps a version before an agent’s edits. With Always, an agent can open TeXLocal.")
                 }
             }
             Section {
