@@ -498,6 +498,142 @@
         }
       },
       {
+        "name": "comments",
+        "description": "Lists the comments written in the project's LaTeX files, a thread at a time: where it is, the line it is about, and each entry with who wrote it and when. A comment is a line of the source, such as `% NOTE(Ada, 2026-12-10): Is this the right citation?`, with `% REPLY(…)` lines under it, written above what it is about, so co-authors see it in TeXLocal, on Overleaf and in Git; `% TODO:` and `% FIXME:` lines are threads too. When a comment asks for a change, make it, then reply to the comment or resolve it as the person asked.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "One file to list the comments of, relative to the project's folder. Leave it out for every file.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the threads to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many threads to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Comments",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "add_comment",
+        "description": "Writes a comment into a LaTeX file, as a line the person and their co-authors see beside the text: a new thread above `line`, or with `reply` a reply under the thread at `line`, signed with this agent's name and today's date. Use it to ask or answer about the text, not for notes to yourself.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "line",
+            "text"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The LaTeX file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "The line, from 1, that the new thread goes above; with `reply`, a line of the thread to reply to.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "text": {
+              "description": "What to say, on one line: line breaks become spaces.",
+              "type": "string"
+            },
+            "reply": {
+              "description": "Whether to reply to the thread at `line` rather than start one above it. Defaults to false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Add a comment",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "resolve_comment",
+        "description": "Resolves the thread at `line` by taking its lines out of the file. History keeps the version before, so it can be read and put back. Resolve a comment only when the person asked, or when it asked for a change now made and the person wants it closed.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "line"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The LaTeX file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "A line of the thread, from 1, as `comments` gives it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Resolve a comment",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "pdf_location",
         "description": "Finds where a source line is typeset in the PDF, through SyncTeX: its page and its place there in points from the page's top-left corner. Needs a build.",
         "inputSchema": {
@@ -1695,7 +1831,7 @@
               "type": "string"
             },
             "for_arxiv": {
-              "description": "Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, and the index and\nglossary files the build made. Defaults to false.",
+              "description": "Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, the index and\nglossary files the build made, and the `.tex` files without their comment threads. Defaults to false.",
               "type": [
                 "boolean",
                 "null"

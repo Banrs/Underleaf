@@ -340,6 +340,44 @@ pub(crate) fn indexed(kind: Kind, list: Value, page: Paged) -> (String, Value) {
     paged(page, owned_items(list), key, heading, line)
 }
 
+/// The comment threads of the project's files, each with where it is, what it is about, and its entries under it.
+pub(crate) fn comments(files: Value, page: Paged) -> (String, Value) {
+    let threads = owned_items(files).into_iter().flat_map(|mut file| {
+        let name = file["file"].take();
+        owned_items(file["threads"].take())
+            .into_iter()
+            .map(move |mut thread| {
+                thread["file"] = name.clone();
+                thread
+            })
+    });
+    let heading = |total| match total {
+        0 => "No comments.".to_owned(),
+        _ => format!(
+            "{}:",
+            plural(total as u64, "comment thread", "comment threads")
+        ),
+    };
+    let line = |thread: &Value| {
+        let anchor = thread["anchor"].as_u64().unwrap_or_default();
+        let mut text = match str(&thread["about"]) {
+            "" => format!("{}, about line {anchor}", at(thread)),
+            about => format!("{}, about line {anchor}: {about}", at(thread)),
+        };
+        for entry in items(&thread["entries"]) {
+            let kind = str(&entry["kind"]).to_uppercase();
+            let by = match (entry["author"].as_str(), entry["date"].as_str()) {
+                (Some(author), Some(date)) => format!(" {author}, {date}"),
+                (None, Some(date)) => format!(" {date}"),
+                _ => String::new(),
+            };
+            let _ = write!(text, "\n  {kind}{by}: {}", str(&entry["text"]));
+        }
+        text
+    };
+    paged(page, threads.collect(), "threads", heading, line)
+}
+
 pub(crate) fn outline(outline: &Value) -> String {
     let headings = items(&outline["headings"]);
     let words = outline["words"].as_u64().unwrap_or_default();
@@ -449,6 +487,9 @@ pub(crate) enum Change {
     Merge(String, String),
     Replace(String, String),
     Restore(String),
+    Commented(String, u32),
+    Replied(String, u32),
+    Resolved(String, u32),
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -502,6 +543,11 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
         ),
         Change::Restore(id) if written.is_empty() => {
             return format!("The files are already as version {id} has them, so nothing changed.");
+        }
+        Change::Commented(path, line) => format!("Added a comment above line {line} of {path}."),
+        Change::Replied(path, line) => format!("Replied to the comment at {path}:{line}."),
+        Change::Resolved(path, line) => {
+            format!("Resolved the comment at {path}:{line}, taking its lines out.")
         }
         Change::Restore(id) => {
             let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();

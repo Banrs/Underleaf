@@ -223,7 +223,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 43] = [
+const TOOLS: [&str; 46] = [
     "projects",
     "open_project",
     "new_project",
@@ -236,6 +236,9 @@ const TOOLS: [&str; 43] = [
     "labels",
     "citations",
     "outline",
+    "comments",
+    "add_comment",
+    "resolve_comment",
     "pdf_location",
     "source_location",
     "page_lines",
@@ -772,6 +775,63 @@ async fn an_agent_tidies_the_bibliography_by_applying_a_fix_it_was_shown() {
     );
     let versions = ok(&call(&client, "versions", json!({})).await);
     assert!(versions.contains("Before an Agent’s Edits"), "{versions}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_comments_replies_and_resolves_with_a_version_before() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let comment = |line, text: &str, reply| json!({ "path": "main.tex", "line": line, "text": text, "reply": reply });
+    let added = call(&client, "add_comment", comment(4, "Cite\nmore?", false)).await;
+    let said = ok(&added);
+    assert!(
+        said.starts_with("Added a comment above line 4 of main.tex.\nVersion "),
+        "{said}"
+    );
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let note = main.lines().nth(3).unwrap();
+    assert!(
+        note.starts_with("% NOTE(") && note.ends_with("): Cite more?"),
+        "{main}"
+    );
+
+    let listed = ok(&call(&client, "comments", json!({})).await);
+    let author = note
+        .strip_prefix("% NOTE(")
+        .unwrap()
+        .split_once(')')
+        .unwrap()
+        .0;
+    assert_eq!(
+        listed,
+        format!(
+            "1 comment thread:\nmain.tex:4, about line 5: See \\ref{{intro}} and \\cite{{known}}.\n  NOTE {author}: Cite more?"
+        )
+    );
+    let replied = ok(&call(&client, "add_comment", comment(4, "Yes.", true)).await);
+    assert!(
+        replied.starts_with(
+            "Replied to the comment at main.tex:4.\nPart of this agent's current burst"
+        ),
+        "{replied}"
+    );
+    let listed = call(&client, "comments", json!({ "path": "main.tex" })).await;
+    let threads = listed.structured_content.unwrap()["threads"].clone();
+    assert_eq!(threads[0]["entries"][1]["text"], "Yes.");
+
+    let resolve = |line| json!({ "path": "main.tex", "line": line });
+    let wrong = refused(&call(&client, "resolve_comment", resolve(3)).await);
+    assert!(wrong.contains("has no comment at line 3"), "{wrong}");
+    ok(&call(&client, "resolve_comment", resolve(5)).await);
+    assert_eq!(
+        std::fs::read_to_string(app.root.join("main.tex")).unwrap(),
+        MAIN
+    );
+    assert_eq!(
+        ok(&call(&client, "comments", json!({})).await),
+        "No comments."
+    );
     client.cancel().await.unwrap();
 }
 

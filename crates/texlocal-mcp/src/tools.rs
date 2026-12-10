@@ -169,6 +169,30 @@ on_project! {
         /// How many keys to give, up to 500; 100 if left out.
         limit: Option<usize>,
     }
+    Comments {
+        /// One file to list the comments of, relative to the project's folder. Leave it out for every file.
+        path: Option<String>,
+        /// Which of the threads to start from, counting from 0.
+        offset: Option<usize>,
+        /// How many threads to give, up to 500; 100 if left out.
+        limit: Option<usize>,
+    }
+    AddComment {
+        /// The LaTeX file, relative to the project's folder.
+        path: String,
+        /// The line, from 1, that the new thread goes above; with `reply`, a line of the thread to reply to.
+        line: u32,
+        /// What to say, on one line: line breaks become spaces.
+        text: String,
+        /// Whether to reply to the thread at `line` rather than start one above it. Defaults to false.
+        reply: Option<bool>,
+    }
+    ResolveComment {
+        /// The LaTeX file, relative to the project's folder.
+        path: String,
+        /// A line of the thread, from 1, as `comments` gives it.
+        line: u32,
+    }
     PdfLocation {
         /// The source file, relative to the project's folder.
         file: String,
@@ -315,8 +339,8 @@ on_project! {
     ExportZip {
         /// The full path of the zip to make, ending in `.zip`. Nothing may be there yet.
         dest: String,
-        /// Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, and the index and
-        /// glossary files the build made. Defaults to false.
+        /// Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, the index and
+        /// glossary files the build made, and the `.tex` files without their comment threads. Defaults to false.
         for_arxiv: Option<bool>,
     }
     ExportDocx {
@@ -549,6 +573,33 @@ pub(crate) fn list() -> Vec<Tool> {
             "Outline",
             Does::Reads,
             "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+        ),
+        tool::<Comments>(
+            "comments",
+            "Comments",
+            Does::Reads,
+            "Lists the comments written in the project's LaTeX files, a thread at a time: where it is, the line it is \
+             about, and each entry with who wrote it and when. A comment is a line of the source, such as `% \
+             NOTE(Ada, 2026-12-10): Is this the right citation?`, with `% REPLY(…)` lines under it, written above what \
+             it is about, so co-authors see it in TeXLocal, on Overleaf and in Git; `% TODO:` and `% FIXME:` lines are \
+             threads too. When a comment asks for a change, make it, then reply to the comment or resolve it as the \
+             person asked.",
+        ),
+        tool::<AddComment>(
+            "add_comment",
+            "Add a comment",
+            Does::Adds,
+            "Writes a comment into a LaTeX file, as a line the person and their co-authors see beside the text: a new \
+             thread above `line`, or with `reply` a reply under the thread at `line`, signed with this agent's name \
+             and today's date. Use it to ask or answer about the text, not for notes to yourself.",
+        ),
+        tool::<ResolveComment>(
+            "resolve_comment",
+            "Resolve a comment",
+            Does::Overwrites,
+            "Resolves the thread at `line` by taking its lines out of the file. History keeps the version before, so \
+             it can be read and put back. Resolve a comment only when the person asked, or when it asked for a change \
+             now made and the person wants it closed.",
         ),
         tool::<PdfLocation>(
             "pdf_location",
@@ -965,6 +1016,37 @@ impl Tools {
             "outline" => {
                 let a: OnProject = args(request)?;
                 ask(a.project, "Headings", json!({}), |v| (text::outline(&v), v))
+            }
+            "comments" => {
+                let a: Comments = args(request)?;
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "Comments", json!({ "path": a.path }), move |v| {
+                    text::comments(v, paged)
+                })
+            }
+            "add_comment" => {
+                let a: AddComment = args(request)?;
+                let input = json!({
+                    "path": a.path,
+                    "line": a.line,
+                    "text": a.text,
+                    "author": self.agent.program(),
+                });
+                let (command, change) = match a.reply.unwrap_or(false) {
+                    true => ("AgentReplyComment", text::Change::Replied(a.path, a.line)),
+                    false => ("AgentAddComment", text::Change::Commented(a.path, a.line)),
+                };
+                ask(a.project, command, input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "resolve_comment" => {
+                let a: ResolveComment = args(request)?;
+                let input = json!(a);
+                let change = text::Change::Resolved(a.path, a.line);
+                ask(a.project, "AgentResolveComment", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
             }
             "pdf_location" => {
                 let a: PdfLocation = args(request)?;

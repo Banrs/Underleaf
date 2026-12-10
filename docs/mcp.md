@@ -106,6 +106,9 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `labels` | Labels, where each is defined and referred to |
 | `citations` | Citation keys with their entries, where defined and cited |
 | `outline` | Headings with their level and place, and the word count |
+| `comments` | The comment threads in the sources: where each is, the line it is about, and its entries |
+| `add_comment` | Writes a comment above a line, or a reply under the thread at a line |
+| `resolve_comment` | Takes a thread's lines out of its file |
 | `pdf_location` | Where a source line is typeset (SyncTeX forward) |
 | `source_location` | The source line typeset at a point (SyncTeX inverse) |
 | `page_lines` | The source lines a page is typeset from |
@@ -175,6 +178,15 @@ it reads the first two pages' text and the title from the PDF's metadata, with P
 No tool reaches the person's Zotero library: the person allowed the agent into a project, not into their library, so
 `Sessions::ask` refuses `FindInZotero` and an `AddReference` or `AgentAddReference` of a `zotero:` id, in the core.
 
+Comments are written into the source as `%` lines (`syntax/comments.rs` in `texlocal-latex`), so co-authors see them on
+Overleaf and Git merges them as text: `% NOTE(Ada, 2026-12-10): text` starts a thread and the `% REPLY(Ben, 2026-12-11):
+text` lines directly under it answer it. A thread is about the first line under it that isn't a thread's. The
+`% TODO: text`, `% TODO text` and `% FIXME: text` lines people write already are read as threads with no author or date;
+a reply to one goes under it as a `REPLY` line and the line itself stays as written. `add_comment` signs with the
+agent's program's name as the core knows it (`Agent::program`, such as `claude`) and the computer's local date, and
+each change is an agent's edit of one file, with a version before a burst like `edit_file`. Resolving takes the
+thread's lines out; History keeps them. An arXiv export leaves every thread out of its `.tex` files.
+
 `tidy_bibliography` only reads: each finding is a proposal, and nothing changes until its fix is passed to
 `apply_bibliography_fix`, a call of its own with a version before it like any edit. A merge takes the duplicate out of
 the bibliography and cites the kept entry in its place, in every file at once; a fix the bibliography no longer calls
@@ -198,21 +210,22 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   new folder through a link out of the project, a write to `.git/config` and a `settings` call naming shell escape are
   refused. `projects`, `open_project` and `new_project` list, open and make projects, refusing a zip, with the test's
   app answering `agentOpen` by opening the project. Where Pandoc 3 is installed, `import_document` makes a project of
-  an HTML file and lists the image it left out, and `export_docx` writes a Word file once. `tidy_bibliography` finds
-  a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the citation naming the
-  entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a page as an
-  image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
+  an HTML file and lists the image it left out, and `export_docx` writes a Word file once. An agent adds a comment,
+  lists it, replies to it and resolves it, with a version before, leaving the file as it was. `tidy_bibliography`
+  finds a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the citation naming
+  the entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a page as
+  an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
 - `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
   own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
   review.
 - The socket: its folder's and its own modes, a folder that is a link refused, a socket left by a crashed app
   replaced, a live one not taken over, a peer of another user refused.
 - `texlocal-core/tests/agent.rs` covers the requests and the questions and grants without MCP, and an agent's edits: a
-  version before the first of them, and an edit of an open document reaching the editor as an undoable reload. It
-  also covers the fixes (never shell escape), imports, putting back, exporting, looking up, rendering a page or a
-  region, reading a paper's DOI and title from a PDF, tidying and importing references, and asking the app to open a
-  project. A search's requests and the reading of each service's answer are tested in `texlocal-latex` against
-  answers Crossref and PubMed gave, so no test reaches the network.
+  version before the first of them, and an edit of an open document reaching the editor as an undoable reload. It also
+  covers the fixes (never shell escape), imports, putting back, exporting, looking up, rendering a page or a region,
+  reading a paper's DOI and title from a PDF, tidying and importing references, an agent's comments, and asking the
+  app to open a project. A search's requests and the reading of each service's answer are tested in `texlocal-latex`
+  against answers Crossref and PubMed gave, so no test reaches the network.
 - `texlocal-core/tests/sessions.rs` covers the versions of changes from outside: the files before and after a change,
   and a change made while the project was closed, kept as a version on opening.
 - Builds and SyncTeX against real TeX are ignored by default and run where TeX is installed.
