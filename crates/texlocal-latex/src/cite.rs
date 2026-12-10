@@ -322,19 +322,23 @@ pub struct Skipped {
 
 /// The entries of another reference manager's library to add to a bibliography: each that `bibliographies` hasn't the
 /// same work as already, as it is under its own key, unless that isn't plain or `keyed` is false: then keyed and laid
-/// out as `tidy` does a fetched entry. A letter is added to a key while `taken` says it is used.
+/// out as `tidy` does a fetched entry. A letter is added to a key while `taken` says it is used. The library's
+/// `@string` definitions that the entries use and the bibliographies lack come first; the name of one they define
+/// otherwise is the error, and nothing is added.
 pub fn library(
     source: &str,
     keyed: bool,
     bibliographies: &[&str],
     taken: impl Fn(&str) -> bool,
-) -> Library {
+) -> Result<Library, String> {
     let mut had: Vec<(String, Work)> = (bibliographies.iter())
         .flat_map(|bib| {
             references(bib).map(|(entry, body)| (entry[2].to_owned(), Work::of(&fields(body))))
         })
         .collect();
-    let (mut library, mut entries) = (Library::default(), Vec::new());
+    let defined = strings(source);
+    let had_strings: Vec<MacroDef> = bibliographies.iter().flat_map(|bib| strings(bib)).collect();
+    let (mut library, mut entries, mut used) = (Library::default(), Vec::new(), Vec::new());
     for (entry, body) in references(source) {
         let (key, work) = (&entry[2], Work::of(&fields(body)));
         if let Some((had, _)) = had.iter().find(|(_, other)| other.same(&work)) {
@@ -369,12 +373,71 @@ pub fn library(
             };
             (tidied.key, tidied.entry)
         };
+        let mut bodies = vec![body];
+        while let Some(body) = bodies.pop() {
+            for name in macros(body) {
+                let def = defined.iter().find(|def| def.name == name);
+                if let Some(def) = def.filter(|def| !used.contains(def)) {
+                    used.push(def);
+                    bodies.push(def.body);
+                }
+            }
+        }
         had.push((added.clone(), work));
         library.added.push(added);
         entries.push(text);
     }
+    let mut needed = String::new();
+    for def in defined.iter().filter(|def| used.contains(def)) {
+        match had_strings.iter().find(|had| had.name == def.name) {
+            Some(had) if had.value != def.value => return Err(def.name.clone()),
+            Some(_) => {}
+            None => needed.push_str(&format!("{}\n", def.text)),
+        }
+    }
+    if !needed.is_empty() {
+        entries.insert(0, needed);
+    }
     library.entries = entries.join("\n");
-    library
+    Ok(library)
+}
+
+/// A `@string` definition: its name in lower case, its value, its body and the whole of it as written.
+#[derive(PartialEq)]
+struct MacroDef<'a> {
+    name: String,
+    value: String,
+    body: &'a str,
+    text: &'a str,
+}
+
+static STRING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)@string\s*[{(]").unwrap());
+static MACRO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r##"^[A-Za-z_][^\s"#%'(),={}]*$"##).unwrap());
+
+/// The `@string` definitions of a `.bib`.
+fn strings(source: &str) -> Vec<MacroDef<'_>> {
+    let defs = STRING.find_iter(source).filter_map(|at| {
+        let rest = &source[at.end()..];
+        let body = &rest[..bib::end(rest)];
+        let (name, value) = fields(body).into_iter().next()?;
+        let text = &source[at.start()..at.end() + body.len()];
+        Some(MacroDef {
+            name,
+            value,
+            body,
+            text,
+        })
+    });
+    defs.collect()
+}
+
+/// The `@string` names a body's fields use, in lower case.
+fn macros(body: &str) -> Vec<String> {
+    let values = raw_fields(body).into_iter().map(|(_, value)| &body[value]);
+    let parts = values.flat_map(|value| value.split('#').map(str::trim));
+    let names = parts.filter(|part| MACRO.is_match(part));
+    names.map(str::to_ascii_lowercase).collect()
 }
 
 const STOP_WORDS: [&str; 15] = [
@@ -680,7 +743,7 @@ mod tests {
                        @book{again, title = {The TeXbook}, year = {1984}}\n\
                        @misc{http://example.org/items/1, title = {Link}}\n";
         let taken = |key: &str| key == "knuth1984";
-        let kept = super::library(library, true, &[bib], taken);
+        let kept = super::library(library, true, &[bib], taken).unwrap();
         assert_eq!(kept.added, ["knuth1984a", "link"]);
         assert_eq!(
             kept.renamed,
@@ -702,8 +765,26 @@ mod tests {
             "@book{knuth1984a, author = {Knuth, Donald}, title = {The {TeXbook}}, year = {1984}}\n\n\
              @misc{link,\n  title = {Link}\n}\n"
         );
-        let made = super::library(library, false, &[], |_| false);
+        let made = super::library(library, false, &[], |_| false).unwrap();
         assert_eq!(made.added, ["molecular", "knuth1984texbook", "link"]);
         assert_eq!(made.skipped, [skipped("again", "knuth1984texbook")]);
+    }
+
+    #[test]
+    fn a_library_brings_the_strings_its_added_entries_use_that_the_bibliography_lacks() {
+        let library = "@string{jgr = {J. Geophys. Res.}}\n@String(agu = \"AGU\")\n@string{unused = {X}}\n\
+                       @string{pub = agu # \" Publications\"}\n\
+                       @article{a, title = {A}, journal = jgr, publisher = pub, month = jan}\n";
+        let added = |bib: &str| super::library(library, true, &[bib], |_| false);
+        assert_eq!(
+            added("").unwrap().entries,
+            "@string{jgr = {J. Geophys. Res.}}\n@String(agu = \"AGU\")\n@string{pub = agu # \" Publications\"}\n\n\
+             @article{a, title = {A}, journal = jgr, publisher = pub, month = jan}\n"
+        );
+        let had = "@STRING{JGR = \"J. Geophys. Res.\"}\n@string{agu = {AGU}}\n";
+        assert!(added(had).unwrap().entries.starts_with("@string{pub = agu"));
+        assert_eq!(added("@string{jgr = {JGR}}").unwrap_err(), "jgr");
+        let skipped = "@article{mine, title = {A}}";
+        assert_eq!(added(skipped).unwrap().entries, "");
     }
 }

@@ -17,7 +17,7 @@ use super::history::Then;
 use super::scans::usages_in;
 use super::{Msg, Pending};
 use crate::projects::Reason;
-use crate::{CoreError, convert};
+use crate::{CoreError, convert, messages};
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct ImportedReferences {
@@ -131,7 +131,8 @@ impl Actor {
         let taken = self.defined(SymbolKind::Citation)?;
         let bibs = self.bibliography_texts();
         let texts: Vec<&str> = bibs.iter().map(|(_, text)| text.as_str()).collect();
-        let library = cite::library(source, keyed, &texts, taken);
+        let library = cite::library(source, keyed, &texts, taken)
+            .map_err(|name| CoreError::conflict(messages::string_defined_otherwise(name)))?;
         let (file, add) = match library.added.is_empty() {
             true => (bibs.into_iter().next().map(|(file, _)| file), None),
             false => {

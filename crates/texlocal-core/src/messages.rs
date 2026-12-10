@@ -173,6 +173,7 @@ texlocal_latex::messages! {
     not_a_library(name) = "“{name}” isn’t a library TeXLocal reads: export the references as BibTeX (.bib), RIS (.ris), EndNote XML (.xml) or CSL JSON (.json), then import that.";
     library_too_large(name) = "“{name}” is over 50 MB, more than a library of references holds.";
     no_references(name) = "“{name}” holds no references TeXLocal could read.";
+    string_defined_otherwise(name) = "The library’s references use @string “{name}”, which the bibliography defines otherwise, so none were added. Rename one of them, then import again.";
 
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";
