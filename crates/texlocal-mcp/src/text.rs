@@ -254,7 +254,17 @@ fn issue(issue: &Value) -> String {
     } else {
         ""
     };
-    format!("{}: {kind}{from}: {}", at(issue), str(&issue["message"]))
+    let fix = &issue["fix"];
+    let fix = match (fix["id"].as_str(), fix["forAgents"] == true) {
+        (Some(id), true) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
+        (Some(_), false) => " [fix: shell escape, which only the person can turn on]".to_owned(),
+        (None, _) => String::new(),
+    };
+    format!(
+        "{}: {kind}{from}: {}{fix}",
+        at(issue),
+        str(&issue["message"])
+    )
 }
 
 pub(crate) fn issues(mut list: Value, page: Paged) -> (String, Value) {
@@ -565,6 +575,219 @@ pub(crate) fn shown(path: &Value) -> String {
         Some(path) => format!("TeXLocal shows {path}."),
         None => "TeXLocal was asked to show another file meanwhile, and shows that.".into(),
     }
+}
+
+pub(crate) fn library(listed: &[Value]) -> String {
+    if listed.is_empty() {
+        return "TeXLocal's library has no projects.".into();
+    }
+    let mut text = String::from("Projects TeXLocal knows:");
+    for project in listed {
+        let mut notes = Vec::new();
+        if project["inLibrary"] != true {
+            notes.push("opened where it is");
+        }
+        if project["open"] == true {
+            notes.push("open now");
+        }
+        if project["missing"] == true {
+            notes.push("its folder is missing");
+        }
+        let notes = match notes.as_slice() {
+            [] => String::new(),
+            _ => format!(" ({})", notes.join(", ")),
+        };
+        let _ = write!(
+            text,
+            "\n- “{}” at {}{notes}",
+            str(&project["name"]),
+            str(&project["folder"])
+        );
+    }
+    text
+}
+
+pub(crate) fn not_in_library(name: &str) -> String {
+    format!(
+        "No project in TeXLocal's library is named “{name}”. `library` lists them; give a folder's full path to open \
+         one that isn't listed."
+    )
+}
+
+pub(crate) fn named_often(name: &str, folders: &[&str]) -> String {
+    format!(
+        "More than one project is named “{name}”: give the full path of one of {}.",
+        folders.join(", ")
+    )
+}
+
+pub(crate) fn open_already(name: &str) -> String {
+    format!("“{name}” is open in TeXLocal already.")
+}
+
+pub(crate) fn opened(name: &str, root: &std::path::Path, made: bool) -> String {
+    let done = if made { "Made and opened" } else { "Opened" };
+    format!(
+        "{done} “{name}” at {} in TeXLocal. Name it with `project` when more than one is open; TeXLocal may ask the \
+         person to let this agent in at its first call about it.",
+        root.display()
+    )
+}
+
+pub(crate) fn not_opened_yet(name: &str, made: bool) -> String {
+    let made = if made { "made it and " } else { "" };
+    format!(
+        "TeXLocal {made}was asked to open “{name}”, but its window hasn't opened yet. Call `projects` to see whether \
+         it has; if not, the person using TeXLocal may need to open it."
+    )
+}
+
+pub(crate) fn page_image(rendered: &Value) -> String {
+    let number = |key: &str| rendered[key].as_f64().unwrap_or_default();
+    let region = &rendered["region"];
+    let side = |key: &str| region[key].as_f64().unwrap_or_default();
+    let whole = side("x") == 0.0
+        && side("y") == 0.0
+        && side("width") == number("pageWidth")
+        && side("height") == number("pageHeight");
+    let what = match whole {
+        true => format!(
+            "Page {}, {:.0} by {:.0} points",
+            rendered["page"],
+            number("pageWidth"),
+            number("pageHeight")
+        ),
+        false => format!(
+            "The region of page {} at x {:.1}, y {:.1}, {:.1} wide and {:.1} high, in points from its top-left corner",
+            rendered["page"],
+            side("x"),
+            side("y"),
+            side("width"),
+            side("height")
+        ),
+    };
+    format!(
+        "{what}, as a {} by {} pixel image, {:.2} pixels to a point.",
+        rendered["width"],
+        rendered["height"],
+        number("scale")
+    )
+}
+
+pub(crate) fn looked_up(path: &str, line: u32, column: u32, found: &Value) -> String {
+    if found.is_null() {
+        return format!(
+            "TeXLocal knows nothing about what is at {path}:{line}:{column}: put the place on a command, environment, \
+             label or citation key."
+        );
+    }
+    let kind = match str(&found["kind"]) {
+        "command" => "The command",
+        "environment" => "The environment",
+        "label" => "The label",
+        "citation" => "The citation key",
+        _ => "",
+    };
+    let title = str(&found["title"]);
+    let mut text = match kind {
+        "" => format!("“{title}”"),
+        kind => format!("{kind} “{title}”"),
+    };
+    if let Some(place) = found["place"].as_object() {
+        let file = place
+            .get("file")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let line = place
+            .get("line")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let _ = write!(text, ", defined at {file}:{line}");
+    }
+    match str(&found["detail"]).trim() {
+        "" => text.push('.'),
+        detail => _ = write!(text, ":\n{detail}"),
+    }
+    text
+}
+
+pub(crate) fn fixed(id: &str, fixed: &Value) -> String {
+    if let Some(package) = fixed["installed"].as_str() {
+        return format!(
+            "Installed the TeX Live package “{package}”. Compile to see whether the error is gone."
+        );
+    }
+    let edits = &fixed["edits"];
+    if edits.is_null() {
+        return format!("Applied {id}. Compile to see whether the error is gone.");
+    }
+    let written = items(&edits["written"]);
+    let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();
+    match files.as_slice() {
+        [] => format!("Nothing to change for {id}: the main file loads the package already."),
+        _ => format!(
+            "Applied {id} in {}. Compile to see whether the error is gone.\n{}",
+            and(&files),
+            before(edits)
+        ),
+    }
+}
+
+pub(crate) fn clashes(imported: &Value) -> String {
+    let clashes: Vec<String> = (items(&imported["existing"]).iter())
+        .map(|clash| str(&clash["path"]).to_owned())
+        .collect();
+    format!(
+        "Nothing was copied: the project has {} already. Call again with `conflict` `replace` to replace them, \
+         keeping a version before, or `keep_both` to number the new ones.",
+        and(&clashes)
+    )
+}
+
+pub(crate) fn imported(imported: &Value, replacing: bool) -> String {
+    let paths: Vec<String> = (items(&imported["paths"]).iter())
+        .map(|p| str(p).to_owned())
+        .collect();
+    let listed: Vec<String> = paths.iter().take(FILES_NAMED).cloned().collect();
+    let mut text = match paths.len() {
+        0 => return "Nothing was copied: the folders given hold no files.".into(),
+        count if count > FILES_NAMED => format!(
+            "Copied {} into the project, among them {}.",
+            plural(count as u64, "file", "files"),
+            and(&listed)
+        ),
+        _ => format!("Copied {} into the project.", and(&listed)),
+    };
+    let clashes = items(&imported["existing"]);
+    if clashes.is_empty() {
+        return text;
+    }
+    if replacing {
+        let _ = write!(
+            text,
+            "\nReplaced files that were there. {}",
+            before(imported)
+        );
+    } else {
+        let kept: Vec<String> = (clashes.iter())
+            .map(|clash| format!("{} as {}", str(&clash["path"]), str(&clash["keepBoth"])))
+            .collect();
+        let _ = write!(
+            text,
+            "\nNamed apart from files already there: {}.",
+            and(&kept)
+        );
+    }
+    text
+}
+
+pub(crate) fn put_back(path: &str) -> String {
+    format!("Put {path} back from the Trash.")
+}
+
+pub(crate) fn exported(dest: &str, for_arxiv: bool) -> String {
+    let arxiv = if for_arxiv { ", ready for arXiv" } else { "" };
+    format!("Wrote the project to {dest}{arxiv}.")
 }
 
 /// A time in milliseconds since 1970 as a UTC date and time, to the minute.

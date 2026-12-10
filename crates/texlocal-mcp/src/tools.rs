@@ -28,7 +28,8 @@ project: their edits go through TeXLocal, so a file open in the editor takes the
 undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and \
 folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files \
 on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. \
-If the person has turned shell escape on for the project, a build can run programs.";
+`library` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent \
+can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.";
 
 /// What the helper says about the agent that started it.
 #[derive(Debug, Default, Deserialize)]
@@ -55,6 +56,12 @@ pub(crate) struct Tools {
 /// How long after the app starts a call waits for a project to open. An agent may have opened the app, which then
 /// reopens the projects open when it quit.
 const RESTORING: Duration = Duration::from_secs(15);
+
+/// How long `open_project` and `new_project` wait for the project's window to open.
+const OPENING: Duration = Duration::from_secs(20);
+
+/// A side of a page's region that an agent left out, which reaches the page's edge.
+const PAST_THE_EDGE: f64 = 1e6;
 
 impl Tools {
     pub fn new(sessions: Arc<Sessions>, agent: Agent, hello: Hello, started: Instant) -> Self {
@@ -244,6 +251,96 @@ on_project! {
         /// Whether a build stops at its first error rather than carrying on.
         stop_on_first_error: Option<bool>,
     }
+    PageImage {
+        /// The PDF page, from 1.
+        page: u32,
+        /// The left edge of the region to show, in points from the page's left edge. Leave out x, y, width and height
+        /// for the whole page.
+        x: Option<f64>,
+        /// The top edge of the region, in points from the page's top edge.
+        y: Option<f64>,
+        /// The region's width in points; to the page's right edge if left out.
+        width: Option<f64>,
+        /// The region's height in points; to the page's bottom edge if left out.
+        height: Option<f64>,
+        /// Pixels to a point. Left out, a whole page comes about 1200 pixels wide. An image is at most 2000 pixels on
+        /// its long side.
+        scale: Option<f64>,
+    }
+    ApplyFix {
+        /// The fix's id, as `diagnostics` gives it, such as `package:graphicx`.
+        id: String,
+    }
+    ImportFiles {
+        /// The files or folders to copy in, as full paths on this computer.
+        paths: Vec<String>,
+        /// The project's folder to copy them into, such as `figures`; the project's own folder if left out.
+        folder: Option<String>,
+        /// What to do when a file of the same name is there: `replace` it, or `keep_both`, numbering the new one. Left
+        /// out, nothing is copied and the answer names the clashes.
+        conflict: Option<ConflictArg>,
+    }
+    PutBack {
+        /// Where the file or folder was in the project, relative to the project's folder.
+        path: String,
+        /// Where it is in the Trash, as `trash` answered.
+        trashed: String,
+    }
+    ExportZip {
+        /// The full path of the zip to make, ending in `.zip`. Nothing may be there yet.
+        dest: String,
+        /// Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, and the index and
+        /// glossary files the build made. Defaults to false.
+        for_arxiv: Option<bool>,
+    }
+    LookUp {
+        /// The file, relative to the project's folder.
+        path: String,
+        /// The line, from 1.
+        line: u32,
+        /// The column in characters, from 1.
+        column: u32,
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OpenProject {
+    /// The project's name, as `library` lists it, or the full path of a folder on this computer to open where it is.
+    project: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NewProject {
+    /// The new project's name, which is also its folder's in TeXLocal's library.
+    name: String,
+    /// What it starts from; `blank` if left out.
+    template: Option<TemplateArg>,
+    /// The TeX engine to build with; pdfLaTeX if left out.
+    engine: Option<EngineArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum ConflictArg {
+    Replace,
+    KeepBoth,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+enum TemplateArg {
+    /// A main file with an empty document.
+    Blank,
+    /// An article, with a bibliography.
+    Article,
+    /// A report with chapters, with a bibliography.
+    Report,
+    /// Beamer slides.
+    Presentation,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -287,7 +384,7 @@ enum Does {
 }
 
 /// The tools that change nothing more when called again with the same arguments.
-const IDEMPOTENT: [&str; 7] = [
+const IDEMPOTENT: [&str; 8] = [
     "write_file",
     "add_reference",
     "restore_version",
@@ -295,7 +392,11 @@ const IDEMPOTENT: [&str; 7] = [
     "stop_compile",
     "clean",
     "show",
+    "open_project",
 ];
+
+/// The tools that reach outside the project and TeXLocal: doi.org and arxiv.org, and TeX Live's repository.
+const OPEN_WORLD: [&str; 2] = ["add_reference", "apply_fix"];
 
 fn tool<T: JsonSchema + 'static>(
     name: &'static str,
@@ -310,8 +411,7 @@ fn tool<T: JsonSchema + 'static>(
             annotations.idempotent_hint = Some(true);
         }
     }
-    // Only a reference is fetched from outside, from doi.org or arxiv.org.
-    annotations.open_world_hint = Some(name == "add_reference");
+    annotations.open_world_hint = Some(OPEN_WORLD.contains(&name));
     let tool = Tool::new(name, description, Arc::new(JsonObject::new())).with_input_schema::<T>();
     tool.with_annotations(annotations)
 }
@@ -325,6 +425,26 @@ pub(crate) fn list() -> Vec<Tool> {
             Does::Reads,
             "Lists the projects open in TeXLocal, with their folders, and which one the tools use when no project is \
              named.",
+        ),
+        tool::<NoArgs>(
+            "library",
+            "Library",
+            Does::Reads,
+            "Lists every project TeXLocal knows: those in its library and folders opened where they are, with their \
+             folders and which are open.",
+        ),
+        tool::<OpenProject>(
+            "open_project",
+            "Open a project",
+            Does::Adds,
+            "Opens a project in a TeXLocal window, by its name in `library` or a folder's full path, without bringing \
+             TeXLocal forward. Opening a folder adds it to the library, where it stays.",
+        ),
+        tool::<NewProject>(
+            "new_project",
+            "New project",
+            Does::Adds,
+            "Makes a project in TeXLocal's library from a template and opens it.",
         ),
         tool::<OnProject>(
             "project",
@@ -516,6 +636,47 @@ pub(crate) fn list() -> Vec<Tool> {
             "Shows a file of the project in TeXLocal, in the editor or, when it isn't text, the viewer, so that the \
              person sees it.",
         ),
+        tool::<PageImage>(
+            "page_image",
+            "Page image",
+            Does::Reads,
+            "Gives a page of the last build's PDF, or a region of it in points from the page's top-left corner, as a \
+             PNG image, to see a figure, a table or the layout. Needs a build.",
+        ),
+        tool::<LookUp>(
+            "look_up",
+            "Quick help",
+            Does::Reads,
+            "Says what is at a place in a file: a command or environment and its package, a label with its number \
+             and where it is defined, or a citation with its entry.",
+        ),
+        tool::<ApplyFix>(
+            "apply_fix",
+            "Apply a fix",
+            Does::Adds,
+            "Applies a fix `diagnostics` offers for a problem: installs the missing TeX Live package, adds the \
+             `\\usepackage` it needs, or switches to XeLaTeX. Compile afterwards to see the result. Never turns shell \
+             escape on.",
+        ),
+        tool::<ImportFiles>(
+            "import_files",
+            "Import files",
+            Does::Overwrites,
+            "Copies files or folders from this computer, such as images or data, into the project.",
+        ),
+        tool::<PutBack>(
+            "put_back",
+            "Put back from the Trash",
+            Does::Adds,
+            "Puts a file or folder that `trash` moved to the Trash back where it was.",
+        ),
+        tool::<ExportZip>(
+            "export_zip",
+            "Export as zip",
+            Does::Adds,
+            "Saves the open documents, then writes the project's files, without its build output, to a new zip \
+             file, as TeXLocal's Export does.",
+        ),
     ]
 }
 
@@ -637,11 +798,23 @@ impl Tools {
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
-    ) -> Answer {
+    ) -> Result<Reply, Failed> {
         let (project, ask) = match request.name.as_ref() {
             "projects" => {
                 args::<NoArgs>(request)?;
-                return Ok(self.projects());
+                return Ok(self.projects().into());
+            }
+            "library" => {
+                args::<NoArgs>(request)?;
+                return Ok(self.library()?.into());
+            }
+            "open_project" => {
+                let a: OpenProject = args(request)?;
+                return Ok(self.open_project(&a.project).await?.into());
+            }
+            "new_project" => {
+                let a: NewProject = args(request)?;
+                return Ok(self.new_project(a).await?.into());
             }
             "project" => {
                 let a: OnProject = args(request)?;
@@ -864,6 +1037,76 @@ impl Tools {
                     (text::shown(&v), json!({ "shown": v }))
                 })
             }
+            "page_image" => {
+                let a: PageImage = args(request)?;
+                let sides = [a.x, a.y, a.width, a.height];
+                // A side left out reaches the page's edge, to which the region is cut.
+                let region = sides.iter().any(Option::is_some).then(|| {
+                    json!({
+                        "x": a.x.unwrap_or(0.0),
+                        "y": a.y.unwrap_or(0.0),
+                        "width": a.width.unwrap_or(PAST_THE_EDGE),
+                        "height": a.height.unwrap_or(PAST_THE_EDGE),
+                    })
+                });
+                let input = json!({ "page": a.page, "region": region, "scale": a.scale });
+                (a.project, Ask::Image(input))
+            }
+            "look_up" => {
+                let a: LookUp = args(request)?;
+                let input = json!({ "path": a.path, "line": a.line, "column": a.column });
+                let show = move |v: Value| {
+                    let text = text::looked_up(&a.path, a.line, a.column, &v);
+                    (text, json!({ "found": v }))
+                };
+                ask(a.project, "AgentLookUp", input, show)
+            }
+            "apply_fix" => {
+                let a: ApplyFix = args(request)?;
+                let input = json!({ "id": a.id });
+                ask(a.project, "AgentApplyFix", input, move |v| {
+                    (text::fixed(&a.id, &v), v)
+                })
+            }
+            "import_files" => {
+                let a: ImportFiles = args(request)?;
+                let conflict = a.conflict.map(|conflict| match conflict {
+                    ConflictArg::Replace => "replace",
+                    ConflictArg::KeepBoth => "keepBoth",
+                });
+                let input = json!({
+                    "folder": a.folder.unwrap_or_default(),
+                    "paths": a.paths,
+                    "conflict": conflict,
+                });
+                let replacing = conflict == Some("replace");
+                let show: Show = Box::new(move |v: Value| {
+                    let any = |key: &str| v[key].as_array().is_some_and(|list| !list.is_empty());
+                    match conflict {
+                        None if any("existing") => Err(text::clashes(&v).into()),
+                        _ => Ok((text::imported(&v, replacing), v)),
+                    }
+                });
+                (a.project, Ask::Session("AgentImportFiles", input, show))
+            }
+            "put_back" => {
+                let a: PutBack = args(request)?;
+                let input = json!({ "path": a.path, "trashed": a.trashed });
+                ask(a.project, "AgentPutBack", input, move |_| {
+                    (text::put_back(&a.path), json!({ "path": a.path }))
+                })
+            }
+            "export_zip" => {
+                let a: ExportZip = args(request)?;
+                let for_arxiv = a.for_arxiv.unwrap_or(false);
+                let input = json!({ "dest": a.dest, "forArxiv": for_arxiv });
+                ask(a.project, "AgentExportZip", input, move |_| {
+                    (
+                        text::exported(&a.dest, for_arxiv),
+                        json!({ "dest": a.dest }),
+                    )
+                })
+            }
             name => {
                 let unknown = McpError::invalid_params(format!("There's no tool “{name}”."), None);
                 return Err(unknown.into());
@@ -871,6 +1114,7 @@ impl Tools {
         };
         let (project, note) = self.on(project).await?;
         let session = project.session;
+        let mut image = None;
         let (text, value) = match ask {
             Ask::Session(command, input, show) => show(self.ask(session, command, input).await?)?,
             Ask::Compile(wait) => self.compile(session, wait, context).await?,
@@ -881,11 +1125,105 @@ impl Tools {
                 let settings = summary["settings"].take();
                 (text::settings_changed(&settings), settings)
             }
+            Ask::Image(input) => {
+                let mut rendered = self.ask(session, "PageImage", input).await?;
+                // The image goes once, as an image; the structured answer describes it.
+                let png = rendered.as_object_mut().and_then(|page| page.remove("png"));
+                image = png.as_ref().and_then(Value::as_str).map(str::to_owned);
+                (text::page_image(&rendered), rendered)
+            }
         };
-        Ok(match note {
-            Some(note) => (format!("{note}\n\n{text}"), value),
-            None => (text, value),
-        })
+        let text = match note {
+            Some(note) => format!("{note}\n\n{text}"),
+            None => text,
+        };
+        Ok(Reply { text, value, image })
+    }
+
+    fn library(&self) -> Answer {
+        let service = self.sessions.service();
+        let open = self.sessions.open_projects();
+        let listed: Vec<Value> = (service.projects()?.into_iter())
+            .map(|project| {
+                let root = real(Path::new(&project.path));
+                let is_open = open.iter().any(|p| real(&p.root) == root);
+                json!({
+                    "name": project.name,
+                    "folder": project.path,
+                    "inLibrary": !project.opened,
+                    "open": is_open,
+                    "missing": project.missing,
+                })
+            })
+            .collect();
+        Ok((text::library(&listed), json!({ "projects": listed })))
+    }
+
+    /// Opens a project of the library by name, or a folder by its path, and waits for its window.
+    async fn open_project(&self, asked: &str) -> Answer {
+        let service = self.sessions.service();
+        let path = Path::new(asked);
+        let projects = service.projects()?;
+        let found: Vec<_> = (projects.iter())
+            .filter(|project| match path.is_absolute() {
+                true => real(Path::new(&project.path)) == real(path),
+                false => project.name == asked,
+            })
+            .collect();
+        let id = match found.as_slice() {
+            [one] => one.id.clone(),
+            [] if path.is_absolute() => {
+                let opening = service.call("OpenPath", json!({ "path": path })).await?;
+                str_of(&opening["project"]["id"])
+            }
+            [] => return Err(text::not_in_library(asked).into()),
+            many => {
+                let folders: Vec<&str> = many.iter().map(|p| p.path.as_str()).collect();
+                return Err(text::named_often(asked, &folders).into());
+            }
+        };
+        self.show_project(&id, false).await
+    }
+
+    async fn new_project(&self, asked: NewProject) -> Answer {
+        let template = match asked.template.unwrap_or(TemplateArg::Blank) {
+            TemplateArg::Blank => "blank",
+            TemplateArg::Article => "article",
+            TemplateArg::Report => "report",
+            TemplateArg::Presentation => "beamer",
+        };
+        let engine = asked.engine.as_ref().map(EngineArg::name);
+        let input = json!({ "name": asked.name, "template": template, "engine": engine });
+        let made = self.sessions.service().call("CreateProject", input).await?;
+        self.show_project(&str_of(&made["id"]), true).await
+    }
+
+    /// Asks the app to open a project's window, unless it is open, and waits for it to open.
+    async fn show_project(&self, id: &str, made: bool) -> Answer {
+        let service = self.sessions.service();
+        let project = service.project(id)?;
+        let root = real(&project.root);
+        let opened = || {
+            let open = self.sessions.open_projects();
+            open.into_iter().find(|p| real(&p.root) == root)
+        };
+        let answer = |open: &ProjectOpen, said: String| {
+            let value = json!({ "name": open.name, "folder": open.root, "made": made });
+            Ok((said, value))
+        };
+        if let Some(open) = opened() {
+            return answer(&open, text::open_already(&open.name));
+        }
+        service.open_for_agent(id)?;
+        let deadline = Instant::now() + OPENING;
+        while Instant::now() < deadline {
+            if let Some(open) = opened() {
+                let said = text::opened(&open.name, &open.root, made);
+                return answer(&open, said);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(text::not_opened_yet(&project.name(), made).into())
     }
 
     /// Builds and waits, telling the client every few seconds that the build is still going, so that a client that
@@ -932,6 +1270,29 @@ enum Ask {
     Compile(Duration),
     /// Changes the settings, then gives them as they are now.
     Settings(Value),
+    /// Renders a page, answered with the image.
+    Image(Value),
+}
+
+/// A tool's answer: its text, its structured answer, and an image as base64 PNG.
+struct Reply {
+    text: String,
+    value: Value,
+    image: Option<String>,
+}
+
+impl From<(String, Value)> for Reply {
+    fn from((text, value): (String, Value)) -> Self {
+        Self {
+            text,
+            value,
+            image: None,
+        }
+    }
+}
+
+fn str_of(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
 }
 
 fn ask(
@@ -978,9 +1339,12 @@ impl ServerHandler for Tools {
             () = context.ct.cancelled() => return Err(McpError::internal_error("The call was cancelled.", None)),
         };
         let result = match answer {
-            Ok((text, value)) => {
+            Ok(Reply { text, value, image }) => {
                 let mut result = CallToolResult::structured(value);
                 result.content = vec![ContentBlock::text(text)];
+                if let Some(png) = image {
+                    result.content.push(ContentBlock::image(png, "image/png"));
+                }
                 result
             }
             Err(Failed::Refused(refusal)) => {

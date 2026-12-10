@@ -73,9 +73,24 @@ fn answer_agents(
 ) {
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        let mut sessions_opened = SESSION;
         for said in said {
             let said: Value = serde_json::from_str(&said).unwrap();
             reload(&sessions, &said);
+            // Opens the project an agent asks for, as the app does.
+            if said["type"] == "agentOpen"
+                && let Some(sessions) = sessions.upgrade()
+            {
+                sessions_opened += 1;
+                let opening = json!({ "id": said["value"]["id"], "autoCompile": false });
+                let _entered = runtime.enter();
+                sessions.send_to(
+                    100 + sessions_opened,
+                    sessions_opened,
+                    "OpenProject",
+                    opening,
+                );
+            }
             if said["type"] != "library" || said["value"]["type"] != "agents" {
                 continue;
             }
@@ -93,6 +108,11 @@ fn answer_agents(
 
 impl App {
     async fn open(access: &str, answer: Option<&'static str>) -> Self {
+        Self::built(access, answer, None).await
+    }
+
+    /// Opens the project with the PDF given as its last build's.
+    async fn built(access: &str, answer: Option<&'static str>, pdf: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (data, state) = (dir.path().join("data"), dir.path().join("state"));
         std::fs::create_dir(&data).unwrap();
@@ -105,6 +125,10 @@ impl App {
         let root = service.project(&id).unwrap().root;
         std::fs::write(root.join("main.tex"), MAIN).unwrap();
         std::fs::write(root.join("refs.bib"), REFS).unwrap();
+        if let Some(pdf) = pdf {
+            std::fs::create_dir(root.join("build")).unwrap();
+            std::fs::write(root.join("build/main.pdf"), pdf).unwrap();
+        }
         let (tx, said) = channel();
         let tx = std::sync::Mutex::new(tx);
         let listener = Box::new(move |said: String| drop(tx.lock().unwrap().send(said)));
@@ -199,8 +223,11 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 28] = [
+const TOOLS: [&str; 37] = [
     "projects",
+    "library",
+    "open_project",
+    "new_project",
     "project",
     "read_file",
     "compile",
@@ -228,6 +255,12 @@ const TOOLS: [&str; 28] = [
     "stop_compile",
     "clean",
     "show",
+    "page_image",
+    "look_up",
+    "apply_fix",
+    "import_files",
+    "put_back",
+    "export_zip",
 ];
 
 async fn reads_the_project(modern: bool) {
@@ -557,4 +590,168 @@ async fn an_agent_that_goes_while_the_app_asks_about_it_is_no_longer_connected()
     client.cancel().await.unwrap();
     assert!(asking.await.unwrap().is_err());
     wait_until("the agent goes", || connected().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_lists_the_library_and_opens_and_makes_projects() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let library = ok(&call(&client, "library", json!({})).await);
+    assert!(
+        library.starts_with("Projects TeXLocal knows:\n- “P” at ")
+            && library.ends_with("(open now)"),
+        "{library}"
+    );
+    let made = call(
+        &client,
+        "new_project",
+        json!({ "name": "Q", "template": "article" }),
+    )
+    .await;
+    assert!(
+        ok(&made).starts_with("Made and opened “Q” at "),
+        "{}",
+        text(&made)
+    );
+    assert_eq!(app.sessions.open_projects().len(), 2);
+    let again = ok(&call(&client, "open_project", json!({ "project": "Q" })).await);
+    assert_eq!(again, "“Q” is open in TeXLocal already.");
+    let unknown = refused(&call(&client, "open_project", json!({ "project": "Nope" })).await);
+    assert!(unknown.starts_with("No project in TeXLocal's library is named “Nope”."));
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("paper.tex"), MAIN).unwrap();
+    let path = folder.path().to_string_lossy();
+    let opened = ok(&call(&client, "open_project", json!({ "project": path })).await);
+    assert!(opened.starts_with("Opened “"), "{opened}");
+    assert_eq!(app.sessions.open_projects().len(), 3);
+    let library = ok(&call(&client, "library", json!({})).await);
+    assert!(
+        library.contains("(opened where it is, open now)"),
+        "{library}"
+    );
+    // A tool still works on the project the agent's folder is in.
+    let outline = ok(&call(&client, "outline", json!({})).await);
+    assert!(
+        outline.ends_with("Intro (Section, main.tex:3)"),
+        "{outline}"
+    );
+    let made = ok(&call(&client, "outline", json!({ "project": "Q" })).await);
+    assert!(made.contains("Introduction"), "{made}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let look = json!({ "path": "main.tex", "line": 4, "column": 10 });
+    let found = ok(&call(&client, "look_up", look).await);
+    assert!(
+        found.starts_with("The label “intro”, defined at main.tex:3"),
+        "{found}"
+    );
+
+    let shell = refused(&call(&client, "apply_fix", json!({ "id": "shellEscape" })).await);
+    assert_eq!(
+        shell,
+        "Shell escape lets a build run programs, so only the person using TeXLocal can turn it on."
+    );
+    let added = call(&client, "apply_fix", json!({ "id": "package:graphicx" })).await;
+    assert!(
+        ok(&added).starts_with("Applied package:graphicx in main.tex."),
+        "{}",
+        text(&added)
+    );
+
+    let from = tempfile::tempdir().unwrap();
+    let figure = from.path().join("plot.png");
+    std::fs::write(&figure, "png").unwrap();
+    let import = |conflict: Option<&str>| json!({ "paths": [figure], "folder": "figures", "conflict": conflict });
+    let copied = ok(&call(&client, "import_files", import(None)).await);
+    assert_eq!(copied, "Copied figures/plot.png into the project.");
+    let clash = refused(&call(&client, "import_files", import(None)).await);
+    assert!(
+        clash.starts_with("Nothing was copied: the project has plot.png already."),
+        "{clash}"
+    );
+    let both = ok(&call(&client, "import_files", import(Some("keep_both"))).await);
+    assert_eq!(
+        both,
+        "Copied figures/plot-2.png into the project.\nNamed apart from files already there: plot.png as \
+         plot-2.png."
+    );
+    let hidden = json!({ "paths": [figure], "folder": ".git" });
+    refused(&call(&client, "import_files", hidden).await);
+    assert!(!app.root.join(".git").exists());
+
+    let trashed = call(&client, "trash", json!({ "path": "figures/plot-2.png" })).await;
+    let trashed = trashed.structured_content.unwrap()["trashed"].clone();
+    let back = json!({ "path": "figures/plot-2.png", "trashed": trashed });
+    let back = ok(&call(&client, "put_back", back).await);
+    assert_eq!(back, "Put figures/plot-2.png back from the Trash.");
+    assert!(app.root.join("figures/plot-2.png").is_file());
+
+    let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
+    assert_eq!(unbuilt, "No compiled PDF yet");
+    client.cancel().await.unwrap();
+}
+
+/// A one-page PDF, 200 by 100 points.
+fn blank_pdf() -> String {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>",
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", n + 1));
+    }
+    let xref = pdf.len();
+    pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sees_a_page_as_an_image() {
+    // A Mac renders with CoreGraphics; elsewhere Poppler does, when it is installed.
+    let renders = cfg!(target_os = "macos")
+        || ["pdftoppm", "pdfinfo"].iter().all(|tool| {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path).any(|dir| dir.join(tool).is_file())
+        });
+    let app = App::built("whileOpen", Some("alwaysAllow"), Some(&blank_pdf())).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let page = call(&client, "page_image", json!({ "page": 1, "scale": 1 })).await;
+    if !renders {
+        assert!(refused(&page).contains("Poppler"));
+        client.cancel().await.unwrap();
+        return;
+    }
+    assert_eq!(
+        ok(&page),
+        "Page 1, 200 by 100 points, as a 200 by 100 pixel image, 1.00 pixels to a point."
+    );
+    let image = page.content.iter().find_map(|block| block.as_image());
+    let image = image.expect("the page comes as an image");
+    assert_eq!(image.mime_type, "image/png");
+    assert!(image.data.starts_with("iVBORw0KGgo"), "a PNG");
+    let structured = page.structured_content.unwrap();
+    assert_eq!(structured["width"], 200);
+    assert!(structured.get("png").is_none());
+    let region = json!({ "page": 1, "x": 150, "y": 50 });
+    let corner = ok(&call(&client, "page_image", region).await);
+    assert!(
+        corner.starts_with("The region of page 1 at x 150.0, y 50.0, 50.0 wide and 50.0 high"),
+        "{corner}"
+    );
+    client.cancel().await.unwrap();
 }

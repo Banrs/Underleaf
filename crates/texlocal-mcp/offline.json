@@ -9,7 +9,7 @@
       "title": "TeXLocal",
       "version": "0.2.0"
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. If the person has turned shell escape on for the project, a build can run programs."
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `library` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs."
   },
   "discover": {
     "resultType": "complete",
@@ -23,7 +23,7 @@
     "capabilities": {
       "tools": {}
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. If the person has turned shell escape on for the project, a build can run programs.",
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `library` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.",
     "ttlMs": 0,
     "cacheScope": "private",
     "_meta": {
@@ -50,6 +50,114 @@
         "annotations": {
           "title": "Open projects",
           "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "library",
+        "description": "Lists every project TeXLocal knows: those in its library and folders opened where they are, with their folders and which are open.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "annotations": {
+          "title": "Library",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "open_project",
+        "description": "Opens a project in a TeXLocal window, by its name in `library` or a folder's full path, without bringing TeXLocal forward. Opening a folder adds it to the library, where it stays.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "project"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The project's name, as `library` lists it, or the full path of a folder on this computer to open where it is.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Open a project",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "new_project",
+        "description": "Makes a project in TeXLocal's library from a template and opens it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "name"
+          ],
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The new project's name, which is also its folder's in TeXLocal's library.",
+              "type": "string"
+            },
+            "template": {
+              "description": "What it starts from; `blank` if left out.",
+              "anyOf": [
+                {
+                  "oneOf": [
+                    {
+                      "description": "A main file with an empty document.",
+                      "type": "string",
+                      "const": "blank"
+                    },
+                    {
+                      "description": "An article, with a bibliography.",
+                      "type": "string",
+                      "const": "article"
+                    },
+                    {
+                      "description": "A report with chapters, with a bibliography.",
+                      "type": "string",
+                      "const": "report"
+                    },
+                    {
+                      "description": "Beamer slides.",
+                      "type": "string",
+                      "const": "presentation"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "engine": {
+              "description": "The TeX engine to build with; pdfLaTeX if left out.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "pdflatex",
+                "xelatex",
+                "lualatex",
+                null
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "New project",
+          "readOnlyHint": false,
+          "destructiveHint": false,
           "openWorldHint": false
         }
       },
@@ -1089,6 +1197,280 @@
           "readOnlyHint": false,
           "destructiveHint": false,
           "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "page_image",
+        "description": "Gives a page of the last build's PDF, or a region of it in points from the page's top-left corner, as a PNG image, to see a figure, a table or the layout. Needs a build.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "page"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "description": "The PDF page, from 1.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "x": {
+              "description": "The left edge of the region to show, in points from the page's left edge. Leave out x, y, width and height\nfor the whole page.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "y": {
+              "description": "The top edge of the region, in points from the page's top edge.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "width": {
+              "description": "The region's width in points; to the page's right edge if left out.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "height": {
+              "description": "The region's height in points; to the page's bottom edge if left out.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "scale": {
+              "description": "Pixels to a point. Left out, a whole page comes about 1200 pixels wide. An image is at most 2000 pixels on\nits long side.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Page image",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "look_up",
+        "description": "Says what is at a place in a file: a command or environment and its package, a label with its number and where it is defined, or a citation with its entry.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "line",
+            "column"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "The line, from 1.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "column": {
+              "description": "The column in characters, from 1.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Quick help",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "apply_fix",
+        "description": "Applies a fix `diagnostics` offers for a problem: installs the missing TeX Live package, adds the `\\usepackage` it needs, or switches to XeLaTeX. Compile afterwards to see the result. Never turns shell escape on.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "id"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The fix's id, as `diagnostics` gives it, such as `package:graphicx`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Apply a fix",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": true
+        }
+      },
+      {
+        "name": "import_files",
+        "description": "Copies files or folders from this computer, such as images or data, into the project.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "description": "The files or folders to copy in, as full paths on this computer.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "folder": {
+              "description": "The project's folder to copy them into, such as `figures`; the project's own folder if left out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "conflict": {
+              "description": "What to do when a file of the same name is there: `replace` it, or `keep_both`, numbering the new one. Left\nout, nothing is copied and the answer names the clashes.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "replace",
+                "keep_both",
+                null
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Import files",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "put_back",
+        "description": "Puts a file or folder that `trash` moved to the Trash back where it was.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "trashed"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Where the file or folder was in the project, relative to the project's folder.",
+              "type": "string"
+            },
+            "trashed": {
+              "description": "Where it is in the Trash, as `trash` answered.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Put back from the Trash",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "export_zip",
+        "description": "Saves the open documents, then writes the project's files, without its build output, to a new zip file, as TeXLocal's Export does.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "dest"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dest": {
+              "description": "The full path of the zip to make, ending in `.zip`. Nothing may be there yet.",
+              "type": "string"
+            },
+            "for_arxiv": {
+              "description": "Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, and the index and\nglossary files the build made. Defaults to false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Export as zip",
+          "readOnlyHint": false,
+          "destructiveHint": false,
           "openWorldHint": false
         }
       }
