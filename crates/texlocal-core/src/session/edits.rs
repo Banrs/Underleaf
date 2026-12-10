@@ -43,11 +43,15 @@ pub(crate) struct Fixed {
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AddedCitation {
-    key: String,
-    file: String,
+    pub key: String,
+    pub file: String,
     // None when the bibliography had the entry already.
-    edits: Option<ProjectEdits>,
+    pub edits: Option<ProjectEdits>,
 }
+
+/// What to answer once a citation is added.
+pub(crate) type Finish<T> =
+    Box<dyn FnOnce(&mut Actor, AddedCitation) -> Result<T, CoreError> + Send>;
 
 /// A fetched citation: the entry a bibliography has already, or the edit that adds it.
 enum Citation {
@@ -147,15 +151,26 @@ impl Actor {
     /// Adds fetched BibTeX to the bibliography the main file names, else the project's first `.bib`, else a new
     /// `references.bib`, unless one of them has an entry with its DOI or arXiv identifier already.
     pub fn add_citation(&mut self, fetched: String, reply: Pending<AddedCitation>) {
+        self.add_citation_then(fetched, Box::new(|_, added| Ok(added)), reply);
+    }
+
+    /// Adds a citation as `add_citation` does, then answers with what `finish` makes of it.
+    pub fn add_citation_then<T: Serialize + 'static>(
+        &mut self,
+        fetched: String,
+        finish: Finish<T>,
+        reply: Pending<T>,
+    ) {
         match self.citation(&fetched) {
-            Ok(Citation::Had(found)) => reply.send(Ok(found)),
+            Ok(Citation::Had(found)) => reply.send(finish(self, found)),
             Ok(Citation::Add(_)) => self.before(
                 Reason::AddCitation,
                 Ok(Box::new(move |actor, snapshot| {
-                    match actor.citation(&fetched)? {
-                        Citation::Had(found) => Ok(found),
-                        Citation::Add(then) => then(actor, snapshot),
-                    }
+                    let added = match actor.citation(&fetched)? {
+                        Citation::Had(found) => found,
+                        Citation::Add(then) => then(actor, snapshot)?,
+                    };
+                    finish(actor, added)
                 })),
                 reply,
             ),
@@ -165,6 +180,15 @@ impl Actor {
 
     /// Fetches the BibTeX for a DOI or an arXiv identifier, off the actor, then adds it as `add_citation` does.
     pub fn add_reference(&mut self, id: &str, reply: Pending<AddedCitation>) {
+        self.add_reference_then(id, Box::new(|_, added| Ok(added)), reply);
+    }
+
+    pub fn add_reference_then<T: Serialize + 'static>(
+        &mut self,
+        id: &str,
+        finish: Finish<T>,
+        reply: Pending<T>,
+    ) {
         let Some(source) = cite::citation_source(id) else {
             let refused = messages::not_a_reference(id.trim());
             return reply.send(Err(CoreError::bad_request(refused)));
@@ -179,7 +203,7 @@ impl Actor {
                         if actor.closing() {
                             return reply.send(Err(super::gone()));
                         }
-                        actor.add_citation(fetched, reply);
+                        actor.add_citation_then(fetched, finish, reply);
                     };
                     let _ = tx.send(Msg::Snapshotted(Box::new(add)));
                 }

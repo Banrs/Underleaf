@@ -15,6 +15,11 @@ texlocal_latex::messages! {
     build_not_saved = "The build didn’t start, because an open document couldn’t be saved.";
     not_text(path) = "“{path}” isn’t a text file.";
     too_large(path) = "“{path}” is too large to read.";
+    not_writable(path) = "“{path}” isn’t among the project’s files, so an agent can’t write it.";
+    changed_meanwhile(path) = "“{path}” changed in the editor meanwhile, so nothing was changed. Try again.";
+    nothing_to_replace = "Give the text to replace.";
+    text_not_found(path) = "The text to replace isn’t in “{path}”. Read the file again: it may have changed.";
+    text_found_often(path, count) = "The text to replace is in “{path}” {count} times. Give more of the text around it, or replace them all.";
     project_open = "That project is open already.";
     shares_folder(name) = "This folder holds or is inside “{name}”, which is open. Close “{name}” first.";
     session_stopped = "The project stopped after an internal error. Close it and open it again.";

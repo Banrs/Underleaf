@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
 use super::agent::{AgentIssues, FileText, HeadingList, Summary};
+use super::agent_edits::{AgentChange, AgentCitation};
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, ProjectEdits};
@@ -97,6 +98,16 @@ requests! {
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
         Headings {} -> HeadingList => actor.tree.headings(pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
+        WriteText { path: RelPath, text: String } -> AgentChange => actor.agent_write(path, text, pending),
+        EditText { path: RelPath, old: String, new: String, all: bool } -> AgentChange
+            => actor.agent_edit(path, old, new, all, pending),
+        AgentRename { kind: SymbolKind, from: String, to: String } -> AgentChange
+            => actor.agent_rename(kind, from, to, pending),
+        AgentReplace { query: String, replacement: String, match_case: bool, whole_word: bool } -> AgentChange
+            => actor.agent_replace(Query::new(&query, match_case, whole_word), replacement, pending),
+        AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> AgentChange
+            => actor.agent_restore(id, paths, pending),
+        AgentAddReference { id: String } -> AgentCitation => actor.agent_add_reference(&id, pending),
     }
 }
 
@@ -201,6 +212,8 @@ pub(crate) struct Actor {
     pub live: Live,
     pub snapshots: usize,
     pub queued: VecDeque<OnActor>,
+    // When an agent last changed the project.
+    pub agent_edited: Option<std::time::Instant>,
     stage: Stage,
 }
 
@@ -259,6 +272,7 @@ impl Actor {
             live: Live::default(),
             snapshots: 0,
             queued: VecDeque::new(),
+            agent_edited: None,
             stage: Stage::Open(in_session),
         };
         actor.reopen(ui.file.clone());

@@ -48,8 +48,26 @@ nonisolated enum AgentAccess: String, Codable, CaseIterable, Hashable, Sendable 
     case never, whileOpen, always
 }
 
+nonisolated struct AgentAddReference: SessionRequest {
+    typealias Reply = AgentCitation
+    static let command = "AgentAddReference"
+
+    var id: String
+}
+
 nonisolated enum AgentAnswer: String, Encodable, CaseIterable, Hashable, Sendable {
     case alwaysAllow, allowForADay, dontAllow
+}
+
+nonisolated struct AgentChange: Decodable, Hashable, Sendable {
+    var written: [Written]
+    var version: String?
+}
+
+nonisolated struct AgentCitation: Decodable, Hashable, Sendable {
+    var key: String
+    var file: String
+    var had: Bool
 }
 
 nonisolated struct AgentGrant: Decodable, Hashable, Sendable {
@@ -86,6 +104,33 @@ nonisolated enum AgentIssueKind: String, Decodable, CaseIterable, Hashable, Send
 nonisolated struct AgentIssues: Decodable, Hashable, Sendable {
     var build: BuildSummary
     var issues: [AgentIssue]
+}
+
+nonisolated struct AgentRename: SessionRequest {
+    typealias Reply = AgentChange
+    static let command = "AgentRename"
+
+    var kind: SymbolKind
+    var from: String
+    var to: String
+}
+
+nonisolated struct AgentReplace: SessionRequest {
+    typealias Reply = AgentChange
+    static let command = "AgentReplace"
+
+    var query: String
+    var replacement: String
+    var matchCase: Bool
+    var wholeWord: Bool
+}
+
+nonisolated struct AgentRestore: SessionRequest {
+    typealias Reply = AgentChange
+    static let command = "AgentRestore"
+
+    var id: String
+    var paths: [String]?
 }
 
 nonisolated struct AgentsState: Decodable, Hashable, Sendable {
@@ -389,6 +434,16 @@ nonisolated struct DuplicateProject: LibraryRequest {
 
     var id: String
     var name: String
+}
+
+nonisolated struct EditText: SessionRequest {
+    typealias Reply = AgentChange
+    static let command = "EditText"
+
+    var path: String
+    var old: String
+    var new: String
+    var all: Bool
 }
 
 nonisolated struct EndSnippet: SourceRequest {
@@ -944,6 +999,11 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case buildNotSaved = "build_not_saved"
     case notText = "not_text"
     case tooLarge = "too_large"
+    case notWritable = "not_writable"
+    case changedMeanwhile = "changed_meanwhile"
+    case nothingToReplace = "nothing_to_replace"
+    case textNotFound = "text_not_found"
+    case textFoundOften = "text_found_often"
     case projectOpen = "project_open"
     case sharesFolder = "shares_folder"
     case sessionStopped = "session_stopped"
@@ -1278,7 +1338,7 @@ nonisolated struct ReadText: SessionRequest {
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
-    case replaceAll, rename, addPackage, restore, addCitation
+    case replaceAll, rename, addPackage, restore, addCitation, agent, beforeOutside, outside, whileClosed
 
     var title: String {
         switch self {
@@ -1287,6 +1347,10 @@ nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
         case .addPackage: "Before Adding a Package"
         case .restore: "Before Restore"
         case .addCitation: "Before Adding a Citation"
+        case .agent: "Before an Agent’s Edits"
+        case .beforeOutside: "Before Changes from Outside TeXLocal"
+        case .outside: "Changed Outside TeXLocal"
+        case .whileClosed: "Changed While TeXLocal Was Closed"
         }
     }
 }
@@ -1829,6 +1893,14 @@ nonisolated struct Wrap: SourceRequest {
 
     var selections: [TextRange]
     var template: String
+}
+
+nonisolated struct WriteText: SessionRequest {
+    typealias Reply = AgentChange
+    static let command = "WriteText"
+
+    var path: String
+    var text: String
 }
 
 nonisolated struct Written: Decodable, Hashable, Sendable {

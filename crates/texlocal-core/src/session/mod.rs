@@ -17,6 +17,7 @@
 
 mod actor;
 mod agent;
+mod agent_edits;
 mod build;
 mod document;
 mod documents;

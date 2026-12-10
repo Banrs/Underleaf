@@ -185,11 +185,34 @@ impl Actor {
         self.then_on_actor(take, then, reply);
     }
 
+    /// Runs `then` in turn with the session's other changes to history, without a version before it.
+    pub fn without_version<T: Serialize + 'static>(
+        &mut self,
+        then: Result<Then<T>, CoreError>,
+        reply: Pending<T>,
+    ) {
+        match then {
+            Ok(then) => self.then_on_actor(|_| Ok(None), then, reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
     pub fn history_restore(
         &mut self,
         id: String,
         paths: Option<Vec<RelPath>>,
         reply: Pending<ProjectEdits>,
+    ) {
+        self.history_restore_then(id, paths, |_, edits| Ok(edits), reply);
+    }
+
+    /// Restores as `history_restore` does, then answers with what `finish` makes of the edits.
+    pub fn history_restore_then<T: Serialize + 'static>(
+        &mut self,
+        id: String,
+        paths: Option<Vec<RelPath>>,
+        finish: impl FnOnce(&mut Self, ProjectEdits) -> Result<T, CoreError> + Send + 'static,
+        reply: Pending<T>,
     ) {
         if let Err(err) = self.text_to_edit() {
             return reply.send(Err(err));
@@ -205,7 +228,7 @@ impl Actor {
             let snapshot = history.take(&project, Taken::Before(Reason::Restore))?;
             Ok((files, snapshot.map(|id| id.to_string())))
         };
-        let put_back = |actor: &mut Self, (files, snapshot): (Vec<(String, Vec<u8>)>, _)| {
+        let put_back = move |actor: &mut Self, (files, snapshot): (Vec<(String, Vec<u8>)>, _)| {
             let open = actor.text_to_edit()?;
             let (mut edits, mut others) = (None, Vec::new());
             for (path, bytes) in files {
@@ -227,11 +250,12 @@ impl Actor {
                 actor.reload_tree();
             }
             let written = written.into_iter().map(|file| Written { file, count: 0 });
-            Ok(ProjectEdits {
+            let edits = ProjectEdits {
                 edits,
                 written: written.collect(),
                 snapshot,
-            })
+            };
+            finish(actor, edits)
         };
         self.then_on_actor(restore, put_back, reply);
     }

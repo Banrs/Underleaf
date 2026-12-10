@@ -324,3 +324,114 @@ async fn a_connection_is_asked_about_one_folder_at_a_time_and_an_answer_is_for_t
     );
     assert_eq!(asked["value"]["value"]["connected"][0]["session"], SESSION);
 }
+
+fn reasons(rig: &Rig) -> Vec<Value> {
+    let versions = rig.call("ListVersions", json!({}));
+    let versions = versions.as_array().unwrap().iter();
+    versions.map(|version| version["reason"].clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_writes_and_edits_files_with_a_version_before_its_first_edit() {
+    let rig = project().await;
+    let written = ask(
+        &rig,
+        "WriteText",
+        json!({ "path": "notes/todo.tex", "text": "first\nsecond\n" }),
+    )
+    .await;
+    assert_eq!(
+        written["written"],
+        json!([{ "file": "notes/todo.tex", "count": 0 }])
+    );
+    assert!(written["version"].is_string(), "{written}");
+    assert_eq!(rig.read("notes/todo.tex"), "first\nsecond\n");
+    rig.section("tree", |tree| tree.to_string().contains("todo.tex"));
+    let edit = |old: &str, new: &str, all| json!({ "path": "notes/todo.tex", "old": old, "new": new, "all": all });
+    let edited = ask(&rig, "EditText", edit("second", "2nd", false)).await;
+    assert!(
+        edited["version"].is_null(),
+        "one version for a burst: {edited}"
+    );
+    assert_eq!(rig.read("notes/todo.tex"), "first\n2nd\n");
+    let refused = |args| rig.sessions.ask(SESSION, "EditText", args);
+    assert_eq!(
+        refused(edit("absent", "x", false)).await.unwrap_err().kind,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        refused(edit("\n", "x", false)).await.unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    ask(&rig, "EditText", edit("\n", " \n", true)).await;
+    assert_eq!(rig.read("notes/todo.tex"), "first \n2nd \n");
+    assert_eq!(reasons(&rig).iter().filter(|r| *r == "agent").count(), 1);
+
+    let refused = |path: &str| {
+        let args = json!({ "path": path, "text": "x" });
+        rig.sessions.ask(SESSION, "WriteText", args)
+    };
+    for path in ["build/x.tex", ".texlocal.json", "../out.tex", "figure.png"] {
+        assert_eq!(
+            refused(path).await.unwrap_err().kind,
+            ErrorKind::Invalid,
+            "{path}"
+        );
+    }
+    let outside = rig.library.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, rig.root().join("linked")).unwrap();
+    assert_eq!(
+        refused("linked/x.tex").await.unwrap_err().kind,
+        ErrorKind::Invalid
+    );
+    assert!(!outside.join("x.tex").exists());
+    // The agent's own writes aren't changes from outside.
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        !reasons(&rig).contains(&json!("outside")),
+        "{:?}",
+        reasons(&rig)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_edit_of_the_shown_document_reaches_the_editor_as_an_undoable_reload() {
+    let rig = project().await;
+    let doc = rig.open_document("main.tex");
+    doc.edit(0, 0, "% typed\n", None, false);
+    let args = json!({ "path": "main.tex", "old": "Intro", "new": "Introduction", "all": false });
+    ask(&rig, "EditText", args).await;
+    assert!(rig.read("main.tex").starts_with("% typed\n"), "saved first");
+    assert!(rig.read("main.tex").contains("\\section{Introduction}"));
+    // The app applies it as an edit, which the session takes as the disk's text.
+    let reload = rig.event("reload", |edits| edits["path"] == "main.tex");
+    let edit = &reload["edits"][0];
+    let at = |key: &str| edit[key].as_u64().unwrap() as u32;
+    doc.edit(
+        at("start"),
+        at("length"),
+        edit["text"].as_str().unwrap(),
+        None,
+        false,
+    );
+    assert!(
+        doc.with(|source| source.text())
+            .contains("\\section{Introduction}")
+    );
+
+    let renamed = ask(
+        &rig,
+        "AgentRename",
+        json!({ "kind": "label", "from": "intro", "to": "start" }),
+    )
+    .await;
+    let files: Vec<&str> = (renamed["written"].as_array().unwrap().iter())
+        .map(|w| w["file"].as_str().unwrap())
+        .collect();
+    assert!(
+        files.contains(&"ch.tex") && files.contains(&"main.tex"),
+        "{renamed}"
+    );
+    assert!(rig.read("ch.tex").contains("\\ref{start}"));
+}
