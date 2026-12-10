@@ -71,12 +71,13 @@ import and any later reader give the same LaTeX.
 
 A reference is looked up, never typed from memory, by a person or an agent.
 
-- **Finding a reference by title or author**, not only by DOI or arXiv identifier. Crossref needs no key and gives
-  BibTeX for a DOI; DBLP (computer science) and PubMed (biomedicine) fill gaps. OpenAlex has needed a key since
-  February 2026, so it's optional. A search sends the words typed and nothing about the project, and a match already
-  in the `.bib` is marked.
-- **From a paper's PDF:** dropping it reads its DOI or arXiv identifier from its metadata or first page and looks the
-  entry up.
+- **Finding a reference by title or author** (core built; the app's part is in `docs/mac-round.md`), not only by DOI
+  or arXiv identifier. Crossref needs no key and gives BibTeX for a DOI; PubMed (biomedicine) fills gaps. DBLP
+  (computer science) is left until its API answers outside a browser, and OpenAlex has needed a key since February
+  2026, so it's optional. A search sends the words typed and nothing about the project, and a match already in the
+  `.bib` is marked.
+- **From a paper's PDF** (core built; the app's part is in `docs/mac-round.md`): dropping it reads its DOI or arXiv
+  identifier from its first pages or its file's name, and its title from its metadata, and looks the entry up.
 - **From another reference manager:** a `.ris` file or an EndNote XML library becomes entries to add, through Pandoc.
 - **Zotero:** read the user's library through Zotero 7's local API (`localhost:23119`, once the user allows it in
   Zotero) and, when Better BibTeX is installed, use its keys and its citation picker. Entries cited are copied into

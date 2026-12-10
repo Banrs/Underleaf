@@ -104,7 +104,13 @@ texlocal_latex::messages! {
     reference_refused(host, status) = "{host} couldn’t be reached (HTTP {status}). Try again later.";
     reference_unreachable(host) = "{host} couldn’t be reached. Check the internet connection, then try again.";
     reference_timed_out(host) = "{host} didn’t answer in time. Try again later.";
-    reference_failed(host, output) = "The BibTeX couldn’t be fetched from {host}:\n{output}";
+    reference_failed(host, output) = "{host} couldn’t be asked:\n{output}";
+    nothing_to_find = "Give some words of the title or the authors to find.";
+    answer_unread(host) = "{host}’s answer couldn’t be read. Try again later.";
+    not_a_pdf(name) = "“{name}” isn’t a PDF.";
+    pdf_too_large(name) = "“{name}” is over 200 MB, more than a paper holds.";
+    pdf_unread(error) = "The PDF’s text couldn’t be read: {error}";
+    no_poppler_text = "Reading a PDF needs Poppler’s pdftotext and pdfinfo on the PATH, such as from the poppler-utils package.";
 
     version_needs_name = "A version needs a name.";
     only_text_compared = "Only a text file can be compared.";

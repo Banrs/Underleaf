@@ -795,18 +795,19 @@ async fn an_agent_looks_up_a_place_in_a_file_open_or_not() {
     assert_eq!(past, ErrorKind::Invalid);
 }
 
-/// A one-page PDF 200 by 100 points with a black box 50 by 30 points whose top-left corner is at x 10, y 60.
-fn box_pdf() -> String {
-    let content = "0 0 0 rg 10 10 50 30 re f\n";
+/// A one-page PDF 200 by 100 points that draws `content`, with Helvetica as `/F1`, and `title` in its metadata.
+fn pdf(content: &str, title: &str) -> String {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>"
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
             .to_owned(),
         format!(
             "<< /Length {} >>\nstream\n{content}endstream",
             content.len()
         ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!("<< /Title ({title}) >>"),
     ];
     let mut pdf = String::from("%PDF-1.4\n");
     let mut offsets = Vec::new();
@@ -821,9 +822,14 @@ fn box_pdf() -> String {
         pdf.push_str(&format!("{offset:010} 00000 n \n"));
     }
     pdf.push_str(&format!(
-        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        "trailer\n<< /Size {size} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n"
     ));
     pdf
+}
+
+/// A black box 50 by 30 points whose top-left corner is at x 10, y 60.
+fn box_pdf() -> String {
+    pdf("0 0 0 rg 10 10 50 30 re f\n", "A box")
 }
 
 /// The width and height a base64 PNG's header gives.
@@ -876,6 +882,46 @@ async fn a_page_or_a_region_of_it_is_rendered_as_a_png() {
     let missing = json!({ "page": 2 });
     assert_eq!(
         refused(&rig, "PageImage", missing).await,
+        ErrorKind::Invalid
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_papers_pdf_anywhere_gives_its_doi_and_title() {
+    let rig = project().await;
+    let folder = tempfile::tempdir().unwrap();
+    let paper = folder.path().join("handbook.pdf");
+    let text = "BT /F1 8 Tf 10 50 Td (The DOI Handbook, doi:10.1000/182.) Tj ET\n";
+    std::fs::write(&paper, pdf(text, "The DOI Handbook")).unwrap();
+    let asked = json!({ "path": paper });
+    // A Mac reads it with PDFKit; elsewhere Poppler does, when it is installed.
+    if !cfg!(target_os = "macos") && !(on_path("pdftotext") && on_path("pdfinfo")) {
+        let refused = rig.sessions.ask(SESSION, "ReferenceInPdf", asked).await;
+        assert!(refused.unwrap_err().message.text.contains("Poppler"));
+        return;
+    }
+    let found = ask(&rig, "ReferenceInPdf", asked).await;
+    assert_eq!(
+        found,
+        json!({ "id": "10.1000/182", "title": "The DOI Handbook" })
+    );
+    let notes = folder.path().join("notes.pdf");
+    std::fs::write(&notes, "not a PDF").unwrap();
+    for path in [notes, "handbook.pdf".into()] {
+        let asked = json!({ "path": path });
+        assert_eq!(
+            refused(&rig, "ReferenceInPdf", asked).await,
+            ErrorKind::Invalid
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_for_no_words_is_refused_before_anything_is_sent() {
+    let rig = project().await;
+    let asked = json!({ "query": "  " });
+    assert_eq!(
+        refused(&rig, "FindReferences", asked).await,
         ErrorKind::Invalid
     );
 }

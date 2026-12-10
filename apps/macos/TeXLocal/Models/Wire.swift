@@ -304,6 +304,10 @@ nonisolated struct BuildSummary: Decodable, Hashable, Sendable {
     var last: LastBuild?
 }
 
+nonisolated enum Catalog: String, Decodable, CaseIterable, Hashable, Sendable {
+    case crossref, pubmed
+}
+
 nonisolated struct Change: Decodable, Hashable, Sendable {
     var edits: [TextEdit]
     var selections: [TextRange]
@@ -635,6 +639,13 @@ nonisolated struct FileText: Decodable, Hashable, Sendable {
     var unsaved: Bool
 }
 
+nonisolated struct FindReferences: SessionRequest {
+    typealias Reply = [FoundReference]
+    static let command = "FindReferences"
+
+    var query: String
+}
+
 nonisolated struct FindRestorationProject: LibraryRequest {
     typealias Reply = RestorationProject?
     static let command = "FindRestorationProject"
@@ -691,6 +702,16 @@ nonisolated struct ForwardLoc: Decodable, Hashable, Sendable {
     var width: Double?
     var height: Double?
     var matches: [ForwardLoc]
+}
+
+nonisolated struct FoundReference: Decodable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var authors: [String]
+    var year: Int?
+    var venue: String?
+    var source: Catalog
+    var inBibliography: String?
 }
 
 nonisolated struct FreeProjectName: LibraryRequest {
@@ -1217,6 +1238,12 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case referenceUnreachable = "reference_unreachable"
     case referenceTimedOut = "reference_timed_out"
     case referenceFailed = "reference_failed"
+    case nothingToFind = "nothing_to_find"
+    case answerUnread = "answer_unread"
+    case notAPdf = "not_a_pdf"
+    case pdfTooLarge = "pdf_too_large"
+    case pdfUnread = "pdf_unread"
+    case noPopplerText = "no_poppler_text"
     case versionNeedsName = "version_needs_name"
     case onlyTextCompared = "only_text_compared"
     case versionGone = "version_gone"
@@ -1417,6 +1444,11 @@ nonisolated struct PdfPlace: Codable, Hashable, Sendable {
     var y: Double
 }
 
+nonisolated struct PdfReference: Decodable, Hashable, Sendable {
+    var id: String?
+    var title: String?
+}
+
 nonisolated struct ProjectEdits: Decodable, Hashable, Sendable {
     var edits: DocumentEdits?
     var written: [Written]
@@ -1541,6 +1573,13 @@ nonisolated struct ReferenceAt: SourceRequest {
     static let command = "ReferenceAt"
 
     var at: Int
+}
+
+nonisolated struct ReferenceInPdf: SessionRequest {
+    typealias Reply = PdfReference
+    static let command = "ReferenceInPdf"
+
+    var path: String
 }
 
 nonisolated struct Region: Codable, Hashable, Sendable {

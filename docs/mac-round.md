@@ -42,3 +42,17 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
 - File › Export as Word…: a save panel for a `.docx` beside Export as Zip…, sending `ExportDocx`; offer
   `InstallPandoc` when Pandoc is missing, and show the answer's `warnings` (what didn't convert) when there are any.
   Open the result in Word or Pages: headings, citations and the bibliography, footnotes, equations and figures.
+- References (roadmap step 3, core built): the Citation from DOI or arXiv… field also takes a title or authors' names.
+  When it isn't a DOI or arXiv identifier, send `FindReferences` and list the matches (title, authors, year, venue),
+  marking with its key one the bibliography has already (`inBibliography`); choosing a match sends `AddReference` with
+  its `id`, a DOI. A PDF dropped on the editor or the bibliography sends `ReferenceInPdf`, then `AddReference` with the
+  `id` it gives, else `FindReferences` with its `title`, else says nothing was found. Agree the pictures first.
+- `ReferenceInPdf` with PDFKit (`sys/macos.rs`), which no session has run; the Mac CI runs only the hand-written PDF.
+  Check its text and title on real papers: a two-column paper, an arXiv preprint (whose sideways stamp must come out
+  as `arXiv:…` on one line), a journal PDF with its DOI on the first page, and a scanned PDF with no text, which should
+  answer with only its title, or nothing. `objc2-pdf-kit`, and `dispatch2`, which came with it, are Zlib, Apache-2.0
+  or MIT, all of which `deny.toml` allows; run `cargo deny check` on the Mac, which the container didn't have.
+- DBLP isn't asked yet: from the container, dblp.org's search, its mirrors and its `.bib` records all answered with
+  its bot check (HTTP 202 and a page asking for JavaScript), whatever the user agent. Try
+  `curl 'https://dblp.org/search/publ/api?q=attention&format=json&h=8'` from a Mac; if it answers JSON, save it as a
+  fixture and add DBLP to the search.

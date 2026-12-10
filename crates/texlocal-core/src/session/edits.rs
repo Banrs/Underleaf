@@ -1,10 +1,13 @@
+use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use texlocal_latex::cite::PdfReference;
 use texlocal_latex::facts::{Facts, Place};
 use texlocal_latex::logparse::Fix;
+use texlocal_latex::lookup::Candidate;
 use texlocal_latex::message::Message;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::{self, SymbolKind, Text, TextEdit};
@@ -50,6 +53,15 @@ pub(crate) struct AddedCitation {
     pub file: String,
     // None when the bibliography had the entry already.
     pub edits: Option<ProjectEdits>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FoundReference {
+    #[serde(flatten)]
+    pub reference: Candidate,
+    // The key the project's bibliography has it under already.
+    pub in_bibliography: Option<String>,
 }
 
 /// A fetched citation: the entry a bibliography has already, or the edit that adds it.
@@ -219,27 +231,9 @@ impl Actor {
 
     fn citation(&mut self, fetched: &str, agent: bool) -> Result<Citation, CoreError> {
         let taken = self.defined(SymbolKind::Citation)?;
-        let scan = Arc::clone(
-            &self
-                .tree
-                .scan
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
         let tidied = cite::tidy(fetched, taken)
             .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
-        let mut bibs = (self.tree.main.as_deref())
-            .map_or_else(Vec::new, |main| project::bibliographies(&scan, main));
-        if bibs.is_empty() {
-            let mut own: Vec<&String> = self
-                .tree
-                .files
-                .iter()
-                .filter(|file| file_kind(file) == FileKind::Bib)
-                .collect();
-            own.sort();
-            bibs.extend(own.into_iter().take(1).cloned());
-        }
+        let bibs = self.bibliographies();
         let (root, docs) = (self.core.project.root.clone(), self.docs.handles());
         let text = |rel: &str| current_text(&docs, &root, rel);
         for bib in &bibs {
@@ -295,6 +289,57 @@ impl Actor {
                 edits: Some(edits),
             })
         })))
+    }
+
+    /// Finds references by words, off the actor, marking those the bibliography has already.
+    pub fn find_references(&self, query: String, reply: Pending<Vec<FoundReference>>) {
+        let (root, docs) = (&self.core.project.root, self.docs.handles());
+        let bibs = self.bibliographies().into_iter();
+        let bibs: Vec<String> = bibs
+            .filter_map(|bib| current_text(&docs, root, &bib))
+            .collect();
+        let (service, children) = (Arc::clone(&self.core.service), self.core.children);
+        tokio::spawn(async move {
+            let path = service.tool_paths().0;
+            let found = citations::search(&service.processes, children, &query, &path).await;
+            let marked = |reference: Candidate| FoundReference {
+                in_bibliography: bibs.iter().find_map(|bib| cite::entry_for(bib, &reference)),
+                reference,
+            };
+            reply.send(found.map(|found| found.into_iter().map(marked).collect()));
+        });
+    }
+
+    /// Reads what identifies a paper from its PDF, which can be anywhere.
+    pub fn reference_in_pdf(&self, path: PathBuf, reply: Pending<PdfReference>) {
+        let (service, children) = (Arc::clone(&self.core.service), self.core.children);
+        tokio::spawn(async move {
+            reply.send(citations::in_pdf(&service, children, &path).await);
+        });
+    }
+
+    /// The bibliographies the main file names, else the project's first `.bib`.
+    fn bibliographies(&self) -> Vec<String> {
+        let scan = Arc::clone(
+            &self
+                .tree
+                .scan
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let mut bibs = (self.tree.main.as_deref())
+            .map_or_else(Vec::new, |main| project::bibliographies(&scan, main));
+        if bibs.is_empty() {
+            let mut own: Vec<&String> = self
+                .tree
+                .files
+                .iter()
+                .filter(|file| file_kind(file) == FileKind::Bib)
+                .collect();
+            own.sort();
+            bibs.extend(own.into_iter().take(1).cloned());
+        }
+        bibs
     }
 
     /// The shown document's text, after saving every edit and closing documents a failed save had kept open, so every

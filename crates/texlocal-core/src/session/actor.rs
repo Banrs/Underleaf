@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use texlocal_latex::cite::PdfReference;
 use texlocal_latex::diff::DiffLine;
 use texlocal_latex::logparse::Fix;
 use texlocal_latex::project::Indexed;
@@ -18,7 +19,7 @@ use super::agent::{AgentIssues, FileText, HeadingList, Summary};
 use super::agent_edits::{AgentFixed, AgentImported};
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
-use super::edits::{AddedCitation, Fixed, ProjectEdits};
+use super::edits::{AddedCitation, Fixed, FoundReference, ProjectEdits};
 use super::live::Live;
 use super::navigate::{BadBoxArea, QuickHelp, QuickOpenItem};
 use super::scans::Usages;
@@ -66,6 +67,8 @@ requests! {
         ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, pending),
         AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, false, pending),
         AddReference { id: String } -> AddedCitation => actor.add_reference(&id, false, pending),
+        FindReferences { query: String } -> Vec<FoundReference> => actor.find_references(query, pending),
+        ReferenceInPdf { path: PathBuf } -> PdfReference => actor.reference_in_pdf(path, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),

@@ -99,7 +99,7 @@ pub(crate) async fn render_page(
     let number = page.to_string();
     let mut info = process::tool(&pdfinfo, path_env);
     info.args(["-f", &number, "-l", &number]).arg(pdf);
-    let (_, said, _) = process::run(processes, Some(owner), info, Some(RENDERING)).await?;
+    let (_, said, _) = process::run(processes, Some(owner), info, Some(POPPLER)).await?;
     let size =
         page_size(&said, page).ok_or_else(|| CoreError::bad_request(messages::no_page(page)))?;
     let fit = fit(size)?;
@@ -122,14 +122,50 @@ pub(crate) async fn render_page(
         .args(["-W", &fit.width.to_string(), "-H", &fit.height.to_string()])
         .arg(pdf)
         .arg(&out);
-    let (code, said, _) = process::run(processes, Some(owner), render, Some(RENDERING)).await?;
+    let (code, said, _) = process::run(processes, Some(owner), render, Some(POPPLER)).await?;
     match fs::read(out.with_extension("png")) {
         Ok(png) if code == 0 => Ok((png, size, fit)),
         _ => Err(CoreError::internal(messages::page_unrendered(said.trim()))),
     }
 }
 
-const RENDERING: Duration = Duration::from_secs(60);
+/// How long one of Poppler's tools may take.
+const POPPLER: Duration = Duration::from_secs(60);
+
+/// The first pages' text, each ended by a form feed, and the title the metadata gives, read with Poppler's
+/// `pdftotext` and `pdfinfo` when they are on the PATH.
+pub(crate) async fn pdf_text(
+    processes: &Processes,
+    owner: u64,
+    path_env: &str,
+    pdf: &Path,
+    pages: usize,
+) -> Result<(String, Option<String>), CoreError> {
+    let missing = || CoreError::not_found(messages::no_poppler_text());
+    let pdftotext = find_tool("pdftotext", path_env).ok_or_else(missing)?;
+    let pdfinfo = find_tool("pdfinfo", path_env).ok_or_else(missing)?;
+    let out = tempfile::NamedTempFile::new()?;
+    let mut text = process::tool(&pdftotext, path_env);
+    text.args(["-l", &pages.to_string()])
+        .arg(pdf)
+        .arg(out.path());
+    let mut info = process::tool(&pdfinfo, path_env);
+    info.arg(pdf);
+    let (read, described) = tokio::try_join!(
+        process::run(processes, Some(owner), text, Some(POPPLER)),
+        process::run(processes, Some(owner), info, Some(POPPLER)),
+    )?;
+    match read {
+        (0, _, false) => {}
+        (_, said, _) => return Err(CoreError::bad_request(messages::pdf_unread(said.trim()))),
+    }
+    let title = described
+        .1
+        .lines()
+        .find_map(|line| line.strip_prefix("Title:"));
+    let title = title.map(|title| title.trim().to_owned());
+    Ok((crate::lossy_string(fs::read(out.path())?), title))
+}
 
 /// A page's size in points from what `pdfinfo` says of it, turned as it is shown.
 fn page_size(said: &str, page: u32) -> Option<(f64, f64)> {

@@ -5,13 +5,16 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use objc2::AnyThread;
+use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{CFMutableData, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGPDFBox, CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSFileManager, NSURL};
+use objc2_foundation::{NSFileManager, NSString, NSURL};
 use objc2_image_io::CGImageDestination;
+use objc2_pdf_kit::{PDFDocument, PDFDocumentTitleAttribute};
 
 use crate::atomic::Flush;
 use crate::error::CoreError;
@@ -109,6 +112,43 @@ fn render_now(
         return Err(failed());
     }
     Ok((data.to_vec(), size, fit))
+}
+
+/// The first pages' text, each ended by a form feed as Poppler ends them, and the title the metadata gives, read with
+/// PDFKit.
+pub(crate) async fn pdf_text(
+    _processes: &Processes,
+    _owner: u64,
+    _path_env: &str,
+    pdf: &Path,
+    pages: usize,
+) -> Result<(String, Option<String>), CoreError> {
+    let pdf = pdf.to_owned();
+    let reading = tokio::task::spawn_blocking(move || autoreleasepool(|_| read_now(&pdf, pages)));
+    let failed = |err| CoreError::internal(messages::unexpected(err));
+    reading.await.map_err(failed)?
+}
+
+fn read_now(pdf: &Path, pages: usize) -> Result<(String, Option<String>), CoreError> {
+    let unread = || CoreError::bad_request(messages::pdf_unread(pdf.display()));
+    let url = NSURL::from_file_path(pdf).ok_or_else(unread)?;
+    let document = unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url) };
+    let document = document.ok_or_else(unread)?;
+    // `pageAtIndex:` raises an exception for a page past the last.
+    let count = unsafe { document.pageCount() }.min(pages);
+    let text = (0..count).map(|index| {
+        let page = unsafe { document.pageAtIndex(index) };
+        let text = page.and_then(|page| unsafe { page.string() });
+        format!(
+            "{}\u{c}",
+            text.map(|text| text.to_string()).unwrap_or_default()
+        )
+    });
+    let attributes = unsafe { document.documentAttributes() };
+    let title =
+        attributes.and_then(|found| found.objectForKey(unsafe { PDFDocumentTitleAttribute }));
+    let title = title.and_then(|title| title.downcast::<NSString>().ok());
+    Ok((text.collect(), title.map(|title| title.to_string())))
 }
 
 /// Converts an old Word document to `.docx` with macOS's own textutil.
