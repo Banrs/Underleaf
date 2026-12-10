@@ -340,6 +340,12 @@ fn html_with_nothing_to_paste_reads_as_no_blocks() {
 }
 
 #[test]
+fn elements_nested_without_end_are_read_without_exhausting_the_stack() {
+    let html = format!("{}deep", "<b><i>".repeat(100_000));
+    assert_eq!(pasted(&html), "\\textbf{\\emph{deep}}");
+}
+
+#[test]
 fn truncated_or_garbled_html_never_panics() {
     let html = concat!(
         "<!DOCTYPE html><html><head><style>p > b { }</style></head><body><!--StartFragment-->",

@@ -30,6 +30,9 @@ const VOID: [&str; 14] = [
     "track", "wbr",
 ];
 
+/// How deep elements may nest; one deeper is read as closed, so reading and dropping the tree can't exhaust the stack.
+const DEPTH: usize = 128;
+
 const DROPPED: [&str; 6] = ["head", "style", "script", "title", "o:p", "annotation"];
 
 /// Word's `<![if !supportLists]>` block, read as an element, which holds a list paragraph's marker.
@@ -174,7 +177,7 @@ fn parse(html: &str) -> Element {
                 let end = format!("</{}", element.name);
                 rest = &rest[rest.to_ascii_lowercase().find(&end).unwrap_or(rest.len())..];
             }
-            if closed || VOID.contains(&element.name.as_str()) {
+            if closed || VOID.contains(&element.name.as_str()) || tree.open.len() >= DEPTH {
                 tree.top().children.push(Node::Element(element));
             } else {
                 tree.open.push(element);
