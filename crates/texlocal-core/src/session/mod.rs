@@ -20,6 +20,7 @@ mod agent;
 mod agent_edits;
 mod bibliography;
 mod build;
+mod comments;
 mod document;
 mod documents;
 mod edits;

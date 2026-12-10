@@ -5,6 +5,8 @@ use std::time::SystemTime;
 
 use serde_json::json;
 use tempfile::TempPath;
+use texlocal_latex::syntax::comments;
+use texlocal_latex::{FileKind, file_kind};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -41,7 +43,7 @@ pub(crate) fn export_zip(
                 let modified = fs::metadata(&entry.path).and_then(|meta| meta.modified());
                 writer.add_directory(format!("{}/", entry.rel), options(modified))?;
             } else {
-                match add_file(&mut writer, &entry.rel, &entry.path) {
+                match add_file(&mut writer, &entry.rel, &entry.path, for_arxiv) {
                     Err(err) if err.kind == crate::ErrorKind::NotFound => {}
                     added => added?,
                 }
@@ -71,12 +73,24 @@ pub(crate) fn persist(temp: TempPath, dest: &Path, replace: bool) -> Result<(), 
     })
 }
 
-fn add_file(writer: &mut ZipWriter<File>, rel: &str, path: &Path) -> Result<(), CoreError> {
+/// Adds a file; for arXiv, a LaTeX file without its comment threads, which arXiv would publish with the sources.
+fn add_file(
+    writer: &mut ZipWriter<File>,
+    rel: &str,
+    path: &Path,
+    for_arxiv: bool,
+) -> Result<(), CoreError> {
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let options = options(meta.modified()).large_file(meta.len() >= 3 << 30);
+    let stripped = (for_arxiv && file_kind(rel) == FileKind::Tex)
+        .then(|| comments::without_threads(&fs::read_to_string(path).ok()?))
+        .flatten();
     writer.start_file(rel, options)?;
-    io::copy(&mut file, writer)?;
+    match stripped {
+        Some(text) => writer.write_all(text.as_bytes())?,
+        None => drop(io::copy(&mut file, writer)?),
+    }
     Ok(())
 }
 

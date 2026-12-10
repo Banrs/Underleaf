@@ -83,3 +83,13 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   its bot check (HTTP 202 and a page asking for JavaScript), whatever the user agent. Try
   `curl 'https://dblp.org/search/publ/api?q=attention&format=json&h=8'` from a Mac; if it answers JSON, save it as a
   fixture and add DBLP to the search.
+- Comments in the source (roadmap step 8, core built). The core reads threads (`Threads` for the open document, the
+  `comments` section for the project) and makes each change as one edit (`AddComment`, `ReplyComment`,
+  `ResolveComment`, `CommentAsTodo`); the app still needs, each from a picture agreed first:
+  - Threads drawn in the margin beside their anchor line, each entry with its author and date, following the text as
+    it scrolls and wraps.
+  - The comment lines themselves: hidden, dimmed or left as they are, which is a picture to agree.
+  - Adding, replying and resolving from the margin and from the menu, signed with the person's name: the system's full
+    user name, changeable in Settings, with today's local date.
+  - A list of the project's comments, by file, from the `comments` section; choosing one shows its line.
+  - Switching a thread to `todonotes`, with a word that the document needs `\usepackage{todonotes}`.

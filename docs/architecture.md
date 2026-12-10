@@ -10,7 +10,7 @@ change makes a line here wrong, change the line in the same commit.
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
 | `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), import and export, documents made into projects and projects into Word files through Pandoc (`convert.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source (`session/comments.rs`), import and export, documents made into projects and projects into Word files through Pandoc (`convert.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -94,7 +94,8 @@ timer alone, so it fires at most that often.
 4. The session gets `Msg::Edited`, marks the document dirty and arms Autosave. If Live Preview is
    running, the edit is sent to TeXpresso as a patch.
 5. 700 ms after the last edit, the file is written; 150 ms after saving, all open sources' facts are read again,
-   closed sources use the file cache, and the project is checked; the checks are published as a section.
+   closed sources use the file cache, and the project is checked; the checks, the outline and every file's comment
+   threads (`Comments`, gathered with each file's facts) are published as sections.
 
 ## What a build goes through
 

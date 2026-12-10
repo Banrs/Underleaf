@@ -30,6 +30,10 @@ texlocal_latex::messages! {
     not_writable(path) = "“{path}” isn’t among the project’s files, so an agent can’t write it.";
     changed_meanwhile(path) = "“{path}” changed in the editor meanwhile, so nothing was changed. Try again.";
     nothing_to_replace = "Give the text to replace.";
+    not_latex(path) = "“{path}” isn’t a LaTeX file, so it has no comments.";
+    no_line(path, line) = "“{path}” has no line {line}.";
+    no_comment(path, line) = "“{path}” has no comment at line {line}. List its comments again: they may have moved.";
+    no_comment_text = "Give the comment’s text.";
     leads_out(path) = "“{path}” leads out of the project through a link, so an agent can’t change it.";
     text_not_found(path) = "The text to replace isn’t in “{path}”. Read the file again: it may have changed.";
     text_found_often(path, count) = "The text to replace is in “{path}” {count} times. Give more of the text around it, or replace them all.";

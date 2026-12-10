@@ -95,7 +95,7 @@ impl Actor {
 
     /// The file's text on disk once open documents are saved: the editor's text, or newer while the editor is yet to
     /// take an earlier write. `None` when there's no such file.
-    fn agent_text(&mut self, path: &str) -> Result<Option<String>, CoreError> {
+    pub(super) fn agent_text(&mut self, path: &str) -> Result<Option<String>, CoreError> {
         self.text_to_edit()?;
         let abs = self.writable(path)?;
         match projects::read_capped(&abs, WRITE_MAX as u64)? {
@@ -106,7 +106,12 @@ impl Actor {
     }
 
     /// Writes an agent's text with the file's own line endings.
-    fn write_text(&mut self, path: &str, text: &str, count: usize) -> Result<Written, CoreError> {
+    pub(super) fn write_text(
+        &mut self,
+        path: &str,
+        text: &str,
+        count: usize,
+    ) -> Result<Written, CoreError> {
         let abs = self.writable(path)?;
         if text.len() > WRITE_MAX {
             return Err(CoreError::bad_request(messages::too_large(path)));

@@ -438,6 +438,67 @@ async fn an_agent_writes_and_edits_files_with_a_version_before_its_first_edit() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_comments_replies_and_resolves_with_a_version_before_and_the_project_lists_threads()
+ {
+    let rig = project().await;
+    let add = json!({ "path": "ch.tex", "line": 2, "text": "Which\nsection?", "author": "claude" });
+    let added = ask(&rig, "AgentAddComment", add).await;
+    assert!(added["snapshot"].is_string(), "{added}");
+    let note = rig.read("ch.tex").lines().nth(1).unwrap().to_owned();
+    let date = note
+        .strip_prefix("% NOTE(claude, ")
+        .unwrap()
+        .strip_suffix("): Which section?")
+        .unwrap();
+    assert!(date.len() == 10 && date.starts_with("20"), "{note}");
+
+    let reply = json!({ "path": "ch.tex", "line": 2, "text": "The intro.", "author": "codex" });
+    assert!(
+        ask(&rig, "AgentReplyComment", reply).await["snapshot"].is_null(),
+        "one burst"
+    );
+    let listed = ask(&rig, "Comments", json!({ "path": null })).await;
+    assert_eq!(listed[0]["file"], "ch.tex");
+    let thread = &listed[0]["threads"][0];
+    assert_eq!(
+        (&thread["line"], &thread["anchor"], &thread["about"]),
+        (&json!(2), &json!(4), &json!("Back to \\ref{intro}."))
+    );
+    assert_eq!(thread["entries"][1]["author"], "codex");
+    rig.section("comments", |files| {
+        files[0]["threads"][0]["entries"]
+            .as_array()
+            .is_some_and(|e| e.len() == 2)
+    });
+    assert_eq!(
+        ask(&rig, "Comments", json!({ "path": "main.tex" })).await,
+        json!([])
+    );
+
+    let resolve = |line| json!({ "path": "ch.tex", "line": line });
+    assert_eq!(
+        refused(&rig, "AgentResolveComment", resolve(1)).await,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        refused(&rig, "AgentResolveComment", resolve(9)).await,
+        ErrorKind::NotFound
+    );
+    let empty = json!({ "path": "ch.tex", "line": 1, "text": " ", "author": "claude" });
+    assert_eq!(
+        refused(&rig, "AgentAddComment", empty).await,
+        ErrorKind::Invalid
+    );
+    let bib = json!({ "path": "refs.bib", "line": 1, "text": "x", "author": "claude" });
+    assert_eq!(
+        refused(&rig, "AgentAddComment", bib).await,
+        ErrorKind::Invalid
+    );
+    ask(&rig, "AgentResolveComment", resolve(3)).await;
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agents_replace_all_saves_a_version_only_when_something_matches() {
     let rig = project().await;
     let replace = |query: &str| json!({ "query": query, "replacement": "x", "matchCase": true, "wholeWord": false });

@@ -63,6 +63,16 @@ nonisolated enum AgentActivity: String, Decodable, CaseIterable, Hashable, Senda
     case compiling, working
 }
 
+nonisolated struct AgentAddComment: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentAddComment"
+
+    var path: String
+    var line: Int
+    var text: String
+    var author: String
+}
+
 nonisolated struct AgentAddReference: SessionRequest {
     typealias Reply = AddedCitation
     static let command = "AgentAddReference"
@@ -227,6 +237,24 @@ nonisolated struct AgentReplace: SessionRequest {
     var replacement: String
     var matchCase: Bool
     var wholeWord: Bool
+}
+
+nonisolated struct AgentReplyComment: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentReplyComment"
+
+    var path: String
+    var line: Int
+    var text: String
+    var author: String
+}
+
+nonisolated struct AgentResolveComment: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentResolveComment"
+
+    var path: String
+    var line: Int
 }
 
 nonisolated struct AgentRestore: SessionRequest {
@@ -428,6 +456,13 @@ nonisolated struct CommentThread: Decodable, Hashable, Sendable {
     var anchor: Int
     var about: String
     var entries: [Entry]
+}
+
+nonisolated struct Comments: SessionRequest {
+    typealias Reply = [FileThreads]
+    static let command = "Comments"
+
+    var path: String?
 }
 
 nonisolated struct CompareVersion: SessionRequest {
@@ -696,6 +731,11 @@ nonisolated struct FileText: Decodable, Hashable, Sendable {
     var to: Int
     var text: String
     var unsaved: Bool
+}
+
+nonisolated struct FileThreads: Decodable, Hashable, Sendable {
+    var file: String
+    var threads: [CommentThread]
 }
 
 nonisolated struct FindInZotero: SessionRequest {
@@ -1277,6 +1317,10 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notWritable = "not_writable"
     case changedMeanwhile = "changed_meanwhile"
     case nothingToReplace = "nothing_to_replace"
+    case notLatex = "not_latex"
+    case noLine = "no_line"
+    case noComment = "no_comment"
+    case noCommentText = "no_comment_text"
     case leadsOut = "leads_out"
     case textNotFound = "text_not_found"
     case textFoundOften = "text_found_often"
@@ -1909,6 +1953,7 @@ nonisolated enum SessionSection: Decodable, Hashable, Sendable {
     case documents([DocumentState])
     case openFile(OpenFile?)
     case outline(Analysis?)
+    case comments([FileThreads])
     case build(BuildState)
     case buildLog(String)
     case shownPdf(ShownPdf)
@@ -1928,6 +1973,7 @@ nonisolated extension SessionSection {
         case "documents": self = .documents(try wire.decode([DocumentState].self, forKey: .value))
         case "openFile": self = .openFile(try wire.decode(OpenFile?.self, forKey: .value))
         case "outline": self = .outline(try wire.decode(Analysis?.self, forKey: .value))
+        case "comments": self = .comments(try wire.decode([FileThreads].self, forKey: .value))
         case "build": self = .build(try wire.decode(BuildState.self, forKey: .value))
         case "buildLog": self = .buildLog(try wire.decode(String.self, forKey: .value))
         case "shownPdf": self = .shownPdf(try wire.decode(ShownPdf.self, forKey: .value))
@@ -2372,6 +2418,7 @@ final class SessionStore {
     private(set) var documents: [DocumentState] = []
     private(set) var openFile: OpenFile?
     private(set) var outline: Analysis?
+    private(set) var comments: [FileThreads] = []
     private(set) var build: BuildState?
     private(set) var buildLog: String?
     private(set) var shownPdf: ShownPdf?
@@ -2386,6 +2433,7 @@ final class SessionStore {
         case .documents(let value): self.documents = value
         case .openFile(let value): self.openFile = value
         case .outline(let value): self.outline = value
+        case .comments(let value): self.comments = value
         case .build(let value): self.build = value
         case .buildLog(let value): self.buildLog = value
         case .shownPdf(let value): self.shownPdf = value

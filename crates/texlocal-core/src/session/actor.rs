@@ -9,7 +9,7 @@ use texlocal_latex::cite::PdfReference;
 use texlocal_latex::diff::DiffLine;
 use texlocal_latex::logparse::Fix;
 use texlocal_latex::lookup;
-use texlocal_latex::project::Indexed;
+use texlocal_latex::project::{FileThreads, Indexed};
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::SymbolKind;
 use texlocal_latex::tidy::{Finding, TidyFix};
@@ -21,6 +21,7 @@ use super::agent::{AgentIssues, FileText, HeadingList, Summary};
 use super::agent_edits::{AgentFixed, AgentImported};
 use super::bibliography::ImportedReferences;
 use super::build::{Builds, Shown, built_pdf};
+use super::comments::Commenting;
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, FoundReference, ProjectEdits};
 use super::live::Live;
@@ -113,6 +114,7 @@ requests! {
         CitationIndex { key: Option<String> } -> Vec<Indexed>
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
         Headings {} -> HeadingList => actor.tree.headings(pending),
+        Comments { path: Option<RelPath> } -> Vec<FileThreads> => actor.comments(path, pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
         WriteText { path: RelPath, text: String } -> ProjectEdits => actor.agent_write(path, text, pending),
         EditText { path: RelPath, old: String, new: String, all: bool } -> ProjectEdits
@@ -127,6 +129,12 @@ requests! {
         AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => actor.agent_tidy_fix(fix, pending),
         AgentImportReferences { path: PathBuf } -> ImportedReferences
             => actor.import_references(path, true, pending),
+        AgentAddComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
+            => actor.agent_comment(path, line, Commenting::Add { text, author }, pending),
+        AgentReplyComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
+            => actor.agent_comment(path, line, Commenting::Reply { text, author }, pending),
+        AgentResolveComment { path: RelPath, line: u32 } -> ProjectEdits
+            => actor.agent_comment(path, line, Commenting::Resolve, pending),
         AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
         AgentTrash { path: RelPath } -> Option<PathBuf> = actor.agent_trash(&path.0),
         AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),
@@ -444,9 +452,10 @@ impl Actor {
             Msg::BuildDone(result) => self.build_done(result),
             Msg::Cleaned(result) => self.cleaned(result),
             Msg::Symbols { seq, edits, result } => {
-                if let Some((checks, outline)) = self.tree.scanned(seq, result) {
+                if let Some((checks, outline, threads)) = self.tree.scanned(seq, result) {
                     self.builds.checks_done(cx, docs, checks, edits);
                     cx.publish(SessionSection::Outline(Some(outline)));
+                    cx.publish(SessionSection::Comments(threads));
                 }
             }
             Msg::Live(generation, event) => self.live.event(cx, docs, generation, event),

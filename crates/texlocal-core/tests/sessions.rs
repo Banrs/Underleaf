@@ -1200,6 +1200,23 @@ async fn an_arxiv_export_adds_its_readme_and_refuses_lualatex() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_arxiv_export_leaves_out_comment_threads_and_keeps_other_comments() {
+    let main = "% NOTE(Ada, 2026-12-10): Cite more?\r\n% REPLY(Ben, 2026-12-11): No.\r\n\\documentclass{article}\r\n% plain\r\n% TODO: end\r\n";
+    let rig = Rig::open(&[("main.tex", main)]).await;
+    let dest = rig.library.path("arxiv.zip");
+    rig.call("ExportZip", json!({ "dest": dest, "forArxiv": true }));
+    let mut archive = zip::ZipArchive::new(fs::File::open(&dest).unwrap()).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("main.tex")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "\\documentclass{article}\r\n% plain\r\n");
+    assert_eq!(rig.read("main.tex"), main);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ui_state_is_written_to_the_state_folder_before_the_close_and_never_to_the_library() {
     let rig = project().await;
     let settings = rig.root().join(".texlocal.json");
