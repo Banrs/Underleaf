@@ -234,6 +234,15 @@ on_project! {
         /// The full path of the paper's PDF on this computer.
         path: String,
     }
+    ApplyBibliographyFix {
+        /// The fix, exactly as `tidy_bibliography` gave it.
+        fix: FixArg,
+    }
+    ImportReferences {
+        /// The full path of the library on this computer: a BibTeX (`.bib`), RIS (`.ris`), EndNote XML (`.xml`) or CSL
+        /// JSON (`.json`) file.
+        path: String,
+    }
     Move {
         /// The file or folder, relative to the project's folder.
         from: String,
@@ -384,6 +393,21 @@ enum SymbolArg {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+#[schemars(inline)]
+enum FixArg {
+    /// Takes the entry `remove` out of the bibliography and cites `keep` wherever `remove` was cited.
+    Merge { remove: String, keep: String },
+    /// Renames the citation key `from` to `to`, in the bibliography and wherever it is cited.
+    Rename { from: String, to: String },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
 enum EngineArg {
@@ -403,9 +427,10 @@ enum Does {
 }
 
 /// The tools that change nothing more when called again with the same arguments.
-const IDEMPOTENT: [&str; 8] = [
+const IDEMPOTENT: [&str; 9] = [
     "write_file",
     "add_reference",
+    "import_references",
     "restore_version",
     "settings",
     "stop_compile",
@@ -600,6 +625,34 @@ pub(crate) fn list() -> Vec<Tool> {
             "Reads what identifies a paper from its PDF on this computer: the DOI or arXiv identifier printed on its \
              first page or in its file's name, and the title its metadata gives. Add it with `add_reference` and the \
              identifier, or find it with `find_reference` and the title. Nothing is sent anywhere.",
+        ),
+        tool::<Page>(
+            "tidy_bibliography",
+            "Tidy the bibliography",
+            Does::Reads,
+            "Looks through the bibliography for entries that are the same work, by DOI or by title and year; entries \
+             missing a field BibTeX needs for their type; keys written unlike most of the others; and entries nothing \
+             cites. Each finding is a proposal, and some come with a fix: merging a duplicate into the entry kept, or \
+             a key in the shape most have. Nothing changes until a fix is passed to `apply_bibliography_fix`, so show \
+             the person what is proposed, and apply only what they want.",
+        ),
+        tool::<ApplyBibliographyFix>(
+            "apply_bibliography_fix",
+            "Apply a bibliography fix",
+            Does::Overwrites,
+            "Applies one fix `tidy_bibliography` proposed, passed exactly as it gave it. A merge takes the duplicate \
+             entry out and cites the kept one wherever the duplicate was cited; a rename changes the key in the \
+             bibliography and wherever it is cited. Refused if the bibliography has changed so that the fix no longer \
+             applies: tidy it again to see what it proposes now.",
+        ),
+        tool::<ImportReferences>(
+            "import_references",
+            "Import references",
+            Does::Adds,
+            "Adds the references of another reference manager's library to the project's bibliography: a BibTeX \
+             file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs \
+             Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a \
+             key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
         ),
         tool::<Move>(
             "move",
@@ -1001,6 +1054,33 @@ impl Tools {
                 let input = json!(a);
                 ask(a.project, "ReferenceInPdf", input, move |v| {
                     (text::in_pdf(&a.path, &v), v)
+                })
+            }
+            "tidy_bibliography" => {
+                let a: Page = args(request)?;
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "TidyBibliography", json!({}), move |v| {
+                    text::tidied(v, paged)
+                })
+            }
+            "apply_bibliography_fix" => {
+                let a: ApplyBibliographyFix = args(request)?;
+                let input = json!(a);
+                let change = match a.fix {
+                    FixArg::Merge { remove, keep } => text::Change::Merge(remove, keep),
+                    FixArg::Rename { from, to } => {
+                        text::Change::Rename(text::Kind::Citation, from, to)
+                    }
+                };
+                ask(a.project, "AgentApplyTidyFix", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "import_references" => {
+                let a: ImportReferences = args(request)?;
+                let input = json!(a);
+                ask(a.project, "AgentImportReferences", input, move |v| {
+                    (text::references_imported(&a.path, &v), v)
                 })
             }
             "move" => {

@@ -116,6 +116,9 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `add_reference` | Adds the BibTeX entry for a DOI or arXiv identifier |
 | `find_reference` | Finds references by words of their title or authors, marking those the bibliography has |
 | `reference_in_pdf` | The DOI or arXiv identifier and the title a paper's PDF gives |
+| `tidy_bibliography` | Duplicates, missing fields, keys unlike most and entries never cited, each with its fix if any |
+| `apply_bibliography_fix` | Applies one fix `tidy_bibliography` proposed: a merge or a new key |
+| `import_references` | Adds another reference manager's library to the bibliography, leaving out what it has |
 | `move` | Moves or renames a file or folder; sources naming it aren't changed |
 | `create_folder` | Makes a folder, numbered if the name is taken |
 | `trash` | Moves a file or folder to the Trash, never the main file |
@@ -169,6 +172,12 @@ service failing leaves the other's. `reference_in_pdf` takes a full path, as `im
 it reads the first two pages' text and the title from the PDF's metadata, with PDFKit on a Mac and Poppler's
 `pdftotext` and `pdfinfo` on Linux, and refuses a file over 200 MB or one that isn't a PDF.
 
+`tidy_bibliography` only reads: each finding is a proposal, and nothing changes until its fix is passed to
+`apply_bibliography_fix`, a call of its own with a version before it like any edit. A merge takes the duplicate out of
+the bibliography and cites the kept entry in its place, in every file at once; a fix the bibliography no longer calls
+for is refused. `import_references` takes a full path, as `import_files` does: a `.bib` is read as it is, and a `.ris`,
+EndNote `.xml` or CSL `.json` is converted by Pandoc in its sandbox.
+
 `page_image` renders in the core, behind `sys.rs`: with CoreGraphics on a Mac and with Poppler's `pdftoppm` on Linux,
 refusing clearly when Poppler isn't installed. Both draw the page's crop box. A page is about 1200 pixels wide unless `scale` says otherwise, and an
 image is at most 2000 pixels on its long side; a region is in points from the page's top-left corner and is cut to the
@@ -186,8 +195,10 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   new folder through a link out of the project, a write to `.git/config` and a `settings` call naming shell escape are
   refused. `projects`, `open_project` and `new_project` list, open and make projects, refusing a zip, with the test's
   app answering `agentOpen` by opening the project. Where Pandoc 3 is installed, `import_document` makes a project of
-  an HTML file and lists the image it left out, and `export_docx` writes a Word file once. Other tests apply fixes, look up a place, import with a clash, trash
-  and put back, and see a page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
+  an HTML file and lists the image it left out, and `export_docx` writes a Word file once. `tidy_bibliography` finds
+  a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the citation naming the
+  entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a page as an
+  image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
 - `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
   own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
   review.
@@ -196,9 +207,9 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
 - `texlocal-core/tests/agent.rs` covers the requests and the questions and grants without MCP, and an agent's edits: a
   version before the first of them, and an edit of an open document reaching the editor as an undoable reload. It
   also covers the fixes (never shell escape), imports, putting back, exporting, looking up, rendering a page or a
-  region, reading a paper's DOI and title from a PDF, and asking the app to open a project. A search's requests and
-  the reading of each service's answer are tested in `texlocal-latex` against answers Crossref and PubMed gave, so no
-  test reaches the network.
+  region, reading a paper's DOI and title from a PDF, tidying and importing references, and asking the app to open a
+  project. A search's requests and the reading of each service's answer are tested in `texlocal-latex` against
+  answers Crossref and PubMed gave, so no test reaches the network.
 - `texlocal-core/tests/sessions.rs` covers the versions of changes from outside: the files before and after a change,
   and a change made while the project was closed, kept as a version on opening.
 - Builds and SyncTeX against real TeX are ignored by default and run where TeX is installed.

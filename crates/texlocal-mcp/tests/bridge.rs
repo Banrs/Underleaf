@@ -223,7 +223,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 40] = [
+const TOOLS: [&str; 43] = [
     "projects",
     "open_project",
     "new_project",
@@ -246,6 +246,9 @@ const TOOLS: [&str; 40] = [
     "add_reference",
     "find_reference",
     "reference_in_pdf",
+    "tidy_bibliography",
+    "apply_bibliography_fix",
+    "import_references",
     "move",
     "create_folder",
     "trash",
@@ -726,6 +729,49 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
         nothing,
         "Give some words of the title or the authors to find."
     );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_tidies_the_bibliography_by_applying_a_fix_it_was_shown() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let twice =
+        "@article{notes, author={A. Lovelace}, year={1843}, title={Notes}, journal={Taylor}}\n";
+    std::fs::write(app.root.join("refs.bib"), format!("{REFS}{twice}")).unwrap();
+    let main = MAIN.replace("\\cite{known}", "\\cite{known} and \\cite{notes}");
+    std::fs::write(app.root.join("main.tex"), &main).unwrap();
+    let client = agent(&app.socket, &app.root, false).await;
+    let tidied = call(&client, "tidy_bibliography", json!({})).await;
+    let said = ok(&tidied);
+    assert!(
+        said.contains(
+            "refs.bib:2: “notes” is the same work as “known”, on line 1 of refs.bib. Fix {\"type\":\"merge\",\"value\":\
+             {\"remove\":\"notes\",\"keep\":\"known\"}}: takes out “notes” and cites “known” in its place."
+        ),
+        "{said}"
+    );
+    let findings = tidied.structured_content.unwrap()["findings"].clone();
+    let duplicate = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "duplicate");
+    let fix = json!({ "fix": duplicate.unwrap()["fix"] });
+    let merged = call(&client, "apply_bibliography_fix", fix).await;
+    let said = ok(&merged);
+    assert!(
+        said.starts_with("Took out “notes” and cited “known” in its place, in main.tex (1 place) and refs.bib (1 place).\nVersion "),
+        "{said}"
+    );
+    assert!(merged.structured_content.unwrap()["snapshot"].is_string());
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    assert!(main.contains("\\cite{known} and \\cite{known}"), "{main}");
+    assert_eq!(
+        std::fs::read_to_string(app.root.join("refs.bib")).unwrap(),
+        REFS
+    );
+    let versions = ok(&call(&client, "versions", json!({})).await);
+    assert!(versions.contains("Before an Agent’s Edits"), "{versions}");
     client.cancel().await.unwrap();
 }
 

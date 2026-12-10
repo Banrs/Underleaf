@@ -446,6 +446,7 @@ pub(crate) enum Change {
     Write,
     Edit,
     Rename(Kind, String, String),
+    Merge(String, String),
     Replace(String, String),
     Restore(String),
 }
@@ -487,6 +488,10 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
                 files_written(written)
             )
         }
+        Change::Merge(remove, keep) => format!(
+            "Took out “{remove}” and cited “{keep}” in its place, in {}.",
+            files_written(written)
+        ),
         Change::Replace(query, _) if written.is_empty() => {
             return format!("Nothing matches “{query}”, so nothing changed.");
         }
@@ -527,6 +532,74 @@ pub(crate) fn reference(added: &Value) -> String {
             before(edits)
         ),
     }
+}
+
+/// What tidying the bibliography would change, one finding a line with its fix.
+pub(crate) fn tidied(findings: Value, page: Paged) -> (String, Value) {
+    let heading = |total| match total {
+        0 => "The bibliography has nothing to tidy.".to_owned(),
+        _ => format!(
+            "{} in the bibliography. Nothing changes until a fix is passed to `apply_bibliography_fix`:",
+            plural(total as u64, "finding", "findings")
+        ),
+    };
+    let line = |finding: &Value| {
+        let fix = &finding["fix"];
+        let value = &fix["value"];
+        let does = match str(&fix["type"]) {
+            "merge" => format!(
+                "takes out “{}” and cites “{}” in its place",
+                str(&value["remove"]),
+                str(&value["keep"])
+            ),
+            "rename" => format!("renames it “{}”", str(&value["to"])),
+            _ => return format!("{}: {}", at(finding), str(&finding["message"]["text"])),
+        };
+        format!(
+            "{}: {} Fix {fix}: {does}.",
+            at(finding),
+            str(&finding["message"]["text"])
+        )
+    };
+    paged(page, owned_items(findings), "findings", heading, line)
+}
+
+/// What importing a library added, under which keys, and what it left out as there already.
+pub(crate) fn references_imported(path: &str, imported: &Value) -> String {
+    let file = str(&imported["file"]);
+    let listed = |key: &str, line: &dyn Fn(&Value) -> String| {
+        let all = items(&imported[key]);
+        let mut listed: Vec<String> = all.iter().take(FILES_NAMED).map(line).collect();
+        if all.len() > FILES_NAMED {
+            listed.push(format!("{} more", all.len() - FILES_NAMED));
+        }
+        (all.len() as u64, and(&listed))
+    };
+    let mut text = match listed("added", &|key| str(key).to_owned()) {
+        (0, _) => format!("Added nothing from {path}."),
+        (added, keys) => format!(
+            "Added {} to {file}, to cite by these keys: {keys}.",
+            plural(added, "reference", "references")
+        ),
+    };
+    let became = |renamed: &Value| format!("{} to {}", str(&renamed["from"]), str(&renamed["to"]));
+    if let (1.., renamed) = listed("renamed", &became) {
+        let _ = write!(
+            text,
+            "\nKeys the bibliography used already were changed: {renamed}."
+        );
+    }
+    let had = |had: &Value| format!("{} as {}", str(&had["key"]), str(&had["inBibliography"]));
+    if let (skipped @ 1.., had) = listed("skipped", &had) {
+        let _ = write!(
+            text,
+            "\n{file} has {skipped} of them already, under its own keys: {had}."
+        );
+    }
+    if !imported["edits"].is_null() {
+        let _ = write!(text, "\n{}", before(&imported["edits"]));
+    }
+    text
 }
 
 /// The references found, one a line, with the key of those the bibliography has already.
@@ -1045,6 +1118,43 @@ mod tests {
              10.1038/171737a0 · in the bibliography already, as “watson”\n- “Observation” · A et al. · DOI 10.1103/x"
         );
         assert!(found("dna", &json!([])).starts_with("Nothing was found for “dna”."));
+    }
+
+    #[test]
+    fn findings_read_one_a_line_with_what_each_fix_does() {
+        let list = json!([
+            {
+                "kind": "duplicate", "key": "b", "file": "refs.bib", "line": 4,
+                "message": { "text": "“b” is the same work as “a”, on line 1 of refs.bib." },
+                "fix": { "type": "merge", "value": { "remove": "b", "keep": "a" } },
+            },
+            {
+                "kind": "neverCited", "key": "c", "file": "refs.bib", "line": 9,
+                "message": { "text": "“c” is never cited." }, "fix": null,
+            },
+        ]);
+        assert_eq!(
+            tidied(list, Paged::FIRST).0,
+            "2 findings in the bibliography. Nothing changes until a fix is passed to `apply_bibliography_fix`:\n\
+             refs.bib:4: “b” is the same work as “a”, on line 1 of refs.bib. Fix \
+             {\"type\":\"merge\",\"value\":{\"remove\":\"b\",\"keep\":\"a\"}}: takes out “b” and cites “a” in its \
+             place.\nrefs.bib:9: “c” is never cited."
+        );
+    }
+
+    #[test]
+    fn an_import_says_what_it_added_under_which_keys_and_what_was_there() {
+        let imported = json!({
+            "file": "refs.bib", "added": ["knuth1984a"], "edits": null,
+            "renamed": [{ "from": "knuth1984", "to": "knuth1984a" }],
+            "skipped": [{ "key": "w", "inBibliography": "watson" }],
+        });
+        assert_eq!(
+            references_imported("/lib.ris", &imported),
+            "Added 1 reference to refs.bib, to cite by these keys: knuth1984a.\nKeys the bibliography used \
+             already were changed: knuth1984 to knuth1984a.\nrefs.bib has 1 of them already, under its own keys: \
+             w as watson."
+        );
     }
 
     #[test]

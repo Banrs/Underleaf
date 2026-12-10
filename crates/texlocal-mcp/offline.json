@@ -890,6 +890,173 @@
         }
       },
       {
+        "name": "tidy_bibliography",
+        "description": "Looks through the bibliography for entries that are the same work, by DOI or by title and year; entries missing a field BibTeX needs for their type; keys written unlike most of the others; and entries nothing cites. Each finding is a proposal, and some come with a fix: merging a duplicate into the entry kept, or a key in the shape most have. Nothing changes until a fix is passed to `apply_bibliography_fix`, so show the person what is proposed, and apply only what they want.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the results to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many results to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Tidy the bibliography",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "apply_bibliography_fix",
+        "description": "Applies one fix `tidy_bibliography` proposed, passed exactly as it gave it. A merge takes the duplicate entry out and cites the kept one wherever the duplicate was cited; a rename changes the key in the bibliography and wherever it is cited. Refused if the bibliography has changed so that the fix no longer applies: tidy it again to see what it proposes now.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "fix"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fix": {
+              "description": "The fix, exactly as `tidy_bibliography` gave it.",
+              "oneOf": [
+                {
+                  "description": "Takes the entry `remove` out of the bibliography and cites `keep` wherever `remove` was cited.",
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "merge"
+                    },
+                    "value": {
+                      "type": "object",
+                      "properties": {
+                        "remove": {
+                          "type": "string"
+                        },
+                        "keep": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "remove",
+                        "keep"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "description": "Renames the citation key `from` to `to`, in the bibliography and wherever it is cited.",
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "rename"
+                    },
+                    "value": {
+                      "type": "object",
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "from",
+                        "to"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Apply a bibliography fix",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "import_references",
+        "description": "Adds the references of another reference manager's library to the project's bibliography: a BibTeX file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the library on this computer: a BibTeX (`.bib`), RIS (`.ris`), EndNote XML (`.xml`) or CSL\nJSON (`.json`) file.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Import references",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "move",
         "description": "Moves or renames a file or folder of the project. `to` is its whole new path: `figures/plot.pdf` to `figures/old/plot.pdf` moves it into a folder, and to `figures/graph.pdf` renames it. Refused when something is at `to` already. If it is or holds the main file, the settings follow it. Sources that name it, in `\\input`, `\\includegraphics` and the like, aren't changed: edit them after.",
         "inputSchema": {
