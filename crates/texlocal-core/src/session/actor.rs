@@ -62,6 +62,7 @@ requests! {
         },
         ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, pending),
         AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, pending),
+        AddReference { id: String } -> AddedCitation => actor.add_reference(&id, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
@@ -434,6 +435,10 @@ impl Actor {
         self.docs.clear();
         self.core.timers.clear();
         self.close_when_idle();
+    }
+
+    pub fn closing(&self) -> bool {
+        matches!(self.stage, Stage::Closing(..))
     }
 
     pub fn close_when_idle(&mut self) {

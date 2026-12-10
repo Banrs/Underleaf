@@ -56,20 +56,10 @@ extension ProjectModel {
         try await editProject(RenameSymbol(kind: symbol.kind, from: symbol.name, to: name), named: String(localized: "Rename"))
     }
 
-    func addCitation(_ source: CitationSource) async throws {
-        guard let url = URL(string: source.url) else {
-            throw AppFailure.wentWrong
-        }
+    /// Adds the reference a DOI or arXiv ID names: the core fetches its BibTeX and adds it to the bibliography.
+    func addCitation(_ id: String) async throws {
         let citing = openPath
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue(source.accept, forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status), let fetched = String(data: data, encoding: .utf8) else {
-            throw AppFailure(status == 404 ? String(localized: "No record of “\(source.id)” was found at \(url.host() ?? "").")
-                             : String(localized: "\(url.host() ?? "") couldn’t be reached (HTTP \(status)). Try again later."))
-        }
-        let added = try await session.call(AddCitation(entry: fetched))
+        let added = try await session.call(AddReference(id: id))
         let name = String(localized: "Add Citation")
         if let edits = added.edits { try await applying(edits, named: name) }
         // Only where it was asked for: the person may have moved to another file while it was fetched.

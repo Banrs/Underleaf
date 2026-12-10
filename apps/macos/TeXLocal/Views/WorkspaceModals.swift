@@ -136,7 +136,7 @@ private struct CitationSheet: View {
         DialogSheet(title: "Add Citation",
                     message: "TeXLocal fetches the BibTeX from doi.org or arxiv.org, adds it to the project’s bibliography and cites it where the cursor is.",
                     action: "Add", enabled: source != nil) {
-            if let source { try await project.addCitation(source) }
+            if source != nil { try await project.addCitation(text) }
         } fields: {
             DialogField(label: "DOI or arXiv ID", text: $text, prompt: "10.1103/PhysRevLett.116.061102")
         }

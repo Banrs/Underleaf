@@ -10,15 +10,15 @@ use texlocal_latex::search::Query;
 use texlocal_latex::syntax::{self, SymbolKind, Text, TextEdit};
 use texlocal_latex::{FileKind, cite, file_kind, project, utf16};
 
-use super::Pending;
 use super::actor::Actor;
 use super::documents::Doc;
 use super::history::Then;
 use super::scans::{current_text, usages_in};
+use super::{Msg, Pending};
 use crate::messages;
 use crate::projects::{self, Reason, Written};
 use crate::settings::{Engine, SettingsPatch};
-use crate::{CoreError, packages, paths};
+use crate::{CoreError, citations, packages, paths};
 
 type Said = fn(&str) -> Message;
 
@@ -161,6 +161,31 @@ impl Actor {
             ),
             Err(err) => reply.send(Err(err)),
         }
+    }
+
+    /// Fetches the BibTeX for a DOI or an arXiv identifier, off the actor, then adds it as `add_citation` does.
+    pub fn add_reference(&mut self, id: &str, reply: Pending<AddedCitation>) {
+        let Some(source) = cite::citation_source(id) else {
+            let refused = messages::not_a_reference(id.trim());
+            return reply.send(Err(CoreError::bad_request(refused)));
+        };
+        let (service, children) = (Arc::clone(&self.core.service), self.core.children);
+        let tx = self.core.tx.clone();
+        tokio::spawn(async move {
+            let path = service.tool_paths().0;
+            match citations::fetch(&service.processes, children, &source, &path).await {
+                Ok(fetched) => {
+                    let add = move |actor: &mut Actor| {
+                        if actor.closing() {
+                            return reply.send(Err(super::gone()));
+                        }
+                        actor.add_citation(fetched, reply);
+                    };
+                    let _ = tx.send(Msg::Snapshotted(Box::new(add)));
+                }
+                Err(err) => reply.send(Err(err)),
+            }
+        });
     }
 
     fn defined(&mut self, kind: SymbolKind) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {

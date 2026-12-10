@@ -31,6 +31,13 @@ nonisolated struct AddCitation: SessionRequest {
     var entry: String
 }
 
+nonisolated struct AddReference: SessionRequest {
+    typealias Reply = AddedCitation
+    static let command = "AddReference"
+
+    var id: String
+}
+
 nonisolated struct AddedCitation: Decodable, Hashable, Sendable {
     var key: String
     var file: String
@@ -999,6 +1006,12 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case labelExists = "label_exists"
     case citationExists = "citation_exists"
     case noBibtex = "no_bibtex"
+    case notAReference = "not_a_reference"
+    case noReference = "no_reference"
+    case referenceRefused = "reference_refused"
+    case referenceUnreachable = "reference_unreachable"
+    case referenceTimedOut = "reference_timed_out"
+    case referenceFailed = "reference_failed"
     case versionNeedsName = "version_needs_name"
     case onlyTextCompared = "only_text_compared"
     case versionGone = "version_gone"

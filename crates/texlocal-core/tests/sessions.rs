@@ -2210,6 +2210,35 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reference_is_refused_without_a_doi_or_arxiv_identifier() {
+    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
+    for id in ["", "hello", "see 1706.03762 here"] {
+        let id = json!({ "id": id });
+        let refused = rig
+            .reply(rig.send(SESSION, "AddReference", id))
+            .unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Invalid);
+    }
+    assert!(!rig.root().join("references.bib").exists());
+}
+
+/// Reaches arxiv.org, so it is run by hand: `cargo test -p texlocal-core -- --ignored a_reference_is_fetched`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the internet"]
+async fn a_reference_is_fetched_by_its_arxiv_identifier_and_added() {
+    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
+    rig.open_document("main.tex");
+    let added = rig.call("AddReference", json!({ "id": "arXiv:1706.03762v5" }));
+    assert_eq!(added["file"], "references.bib");
+    assert!(rig.read("references.bib").contains("1706.03762"));
+    let missing = json!({ "id": "10.9999/no-such-record" });
+    let refused = rig
+        .reply(rig.send(SESSION, "AddReference", missing))
+        .unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_fetched_citation_avoids_keys_typed_since_the_last_scan() {
     let rig = Rig::open(&[
         ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),

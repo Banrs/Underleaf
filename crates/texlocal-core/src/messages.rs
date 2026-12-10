@@ -81,6 +81,12 @@ texlocal_latex::messages! {
     label_exists(name) = "A label “{name}” exists already.";
     citation_exists(name) = "A citation “{name}” exists already.";
     no_bibtex = "The answer held no BibTeX entry.";
+    not_a_reference(id) = "“{id}” isn’t a DOI or an arXiv identifier.";
+    no_reference(id, host) = "No record of “{id}” was found at {host}.";
+    reference_refused(host, status) = "{host} couldn’t be reached (HTTP {status}). Try again later.";
+    reference_unreachable(host) = "{host} couldn’t be reached. Check the internet connection, then try again.";
+    reference_timed_out(host) = "{host} didn’t answer in time. Try again later.";
+    reference_failed(host, output) = "The BibTeX couldn’t be fetched from {host}:\n{output}";
 
     version_needs_name = "A version needs a name.";
     only_text_compared = "Only a text file can be compared.";
