@@ -49,7 +49,7 @@ nonisolated enum AgentAccess: String, Codable, CaseIterable, Hashable, Sendable 
 }
 
 nonisolated struct AgentAddReference: SessionRequest {
-    typealias Reply = AgentCitation
+    typealias Reply = AddedCitation
     static let command = "AgentAddReference"
 
     var id: String
@@ -59,16 +59,11 @@ nonisolated enum AgentAnswer: String, Encodable, CaseIterable, Hashable, Sendabl
     case alwaysAllow, allowForADay, dontAllow
 }
 
-nonisolated struct AgentChange: Decodable, Hashable, Sendable {
-    var written: [Written]
-    var version: String?
-}
+nonisolated struct AgentCreateFolder: SessionRequest {
+    typealias Reply = String
+    static let command = "AgentCreateFolder"
 
-nonisolated struct AgentCitation: Decodable, Hashable, Sendable {
-    var key: String
-    var file: String
-    var had: Bool
-    var version: String?
+    var path: String
 }
 
 nonisolated struct AgentGrant: Decodable, Hashable, Sendable {
@@ -107,8 +102,16 @@ nonisolated struct AgentIssues: Decodable, Hashable, Sendable {
     var issues: [AgentIssue]
 }
 
+nonisolated struct AgentMove: SessionRequest {
+    typealias Reply = RenameResult?
+    static let command = "AgentMove"
+
+    var from: String
+    var to: String
+}
+
 nonisolated struct AgentRename: SessionRequest {
-    typealias Reply = AgentChange
+    typealias Reply = ProjectEdits
     static let command = "AgentRename"
 
     var kind: SymbolKind
@@ -117,7 +120,7 @@ nonisolated struct AgentRename: SessionRequest {
 }
 
 nonisolated struct AgentReplace: SessionRequest {
-    typealias Reply = AgentChange
+    typealias Reply = ProjectEdits
     static let command = "AgentReplace"
 
     var query: String
@@ -127,11 +130,18 @@ nonisolated struct AgentReplace: SessionRequest {
 }
 
 nonisolated struct AgentRestore: SessionRequest {
-    typealias Reply = AgentChange
+    typealias Reply = ProjectEdits
     static let command = "AgentRestore"
 
     var id: String
     var paths: [String]?
+}
+
+nonisolated struct AgentTrash: SessionRequest {
+    typealias Reply = String?
+    static let command = "AgentTrash"
+
+    var path: String
 }
 
 nonisolated struct AgentsState: Decodable, Hashable, Sendable {
@@ -438,7 +448,7 @@ nonisolated struct DuplicateProject: LibraryRequest {
 }
 
 nonisolated struct EditText: SessionRequest {
-    typealias Reply = AgentChange
+    typealias Reply = ProjectEdits
     static let command = "EditText"
 
     var path: String
@@ -1897,7 +1907,7 @@ nonisolated struct Wrap: SourceRequest {
 }
 
 nonisolated struct WriteText: SessionRequest {
-    typealias Reply = AgentChange
+    typealias Reply = ProjectEdits
     static let command = "WriteText"
 
     var path: String

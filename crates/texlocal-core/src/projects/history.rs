@@ -11,12 +11,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::files::{Planned, inside, write_all};
-use super::tree::visit_files;
+use super::tree::{shown, walk};
 use super::{MAX_FILES, read_capped, skip_unreadable};
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
 use crate::messages;
-use crate::paths::{Project, safe_write_path};
+use crate::paths::{Project, safe_write_path, within};
 use crate::stamp::Kept;
 
 const MINUTE: i64 = 60_000;
@@ -161,16 +161,25 @@ impl History {
         Ok(())
     }
 
-    fn files_now(&self, project: &Project) -> Result<Files, CoreError> {
+    /// The project's files, or only those at or under the paths in `scope`.
+    fn files_now(&self, project: &Project, scope: Option<&[String]>) -> Result<Files, CoreError> {
         let objects = self.objects();
         let mut files = BTreeMap::new();
-        visit_files(project, &mut |abs, rel| {
-            let kept = HASHES.get(abs, |abs| store(&objects, abs))?;
+        let near = |rel: &str| {
+            scope.is_none_or(|paths| paths.iter().any(|p| within(rel, p) || within(p, rel)))
+        };
+        let keep = |rel: &str| shown(project, rel) && near(rel);
+        walk(&project.root, &keep, false, &mut |entry| {
+            let wanted = scope.is_none_or(|paths| paths.iter().any(|p| within(&entry.rel, p)));
+            if entry.dir || !wanted {
+                return Ok(true);
+            }
+            let kept = HASHES.get(&entry.path, |abs| store(&objects, abs))?;
             let hash = match kept.as_deref() {
-                Some(hash) if !objects.join(hash).exists() => store(&objects, abs)?,
+                Some(hash) if !objects.join(hash).exists() => store(&objects, &entry.path)?,
                 hash => hash.map(str::to_owned),
             };
-            files.extend(hash.map(|hash| (rel.to_owned(), hash)));
+            files.extend(hash.map(|hash| (entry.rel.clone(), hash)));
             Ok(true)
         })?;
         Ok(files)
@@ -184,7 +193,7 @@ impl History {
         if matches!(taken, Taken::Auto) && latest.as_ref().is_some_and(recent) {
             return Ok(None);
         }
-        let files = self.files_now(project)?;
+        let files = self.files_now(project, None)?;
         let next = ids.first().map_or(now, |id| now.max(id + 1));
         let unchanged = latest.filter(|(_, last)| last.files == files);
         let (id, snapshot) = match (taken, unchanged) {
@@ -218,17 +227,22 @@ impl History {
     /// Keeps `files` as a version, unless the latest version holds them already.
     fn keep(&self, files: Files, reason: Reason) -> Result<(), CoreError> {
         let ids = self.ids()?;
-        let latest = ids.iter().find_map(|&id| self.read(id).ok());
-        if latest.is_some_and(|latest| latest.files == files) {
+        if ids
+            .iter()
+            .find_map(|&id| self.read(id).ok())
+            .is_some_and(|latest| latest.files == files)
+        {
             return Ok(());
         }
         let id = ids.first().map_or(now(), |id| now().max(id + 1));
-        let version = Version {
-            name: None,
-            reason: Some(reason),
-            files,
-        };
-        self.write(id, &version)
+        self.write(
+            id,
+            &Version {
+                name: None,
+                reason: Some(reason),
+                files,
+            },
+        )
     }
 
     // The working record: the project's files as TeXLocal last wrote or read them. It isn't listed; its objects are
@@ -252,63 +266,62 @@ impl History {
         Ok(())
     }
 
-    /// Notes what TeXLocal itself wrote, so that it isn't taken for a change from outside: the files at `paths`, or
-    /// every file.
-    pub fn note(&self, project: &Project, paths: Option<&[String]>) -> Result<(), CoreError> {
-        let now = self.files_now(project)?;
-        let (Some(paths), Some(mut working)) = (paths, self.working()) else {
-            return self.set_working(&now);
+    /// The record with the files in `scope` as they are now, and whether they differ from it.
+    fn updated(
+        &self,
+        project: &Project,
+        scope: Option<&[String]>,
+    ) -> Result<(Files, Files, bool), CoreError> {
+        let now = self.files_now(project, scope)?;
+        let Some(working) = self.working() else {
+            return Ok((now.clone(), now, false));
         };
-        for path in paths {
-            match now.get(path) {
-                Some(hash) => working.insert(path.clone(), hash.clone()),
-                None => working.remove(path),
-            };
+        let mut updated = working.clone();
+        if let Some(paths) = scope {
+            updated.retain(|rel, _| !paths.iter().any(|p| within(rel, p)));
+            updated.extend(now);
+        } else {
+            updated = now;
         }
-        self.set_working(&working)
+        let changed = updated != working;
+        Ok((working, updated, changed))
     }
 
-    /// Looks for changes from outside TeXLocal. The first of a burst keeps the files as they were before it as a
-    /// version. Says whether anything changed.
-    pub fn outside(&self, project: &Project) -> Result<bool, CoreError> {
-        let now = self.files_now(project)?;
-        let Some(working) = self.working() else {
-            self.set_working(&now)?;
-            return Ok(false);
-        };
-        if working == now {
-            return Ok(false);
-        }
-        if !self.outside.replace(true) {
+    /// Notes what TeXLocal itself wrote, at or under `paths`, so that it isn't taken for a change from outside.
+    pub fn note(&self, project: &Project, paths: &[String]) -> Result<(), CoreError> {
+        let (_, updated, _) = self.updated(project, Some(paths))?;
+        self.set_working(&updated)
+    }
+
+    /// Looks for changes from outside TeXLocal at or under `scope`, or anywhere. The first of a burst keeps the files
+    /// as they were before it as a version. Says whether anything changed.
+    pub fn outside(&self, project: &Project, scope: Option<&[String]>) -> Result<bool, CoreError> {
+        let (working, updated, changed) = self.updated(project, scope)?;
+        if changed && !self.outside.replace(true) {
             self.keep(working, Reason::BeforeOutside)?;
         }
-        self.set_working(&now)?;
-        Ok(true)
+        self.set_working(&updated)?;
+        Ok(changed)
     }
 
     /// Once changes from outside have been quiet a while, keeps the files as they are now as a version.
     pub fn settled(&self, project: &Project) -> Result<(), CoreError> {
-        if !self.outside.replace(false) {
-            return Ok(());
+        if self.outside.get() {
+            self.outside(project, None)?;
+            self.outside.set(false);
+            self.keep(self.working().unwrap_or_default(), Reason::Outside)?;
+            self.prune(now());
         }
-        let files = self.files_now(project)?;
-        self.keep(files.clone(), Reason::Outside)?;
-        self.set_working(&files)?;
-        self.prune(now());
         Ok(())
     }
 
     /// On opening, keeps a version of what changed while the project was closed.
     pub fn opened(&self, project: &Project) -> Result<(), CoreError> {
-        let now = self.files_now(project)?;
-        match self.working() {
-            Some(working) if working != now => {
-                self.keep(working, Reason::BeforeOutside)?;
-                self.keep(now.clone(), Reason::WhileClosed)?;
-            }
-            _ => {}
+        if self.outside(project, None)? {
+            self.keep(self.working().unwrap_or_default(), Reason::WhileClosed)?;
         }
-        self.set_working(&now)
+        self.outside.set(false);
+        Ok(())
     }
 
     fn prune(&self, now: i64) {

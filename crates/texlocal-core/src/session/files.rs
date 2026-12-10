@@ -30,14 +30,14 @@ impl Actor {
         for doc in self.docs.within(path) {
             self.close_doc(&doc, false);
         }
-        self.core.wrote(None);
+        self.core.wrote(vec![path.to_owned()]);
         self.reload_tree();
         Ok(Some(trashed))
     }
 
     pub fn put_back(&mut self, path: &str, trashed: &Path) -> Result<(), CoreError> {
         projects::untrash(trashed, &paths::safe_write_path(&self.core.project, path)?)?;
-        self.core.wrote(None);
+        self.core.wrote(vec![path.to_owned()]);
         self.reload_tree();
         Ok(())
     }
@@ -50,7 +50,7 @@ impl Actor {
     ) -> Result<String, CoreError> {
         let path = paths::in_folder(folder, name);
         let made = projects::create_free(&self.core.project, &path, dir)?;
-        self.core.wrote(None);
+        self.core.wrote(vec![made.clone()]);
         self.reload_tree();
         Ok(made)
     }
@@ -58,8 +58,11 @@ impl Actor {
     pub fn files_changed_on_disk(&mut self) {
         let docs: Vec<String> = self.docs.keys().cloned().collect();
         let meaning = self.tree.take_changes(&self.core, &docs);
-        if meaning.tree || !meaning.listed.is_empty() {
-            self.core.changed_on_disk();
+        if meaning.tree {
+            self.core.changed_on_disk(None);
+        } else if !meaning.listed.is_empty() {
+            self.core
+                .changed_on_disk(Some(meaning.listed.iter().cloned().collect()));
         }
         for path in &meaning.docs {
             if self.docs.check_disk(&mut self.core, path) {
@@ -111,7 +114,7 @@ impl Actor {
         conflict: Option<ImportConflict>,
     ) -> Result<Imported, CoreError> {
         let imported = import::import_files(&self.core.project, dir, paths, conflict)?;
-        self.core.wrote(None);
+        self.core.wrote(imported.paths.clone());
         self.reload_tree();
         Ok(imported)
     }
@@ -151,7 +154,8 @@ impl Actor {
         self.docs.publish(&mut self.core);
         self.builds.publish(&mut self.core, &self.docs);
         self.live.publish(&mut self.core, &self.docs, false);
-        self.core.wrote(None);
+        self.core
+            .wrote(vec![renamed.from.clone(), renamed.to.clone()]);
         self.reload_tree();
         if renamed.main_moved {
             self.builds.main_changed(&mut self.core);

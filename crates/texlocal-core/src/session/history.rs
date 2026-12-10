@@ -11,7 +11,7 @@ use super::actor::{Actor, Core, Timer};
 use super::edits::{DocumentEdits, ProjectEdits};
 use super::{Msg, Pending};
 use crate::messages;
-use crate::paths::RelPath;
+use crate::paths::{Project, RelPath};
 use crate::projects::{self, History, Reason, Snapshot, Taken, Written};
 use crate::{CoreError, lf, lossy_string};
 
@@ -29,40 +29,47 @@ impl Core {
         let _ = self.history.send(Box::new(job));
     }
 
-    pub fn snapshot_soon(&self) {
+    /// Runs a job on the project's history, answering no one.
+    fn on_history<T: 'static>(&self, job: impl FnOnce(&History, &Project) -> T + Send + 'static) {
         let project = self.project.clone();
-        self.off_thread(move |history| history.take(&project, Taken::Auto), drop);
+        self.off_thread(move |history| job(history, &project), drop);
     }
 
-    /// Notes the session's own writes, at `paths` or anywhere, so they aren't taken for changes from outside.
-    pub fn wrote(&self, paths: Option<Vec<String>>) {
-        let project = self.project.clone();
-        self.off_thread(
-            move |history| history.note(&project, paths.as_deref()),
-            drop,
-        );
+    pub fn snapshot_soon(&self) {
+        self.on_history(|history, project| history.take(project, Taken::Auto));
+    }
+
+    /// Notes the session's own writes at or under `paths`, so they aren't taken for changes from outside.
+    pub fn wrote(&self, paths: Vec<String>) {
+        self.on_history(move |history, project| history.note(project, &paths));
     }
 
     /// On opening, keeps a version of what changed while the project was closed, then an automatic one.
     pub fn opened_history(&self) {
-        let project = self.project.clone();
-        let opened = move |history: &History| {
-            let _ = history.opened(&project);
-            history.take(&project, Taken::Auto)
-        };
-        self.off_thread(opened, drop);
+        self.on_history(|history, project| {
+            let _ = history.opened(project);
+            history.take(project, Taken::Auto)
+        });
     }
 
-    /// Looks for changes from outside TeXLocal once files changed on disk, and keeps the result once they are quiet.
-    pub fn changed_on_disk(&mut self) {
-        let project = self.project.clone();
-        self.off_thread(move |history| history.outside(&project), drop);
-        self.after(Timer::Outside);
+    /// Looks for changes from outside TeXLocal at or under `scope`, or anywhere, once files changed on disk. Once
+    /// such changes are quiet, the files as they are then are kept.
+    pub fn changed_on_disk(&self, scope: Option<Vec<String>>) {
+        let tx = self.tx.clone();
+        self.on_history(move |history, project| {
+            if history.outside(project, scope.as_deref()).unwrap_or(false) {
+                // An agent's edits after it get a version of their own.
+                let quiet = |actor: &mut Actor| {
+                    actor.core.after(Timer::Outside);
+                    actor.core.agent_edited = None;
+                };
+                let _ = tx.send(Msg::Snapshotted(Box::new(quiet)));
+            }
+        });
     }
 
     pub fn outside_settled(&self) {
-        let project = self.project.clone();
-        self.off_thread(move |history| history.settled(&project), drop);
+        self.on_history(|history, project| history.settled(project));
     }
 
     pub fn stop_history(&self) {
@@ -152,10 +159,7 @@ impl Actor {
                 actor.snapshots -= 1;
                 reply.send(match done {
                     Some(done) if actor.core.writes_history.load(Ordering::Acquire) => {
-                        let done = done.and_then(|done| then(actor, done));
-                        // What it wrote is TeXLocal's own.
-                        actor.core.wrote(None);
-                        done
+                        done.and_then(|done| then(actor, done))
                     }
                     _ => Err(super::stopped()),
                 });
@@ -167,9 +171,10 @@ impl Actor {
         });
     }
 
+    /// Runs `then` in turn with the session's other changes to history, after saving a version for `reason`.
     pub fn before<T: Serialize + 'static>(
         &mut self,
-        reason: Reason,
+        reason: Option<Reason>,
         then: Result<Then<T>, CoreError>,
         reply: Pending<T>,
     ) {
@@ -179,40 +184,23 @@ impl Actor {
         };
         let project = self.core.project.clone();
         let take = move |history: &History| {
+            let Some(reason) = reason else {
+                return Ok(None);
+            };
             let id = history.take(&project, Taken::Before(reason))?;
             Ok(id.map(|id| id.to_string()))
         };
         self.then_on_actor(take, then, reply);
     }
 
-    /// Runs `then` in turn with the session's other changes to history, without a version before it.
-    pub fn without_version<T: Serialize + 'static>(
-        &mut self,
-        then: Result<Then<T>, CoreError>,
-        reply: Pending<T>,
-    ) {
-        match then {
-            Ok(then) => self.then_on_actor(|_| Ok(None), then, reply),
-            Err(err) => reply.send(Err(err)),
-        }
-    }
-
+    /// Puts back files as a version has them, after saving a version. For an agent every file is put back on
+    /// disk, as `edit_project` edits it.
     pub fn history_restore(
         &mut self,
         id: String,
         paths: Option<Vec<RelPath>>,
+        agent: bool,
         reply: Pending<ProjectEdits>,
-    ) {
-        self.history_restore_then(id, paths, |_, edits| Ok(edits), reply);
-    }
-
-    /// Restores as `history_restore` does, then answers with what `finish` makes of the edits.
-    pub fn history_restore_then<T: Serialize + 'static>(
-        &mut self,
-        id: String,
-        paths: Option<Vec<RelPath>>,
-        finish: impl FnOnce(&mut Self, ProjectEdits) -> Result<T, CoreError> + Send + 'static,
-        reply: Pending<T>,
     ) {
         if let Err(err) = self.text_to_edit() {
             return reply.send(Err(err));
@@ -229,7 +217,7 @@ impl Actor {
             Ok((files, snapshot.map(|id| id.to_string())))
         };
         let put_back = move |actor: &mut Self, (files, snapshot): (Vec<(String, Vec<u8>)>, _)| {
-            let open = actor.text_to_edit()?;
+            let open = actor.text_to_edit()?.filter(|_| !agent);
             let (mut edits, mut others) = (None, Vec::new());
             for (path, bytes) in files {
                 match &open {
@@ -249,13 +237,16 @@ impl Actor {
             if !written.is_empty() {
                 actor.reload_tree();
             }
-            let written = written.into_iter().map(|file| Written { file, count: 0 });
-            let edits = ProjectEdits {
+            let written: Vec<Written> = written
+                .into_iter()
+                .map(|file| Written { file, count: 0 })
+                .collect();
+            actor.wrote(&written, agent);
+            Ok(ProjectEdits {
                 edits,
-                written: written.collect(),
+                written,
                 snapshot,
-            };
-            finish(actor, edits)
+            })
         };
         self.then_on_actor(restore, put_back, reply);
     }

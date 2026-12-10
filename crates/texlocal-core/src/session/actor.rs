@@ -15,7 +15,6 @@ use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
 use super::agent::{AgentIssues, FileText, HeadingList, Summary};
-use super::agent_edits::{AgentChange, AgentCitation};
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, ProjectEdits};
@@ -54,21 +53,21 @@ requests! {
         LookUp { path: RelPath, offset: u32 } -> Option<QuickHelp> => actor.quick_help(&path.0, offset, pending),
         QuickOpen { query: String } -> Vec<QuickOpenItem> => actor.tree.quick_open(query, pending),
         Replace { query: String, replacement: String, match_case: bool, whole_word: bool } -> ProjectEdits => {
-            let replace = actor.replace(Query::new(&query, match_case, whole_word), replacement);
-            actor.before(Reason::ReplaceAll, replace, pending);
+            let replace = actor.replace(Query::new(&query, match_case, whole_word), replacement, false);
+            actor.before(Some(Reason::ReplaceAll), replace, pending);
         },
         RenameSymbol { kind: SymbolKind, from: String, to: String } -> ProjectEdits => {
-            let rename = actor.rename_symbol(kind, from, to);
-            actor.before(Reason::Rename, rename, pending);
+            let rename = actor.rename_symbol(kind, from, to, false);
+            actor.before(Some(Reason::Rename), rename, pending);
         },
         ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, pending),
-        AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, pending),
-        AddReference { id: String } -> AddedCitation => actor.add_reference(&id, pending),
+        AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, false, pending),
+        AddReference { id: String } -> AddedCitation => actor.add_reference(&id, false, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
         RestoreVersion { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
-            => actor.history_restore(id, paths, pending),
+            => actor.history_restore(id, paths, false, pending),
         Rename { from: RelPath, to: String } -> Option<RenameResult> = actor.rename(&from.0, &to),
         CreateEntry { folder: String, name: String, dir: bool } -> String = actor.create_entry(&folder, &name, dir),
         SetSettings { patch: SettingsPatch } -> () = actor.set_settings(&patch, true),
@@ -98,16 +97,19 @@ requests! {
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
         Headings {} -> HeadingList => actor.tree.headings(pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
-        WriteText { path: RelPath, text: String } -> AgentChange => actor.agent_write(path, text, pending),
-        EditText { path: RelPath, old: String, new: String, all: bool } -> AgentChange
+        WriteText { path: RelPath, text: String } -> ProjectEdits => actor.agent_write(path, text, pending),
+        EditText { path: RelPath, old: String, new: String, all: bool } -> ProjectEdits
             => actor.agent_edit(path, old, new, all, pending),
-        AgentRename { kind: SymbolKind, from: String, to: String } -> AgentChange
+        AgentRename { kind: SymbolKind, from: String, to: String } -> ProjectEdits
             => actor.agent_rename(kind, from, to, pending),
-        AgentReplace { query: String, replacement: String, match_case: bool, whole_word: bool } -> AgentChange
+        AgentReplace { query: String, replacement: String, match_case: bool, whole_word: bool } -> ProjectEdits
             => actor.agent_replace(Query::new(&query, match_case, whole_word), replacement, pending),
-        AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> AgentChange
-            => actor.agent_restore(id, paths, pending),
-        AgentAddReference { id: String } -> AgentCitation => actor.agent_add_reference(&id, pending),
+        AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
+            => actor.history_restore(id, paths, true, pending),
+        AgentAddReference { id: String } -> AddedCitation => actor.add_reference(&id, true, pending),
+        AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
+        AgentTrash { path: RelPath } -> Option<PathBuf> = actor.agent_trash(&path.0),
+        AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),
     }
 }
 
@@ -174,6 +176,8 @@ pub(crate) struct Core {
     pub pdf: Shown,
     pub history: Arc<std::sync::mpsc::Sender<Job>>,
     pub writes_history: Arc<AtomicBool>,
+    // When an agent last changed the project, unless the person saved or the disk changed since.
+    pub agent_edited: Option<std::time::Instant>,
 }
 
 impl Core {
@@ -212,8 +216,6 @@ pub(crate) struct Actor {
     pub live: Live,
     pub snapshots: usize,
     pub queued: VecDeque<OnActor>,
-    // When an agent last changed the project.
-    pub agent_edited: Option<std::time::Instant>,
     stage: Stage,
 }
 
@@ -262,6 +264,7 @@ impl Actor {
             pdf,
             history,
             writes_history: Arc::new(AtomicBool::new(true)),
+            agent_edited: None,
         };
         let mut actor = Self {
             core,
@@ -272,7 +275,6 @@ impl Actor {
             live: Live::default(),
             snapshots: 0,
             queued: VecDeque::new(),
-            agent_edited: None,
             stage: Stage::Open(in_session),
         };
         actor.reopen(ui.file.clone());

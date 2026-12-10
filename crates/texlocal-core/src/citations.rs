@@ -52,6 +52,9 @@ pub(crate) async fn fetch(
 fn curl(source: &CitationSource, to: &Path, path_env: &str) -> Command {
     let mut command = process::tool(Path::new("/usr/bin/curl"), path_env);
     command
+        // Not the person's ~/.curlrc, which must come first to be skipped; and a BibTeX entry is small.
+        .arg("--disable")
+        .args(["--max-filesize", "1000000"])
         .args(["--silent", "--show-error", "--location"])
         .args(["--max-time", MAX_TIME])
         .args(["--proto", "=https", "--proto-redir", "=https"])

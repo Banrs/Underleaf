@@ -344,13 +344,13 @@ async fn an_agent_writes_and_edits_files_with_a_version_before_its_first_edit() 
         written["written"],
         json!([{ "file": "notes/todo.tex", "count": 0 }])
     );
-    assert!(written["version"].is_string(), "{written}");
+    assert!(written["snapshot"].is_string(), "{written}");
     assert_eq!(rig.read("notes/todo.tex"), "first\nsecond\n");
     rig.section("tree", |tree| tree.to_string().contains("todo.tex"));
     let edit = |old: &str, new: &str, all| json!({ "path": "notes/todo.tex", "old": old, "new": new, "all": all });
     let edited = ask(&rig, "EditText", edit("second", "2nd", false)).await;
     assert!(
-        edited["version"].is_null(),
+        edited["snapshot"].is_null(),
         "one version for a burst: {edited}"
     );
     assert_eq!(rig.read("notes/todo.tex"), "first\n2nd\n");
@@ -454,7 +454,102 @@ async fn a_second_edit_before_the_editor_takes_the_first_keeps_both() {
     .await;
     assert!(read["text"].as_str().unwrap().contains("Start"), "{read}");
     let rename = json!({ "kind": "label", "from": "intro", "to": "start" });
-    let refused = rig.sessions.ask(SESSION, "AgentRename", rename).await;
-    assert_eq!(refused.unwrap_err().kind, ErrorKind::Conflict);
-    assert!(rig.read("main.tex").contains("\\section{Start}"));
+    // Made on disk in every file, the shown one too, so none is left half renamed.
+    ask(&rig, "AgentRename", rename).await;
+    assert!(
+        rig.read("main.tex")
+            .contains("\\section{Start}\\label{start}")
+    );
+    assert!(rig.read("ch.tex").contains("\\ref{start}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cant_touch_hidden_files_or_reach_out_of_the_project() {
+    let rig = project().await;
+    let history = rig.call("SaveVersion", json!({ "name": "Draft" }));
+    assert!(history["id"].is_string());
+    std::fs::create_dir_all(rig.root().join(".git")).unwrap();
+    std::fs::write(rig.root().join(".git/config"), "[core]\n").unwrap();
+    let refused = |command: &str, args: Value| {
+        let asked = rig.sessions.ask(SESSION, command, args);
+        async move { asked.await.unwrap_err().kind }
+    };
+    for path in [
+        ".git/config",
+        ".claude/settings.json",
+        ".texlocal-history/working.json",
+        "a/.hidden/x.tex",
+    ] {
+        let write = json!({ "path": path, "text": "x" });
+        assert_eq!(
+            refused("WriteText", write).await,
+            ErrorKind::Invalid,
+            "{path}"
+        );
+    }
+    let moves = [
+        (".git", "git"),
+        ("main.tex", ".git/main.tex"),
+        (".texlocal-history", "h"),
+    ];
+    for (from, to) in moves {
+        let args = json!({ "from": from, "to": to });
+        assert_eq!(
+            refused("AgentMove", args).await,
+            ErrorKind::Invalid,
+            "{from} → {to}"
+        );
+    }
+    assert_eq!(
+        refused("AgentTrash", json!({ "path": ".git" })).await,
+        ErrorKind::Invalid
+    );
+    let outside = rig.library.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+    std::os::unix::fs::symlink(&outside, rig.root().join("linked")).unwrap();
+    let away = json!({ "from": "linked/secret.txt", "to": "got.txt" });
+    assert_eq!(refused("AgentMove", away).await, ErrorKind::Invalid);
+    let into = json!({ "from": "ch.tex", "to": "linked/ch.tex" });
+    assert_eq!(refused("AgentMove", into).await, ErrorKind::Invalid);
+    assert_eq!(
+        refused("AgentTrash", json!({ "path": "linked/secret.txt" })).await,
+        ErrorKind::Invalid
+    );
+    assert_eq!(
+        refused("AgentCreateFolder", json!({ "path": "linked/new" })).await,
+        ErrorKind::Invalid
+    );
+    assert!(outside.join("secret.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(rig.root().join(".git/config")).unwrap(),
+        "[core]\n"
+    );
+    let moved = ask(
+        &rig,
+        "AgentMove",
+        json!({ "from": "ch.tex", "to": "chapters/ch.tex" }),
+    )
+    .await;
+    assert_eq!(moved["to"], "chapters/ch.tex");
+    assert_eq!(
+        ask(&rig, "AgentCreateFolder", json!({ "path": "figures" })).await,
+        "figures"
+    );
+    assert_eq!(rig.call("ListVersions", json!({}))[0]["name"], "Draft");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_from_outside_next_to_an_agents_edit_still_gets_its_versions() {
+    let rig = project().await;
+    // Answered after the history has recorded the project as opened.
+    reasons(&rig);
+    std::fs::write(rig.root().join("refs.bib"), "@misc{theirs}\n").unwrap();
+    let write = json!({ "path": "notes.tex", "text": "mine\n" });
+    ask(&rig, "WriteText", write).await;
+    let reasons = || reasons(&rig);
+    common::wait_until("a version of the change from outside", || {
+        reasons().contains(&json!("outside"))
+    });
+    assert!(reasons().contains(&json!("agent")), "{:?}", reasons());
 }
