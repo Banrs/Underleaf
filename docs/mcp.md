@@ -51,7 +51,10 @@ before an agent first works on a project, and the menu bar shows the agents conn
   user check is the boundary.
 - While an agent is connected the menu bar shows an icon whose menu lists the agents, the project each works on, and
   Agent Settings…; it goes when the last one disconnects.
-- A project that isn't open is refused, naming the open ones. An agent can't open or close a project.
+- A project that isn't open is refused, naming the open ones. An agent can open and create projects, not close or
+  remove one: `open_project` and `new_project` send the app an `agentOpen` message, and the app opens the project's
+  window behind the one the person is using, without making TeXLocal active. The first call about that project asks,
+  as above. The core refuses `OpenProject` and `CloseProject` from an agent, so only the app opens a session.
 - Settings also shows the commands that add the helper to Claude Code (`claude mcp add texlocal -- …`) and Codex.
 
 ## Where it lives
@@ -82,6 +85,9 @@ with `offset` to read on; a file comes 400 lines at a time.
 | Tool | Answers or does |
 | --- | --- |
 | `projects` | The open projects, and which one is used by default |
+| `library` | Every project TeXLocal knows, open or not, and where it is |
+| `open_project` | Opens a project of the library, or a folder, in its window |
+| `new_project` | Makes a project from a template and opens it |
 | `project` | Main file, settings, files, PDF, last build, open documents |
 | `read_file` | A file's numbered lines, 400 at a time, up to 2000 |
 | `compile` | Builds, waits up to `wait_seconds` (50), and gives the issues |
@@ -109,6 +115,12 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `stop_compile` | Stops the build |
 | `clean` | Removes the build output and the PDF |
 | `show` | Shows a file in TeXLocal's editor or viewer |
+| `page_image` | A page of the PDF, or a region of it, as a PNG |
+| `look_up` | What the command, environment, label or key at a place means |
+| `apply_fix` | Applies an issue's fix: installs a package, adds `\usepackage`, or switches to XeLaTeX |
+| `import_files` | Copies files or folders from outside into the project |
+| `put_back` | Puts a trashed file or folder back where it was |
+| `export_zip` | Writes the project, or its arXiv sources, to a new zip file |
 
 The full descriptions an agent reads are in `crates/texlocal-mcp/src/tools.rs` and `offline.json`.
 
@@ -122,10 +134,21 @@ ends, so the agent's next change takes a version again, with the person's own ch
 
 Hidden files and folders (any part of the path starting with `.`), the build folder, and paths through a link that
 leads out of the project are out of an agent's reach: writes, edits, both ends of a move, trashing and new folders
-there are refused.
+there are refused. The same goes for the folder `import_files` copies into and every path it would write there (a
+hidden file inside an imported folder refuses the import), the place `put_back` returns a file to, and an
+`export_zip` destination inside the project. `put_back` takes only a path in the Trash, and `export_zip` only a full
+path ending in `.zip` where no file is yet. An import that would replace files answers with the clashes and changes
+nothing, until the agent passes `conflict` (`replace`, with a version before it, or `keep_both`).
 
 If the person has turned shell escape on for a project, an agent's `compile` can run programs, as any build of it can.
-An agent can't turn it on.
+An agent can't turn it on: `Sessions::ask` refuses `SetSettings` naming shell escape, `ApplyFix` (the app's own fix
+request) and the shell-escape fix of `AgentApplyFix`, in the core, whatever the MCP layer sends. An issue lists its fix
+with `forAgents` false when it is shell escape.
+
+`page_image` renders in the core, behind `sys.rs`: with CoreGraphics on a Mac and with Poppler's `pdftoppm` on Linux,
+refusing clearly when Poppler isn't installed. Both draw the page's crop box. A page is about 1200 pixels wide unless `scale` says otherwise, and an
+image is at most 2000 pixels on its long side; a region is in points from the page's top-left corner and is cut to the
+page. The client gets the PNG as MCP image content with a line of text saying what it shows.
 
 ## Testing
 
@@ -137,14 +160,18 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   being closed, then letting agents in, then turning them off. It also drives the edit tools: `write_file` and
   `edit_file` with a version before them, and an `edit_file` whose text is found more than once is refused; a move or
   new folder through a link out of the project, a write to `.git/config` and a `settings` call naming shell escape
-  are refused.
+  are refused. The library tools list, open and make projects, with the test's app answering `agentOpen` by opening
+  the project. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a page as an
+  image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
 - `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
   own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
   review.
 - The socket: its folder's and its own modes, a folder that is a link refused, a socket left by a crashed app
   replaced, a live one not taken over, a peer of another user refused.
 - `texlocal-core/tests/agent.rs` covers the requests and the questions and grants without MCP, and an agent's edits: a
-  version before the first of them, and an edit of an open document reaching the editor as an undoable reload.
+  version before the first of them, and an edit of an open document reaching the editor as an undoable reload. It
+  also covers the fixes (never shell escape), imports, putting back, exporting, looking up, rendering a page or a
+  region, and asking the app to open a project.
 - `texlocal-core/tests/sessions.rs` covers the versions of changes from outside: the files before and after a change,
   and a change made while the project was closed, kept as a version on opening.
 - Builds and SyncTeX against real TeX are ignored by default and run where TeX is installed.

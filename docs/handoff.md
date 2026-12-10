@@ -4,7 +4,7 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 ## State (2026-12-10)
 
-- Roadmap step 1, AI through MCP, is built and merged (PR 204): 28 tools, agents' edits written to disk and taken by
+- Roadmap step 1, AI through MCP, is built and merged (PR 204): 37 tools, agents' edits written to disk and taken by
   the editor as an undoable reload, versions before an agent's edits and of changes from outside TeXLocal, and the
   DOI/arXiv lookup in the core. `docs/mcp.md` is the design as built.
 - CI passes on Linux and on the Mac, including the Mac app build, so the Swift compiles.
@@ -25,6 +25,12 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
 - Edit a file in another editor: History gets "Before Changes from Outside TeXLocal" and "Changed Outside TeXLocal";
   quit, edit, reopen: "Changed While TeXLocal Was Closed".
 - Citation from DOI or arXiv…: still adds and cites, now fetched by the core.
+- `page_image` on the Mac: the Mac CI checks only the sizes of what the CoreGraphics renderer in `sys/macos.rs` draws.
+  Check a whole page, a region near each corner, a rotated page and a page with a CropBox smaller than its MediaBox
+  against the PDF view: right way up, right region, white behind, about 1200 px wide.
+- `open_project` and `new_project`: the window opens just behind the app's front window (`order(.below)`), which stays
+  key, TeXLocal doesn't become active, the Projects window stays, and the first call about the project asks. Try it
+  with TeXLocal in front and behind, and with the project's window already open.
 - Measure an autosave's history work on the 400-page book (`tools/perf-book.py`) and on a large project; the working
   record is compared only where files changed, but `files_now` still walks the tree on a change to it.
 
