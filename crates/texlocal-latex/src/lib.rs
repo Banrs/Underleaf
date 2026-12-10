@@ -7,6 +7,7 @@ pub mod message;
 pub mod messages;
 pub mod project;
 pub mod protocol;
+pub mod rich;
 pub mod search;
 pub mod synctex;
 pub mod syntax;

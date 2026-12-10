@@ -1311,6 +1311,15 @@ nonisolated struct Partner: SourceRequest {
     var at: Int
 }
 
+nonisolated struct PasteRich: SourceRequest {
+    typealias Reply = Change?
+    static let command = "PasteRich"
+
+    var selection: TextRange
+    var html: String
+    var booktabs: Bool
+}
+
 nonisolated struct PasteTable: SourceRequest {
     typealias Reply = Change?
     static let command = "PasteTable"

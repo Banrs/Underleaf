@@ -1,62 +1,34 @@
-use super::edit::Change;
-use super::{INDENT, SourceDocument, TextRange, clamp, indentation, span, splice};
-use crate::utf16;
+use super::INDENT;
+use crate::rich::write::escaped;
 
-impl SourceDocument {
-    pub(crate) fn paste_table(
-        &self,
-        selection: TextRange,
-        cells: &str,
-        booktabs: bool,
-    ) -> Option<Change> {
-        let (text, selection) = (&self.text, clamp(selection, self.text.len()));
-        let (start, end) = selection.bounds();
-        let line = text.bounds(text.line_index(selection.start));
-        let contents = &text.units[line.start..line.end];
-        let indent = String::from_utf16_lossy(&contents[..indentation(contents)]);
-        let table = tabular(cells, &indent, booktabs)?;
-        let before = &text.units[line.start..start];
-        let after = &text.units[end..text.around(end).next];
-        let blank = |units: &[u16]| {
-            units
-                .iter()
-                .all(|u| matches!(u, 0x09..=0x0d | 0x20 | 0x85 | 0x2028 | 0x2029))
-        };
-        let newline = |units: &[u16]| {
-            if blank(units) {
-                String::new()
-            } else {
-                format!("\n{indent}")
-            }
-        };
-        // On lines of its own, the text either side of it keeping theirs.
-        let pasted = format!("{}{table}{}", newline(before), newline(after));
-        let caret = start + utf16::len(&pasted);
-        Some(Change {
-            edits: vec![splice(start, end - start, pasted)],
-            selections: vec![span(caret, 0)],
-        })
-    }
-}
-
-/// Cells as Numbers, Excel and Google Sheets copy them, tab-separated, or as a CSV file holds them, as a tabular whose
-/// lines after the first start with `indent`. Text of fewer than two columns isn't a table.
-fn tabular(text: &str, indent: &str, booktabs: bool) -> Option<String> {
+/// Cells as Numbers, Excel and Google Sheets copy them, tab-separated, or as a CSV file holds them, as a tabular. Text
+/// of fewer than two columns isn't a table.
+pub(crate) fn spreadsheet(text: &str, booktabs: bool) -> Option<String> {
     let mut tables = ['\t', ','].into_iter().filter_map(|separator| {
         let (rows, valid_quotes) = rows(text, separator);
         let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-        (width >= 2).then_some((rows, width, valid_quotes))
+        (width >= 2).then_some((rows, valid_quotes))
     });
     let first = tables.next()?;
     // A tab can look like a separator if the surrounding quotes belong to a CSV field.
-    let (rows, width, _) = if first.2 {
+    let (rows, _) = if first.1 {
         first
     } else {
         tables
-            .find(|(_, _, valid_quotes)| *valid_quotes)
+            .find(|(_, valid_quotes)| *valid_quotes)
             .unwrap_or(first)
     };
-    let body = if rows.len() > 1 { &rows[1..] } else { &rows };
+    let escape = |row: Vec<String>| row.iter().map(|cell| escaped(cell)).collect();
+    let rows: Vec<Vec<_>> = rows.into_iter().map(escape).collect();
+    Some(tabular(&rows, true, booktabs))
+}
+
+/// Rows of cells written as LaTeX as a tabular, ruled under the header row when it has one and more rows, a column on
+/// the right when the filled cells under the header are all numbers.
+pub(crate) fn tabular(rows: &[Vec<String>], header: bool, booktabs: bool) -> String {
+    let header = header && rows.len() > 1;
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let body = if header { &rows[1..] } else { rows };
     let columns: String = (0..width)
         .map(|column| {
             let cells = body.iter().filter_map(|row| row.get(column));
@@ -79,13 +51,13 @@ fn tabular(text: &str, indent: &str, booktabs: bool) -> Option<String> {
     ];
     for (index, row) in rows.iter().enumerate() {
         lines.push(format!("{INDENT}{}", line(row, width)));
-        if index == 0 && rows.len() > 1 {
+        if index == 0 && header {
             lines.push(format!("{INDENT}{middle}"));
         }
     }
     lines.push(format!("{INDENT}{bottom}"));
     lines.push("\\end{tabular}".to_owned());
-    Some(lines.join(&format!("\n{indent}")))
+    lines.join("\n")
 }
 
 /// Fields may be quoted as spreadsheets and CSV files quote them, `""` standing for a quote, to hold separators and
@@ -151,10 +123,11 @@ fn take_cell(cell: &mut String) -> String {
     words
 }
 
-/// A number as a spreadsheet shows one: signed, with a currency or percent sign, grouped digits or an exponent.
+/// A number as a spreadsheet shows one, written in LaTeX: signed, with a currency or percent sign, grouped digits or an
+/// exponent.
 fn numeric(cell: &str) -> bool {
-    let unsigned = cell.trim_start_matches(['+', '-', '\u{2212}', '$', '€', '£', '¥']);
-    let number = unsigned.strip_suffix('%').unwrap_or(unsigned);
+    let unsigned = cell.trim_start_matches(['+', '-', '\u{2212}', '\\', '$', '€', '£', '¥']);
+    let number = unsigned.strip_suffix("\\%").unwrap_or(unsigned);
     let (digits, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
     let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
     digits.starts_with(|c: char| c.is_ascii_digit() || c == '.')
@@ -172,25 +145,10 @@ fn line(row: &[String], width: usize) -> String {
             line.push_str("& ");
         }
         if let Some(cell) = row.get(column).filter(|cell| !cell.is_empty()) {
-            push_escaped(&mut line, cell);
+            line.push_str(cell);
             line.push(' ');
         }
     }
     line.push_str("\\\\");
     line
-}
-
-fn push_escaped(text: &mut String, cell: &str) {
-    for c in cell.chars() {
-        match c {
-            '&' | '%' | '$' | '#' | '_' | '{' | '}' => {
-                text.push('\\');
-                text.push(c);
-            }
-            '~' => text.push_str("\\textasciitilde{}"),
-            '^' => text.push_str("\\textasciicircum{}"),
-            '\\' => text.push_str("\\textbackslash{}"),
-            c => text.push(c),
-        }
-    }
 }

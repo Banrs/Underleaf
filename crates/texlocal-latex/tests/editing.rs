@@ -809,6 +809,50 @@ fn tabs_separate_cells_before_commas_do() {
     assert!(tabular.contains("  x, y & z \\\\"), "{tabular}");
 }
 
+fn paste_rich(text: &str, at: u32, length: u32, html: &str) -> Value {
+    let selection = json!({ "start": at, "length": length });
+    let args = json!({ "selection": selection, "html": html, "booktabs": false });
+    run(&mut SourceDocument::new(text), "PasteRich", args)
+}
+
+#[test]
+fn a_single_pasted_paragraph_replaces_the_selection_in_line() {
+    let pasted = "\\textbf{big} \\& \\emph{bold}";
+    let edit = json!({ "start": 4, "length": 5, "text": pasted });
+    let caret = caret(4 + utf16::len(pasted) as u32);
+    assert_eq!(
+        paste_rich("Say hello now", 4, 5, "<b>big</b> &amp; <i>bold</i>"),
+        json!({ "edits": [edit], "selections": [caret] })
+    );
+}
+
+#[test]
+fn pasted_blocks_go_on_lines_of_their_own_at_the_current_lines_indentation() {
+    let html = "<p>One</p><ul><li>a</li></ul>";
+    let blocks = "One\n\n  \\begin{itemize}\n    \\item a\n  \\end{itemize}";
+    for (at, length, pasted) in [
+        (3, 0, format!("\n  {blocks}")),
+        (2, 0, format!("{blocks}\n  ")),
+        (8, 0, blocks.replace("\n  ", "\n    ")),
+        (2, 1, blocks.to_owned()),
+    ] {
+        let caret = caret(at + utf16::len(&pasted) as u32);
+        let edit = json!({ "start": at, "length": length, "text": pasted });
+        assert_eq!(
+            paste_rich("  x\n    ", at, length, html),
+            json!({ "edits": [edit], "selections": [caret] })
+        );
+    }
+}
+
+#[test]
+fn html_with_nothing_in_it_pastes_nothing() {
+    assert_eq!(
+        paste_rich("x", 0, 0, "<meta charset='utf-8'><p> </p>"),
+        Value::Null
+    );
+}
+
 #[test]
 fn a_column_is_numeric_when_every_filled_cell_below_the_header_is_a_number() {
     let columns = |cells: &[&str]| {

@@ -42,6 +42,7 @@ calls! {
         ToggleStyle { selections: Vec<TextRange>, style: TextStyle } -> Change = doc.toggle_style(&selections, style);
         Wrap { selections: Vec<TextRange>, template: String } -> Change = doc.wrap(&selections, &template);
         PasteTable { selection: TextRange, cells: String, booktabs: bool } -> Option<Change> = doc.paste_table(selection, &cells, booktabs);
+        PasteRich { selection: TextRange, html: String, booktabs: bool } -> Option<Change> = doc.paste_rich(selection, &html, booktabs);
         MapSelections { edits: Vec<TextEdit>, selections: Vec<TextRange> } -> Vec<TextRange> = map_selections(&edits, &selections);
         Folds {} -> Vec<Fold> = doc.folds();
     }

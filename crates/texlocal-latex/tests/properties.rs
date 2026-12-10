@@ -182,6 +182,9 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
         "PasteTable" => {
             json!({ "selection": selection, "cells": rng.pick(&["a\tb\n1\t2", "a,b", "a"]), "booktabs": rng.chance(2) })
         }
+        "PasteRich" => {
+            json!({ "selection": selection, "html": rng.pick(&["<b>a</b> b", "<p>a</p><ul><li>b</li></ul>", ""]), "booktabs": rng.chance(2) })
+        }
         "Partner" | "DefinitionAt" | "SymbolAt" | "ReferenceAt" => json!({ "at": at }),
         "Cite" => json!({ "key": rng.pick(&["k", "a,b", ""]), "selection": selection }),
         "StartSnippet" => {
