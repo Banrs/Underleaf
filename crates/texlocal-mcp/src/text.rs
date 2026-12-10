@@ -529,6 +529,66 @@ pub(crate) fn reference(added: &Value) -> String {
     }
 }
 
+/// The references found, one a line, with the key of those the bibliography has already.
+pub(crate) fn found(query: &str, found: &Value) -> String {
+    let found = items(found);
+    if found.is_empty() {
+        return format!(
+            "Nothing was found for “{query}”. Try fewer words, or the title as it is written."
+        );
+    }
+    let line = |found: &Value| {
+        let authors: Vec<String> = (items(&found["authors"]).iter())
+            .map(|author| str(author).to_owned())
+            .collect();
+        let authors = match authors.as_slice() {
+            [first, _, _, _, ..] => format!("{first} et al."),
+            authors => and(authors),
+        };
+        let parts = [
+            Some(format!("“{}”", str(&found["title"]))),
+            Some(authors).filter(|authors| !authors.is_empty()),
+            found["year"].as_u64().map(|year| year.to_string()),
+            found["venue"].as_str().map(str::to_owned),
+            Some(format!("DOI {}", str(&found["id"]))),
+            (found["inBibliography"].as_str())
+                .map(|key| format!("in the bibliography already, as “{key}”")),
+        ];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        format!("\n- {}", parts.join(" · "))
+    };
+    let lines: String = found.iter().map(line).collect();
+    format!(
+        "{} for “{query}” in Crossref and PubMed. Add the one meant with `add_reference` and its DOI:{lines}",
+        plural(found.len() as u64, "match", "matches")
+    )
+}
+
+/// What a paper's PDF gives to look it up by.
+pub(crate) fn in_pdf(path: &str, found: &Value) -> String {
+    let id = found["id"].as_str();
+    let kind = match id {
+        Some(id) if id.starts_with("10.") => "the DOI",
+        _ => "the arXiv identifier",
+    };
+    let title = found["title"].as_str().map(|title| format!("“{title}”"));
+    match (id, title) {
+        (Some(id), Some(title)) => format!(
+            "{path} gives {kind} {id} and the title {title}. Add it with `add_reference` and {id}."
+        ),
+        (Some(id), None) => {
+            format!("{path} gives {kind} {id}. Add it with `add_reference` and {id}.")
+        }
+        (None, Some(title)) => format!(
+            "{path} gives no DOI or arXiv identifier, but its title is {title}: find it with `find_reference`."
+        ),
+        (None, None) => format!(
+            "{path} gives no DOI or arXiv identifier, and no title in its metadata. Find it with `find_reference` and \
+             the title and authors its first page shows."
+        ),
+    }
+}
+
 pub(crate) fn moved(renamed: &Value) -> String {
     format!(
         "Moved {} to {}. Sources that name it aren't changed: edit any \\input, \\include or \\includegraphics of it.",
@@ -962,6 +1022,43 @@ mod tests {
             versions(list, Paged::FIRST).0,
             "2 versions, newest first:\n2: 2026-12-10 10:53 UTC, “Draft”; no files changed\n1: 2026-12-10 09:49 UTC, \
              Before an Agent’s Edits; changed a.tex, added b.tex"
+        );
+    }
+
+    #[test]
+    fn references_found_read_one_a_line_with_the_key_of_those_cited() {
+        let list = json!([
+            {
+                "id": "10.1038/171737a0", "title": "Molecular Structure of Nucleic Acids",
+                "authors": ["J. D. Watson", "F. H. C. Crick"], "year": 1953, "venue": "Nature",
+                "source": "crossref", "inBibliography": "watson",
+            },
+            {
+                "id": "10.1103/x", "title": "Observation", "authors": ["A", "B", "C", "D"], "year": null,
+                "venue": null, "source": "pubmed", "inBibliography": null,
+            },
+        ]);
+        assert_eq!(
+            found("dna", &list),
+            "2 matches for “dna” in Crossref and PubMed. Add the one meant with `add_reference` and its DOI:\n\
+             - “Molecular Structure of Nucleic Acids” · J. D. Watson and F. H. C. Crick · 1953 · Nature · DOI \
+             10.1038/171737a0 · in the bibliography already, as “watson”\n- “Observation” · A et al. · DOI 10.1103/x"
+        );
+        assert!(found("dna", &json!([])).starts_with("Nothing was found for “dna”."));
+    }
+
+    #[test]
+    fn a_pdf_says_what_to_add_or_find_it_by() {
+        let both = json!({ "id": "2106.01234", "title": "A Paper" });
+        assert_eq!(
+            in_pdf("/p.pdf", &both),
+            "/p.pdf gives the arXiv identifier 2106.01234 and the title “A Paper”. Add it with `add_reference` and \
+             2106.01234."
+        );
+        let titled = json!({ "id": null, "title": "A Paper" });
+        assert_eq!(
+            in_pdf("/p.pdf", &titled),
+            "/p.pdf gives no DOI or arXiv identifier, but its title is “A Paper”: find it with `find_reference`."
         );
     }
 

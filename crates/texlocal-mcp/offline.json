@@ -799,7 +799,7 @@
       },
       {
         "name": "add_reference",
-        "description": "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography has the reference already, gives the key it has. Never write a bibliography entry from memory: look the reference up with this.",
+        "description": "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography has the reference already, gives the key it has. Never write a bibliography entry from memory: look the reference up with this. Without its DOI, find it by its title or authors with `find_reference` first, or read a paper's PDF with `reference_in_pdf`.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -827,6 +827,66 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": true
+        }
+      },
+      {
+        "name": "find_reference",
+        "description": "Finds papers, articles and books by words of their title or their authors' names, in Crossref and PubMed, and lists the matches: each one's title, authors, year, where it was published and DOI, and the key of those the project's bibliography has already. Use this rather than writing an entry from memory, or guessing a DOI: pick the match meant, then add it with `add_reference` and its DOI. Only the words given are sent, nothing about the project.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "query"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Words of its title, its authors' names, or both, such as `Vaswani attention is all you need`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Find a reference",
+          "readOnlyHint": true,
+          "openWorldHint": true
+        }
+      },
+      {
+        "name": "reference_in_pdf",
+        "description": "Reads what identifies a paper from its PDF on this computer: the DOI or arXiv identifier printed on its first page or in its file's name, and the title its metadata gives. Add it with `add_reference` and the identifier, or find it with `find_reference` and the title. Nothing is sent anywhere.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the paper's PDF on this computer.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Reference from a PDF",
+          "readOnlyHint": true,
+          "openWorldHint": false
         }
       },
       {

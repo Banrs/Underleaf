@@ -223,7 +223,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 38] = [
+const TOOLS: [&str; 40] = [
     "projects",
     "open_project",
     "new_project",
@@ -244,6 +244,8 @@ const TOOLS: [&str; 38] = [
     "rename_symbol",
     "replace_all",
     "add_reference",
+    "find_reference",
+    "reference_in_pdf",
     "move",
     "create_folder",
     "trash",
@@ -715,6 +717,15 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
 
     let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
     assert_eq!(unbuilt, "No compiled PDF yet");
+
+    let paper = json!({ "path": figure });
+    let not_pdf = refused(&call(&client, "reference_in_pdf", paper).await);
+    assert_eq!(not_pdf, "“plot.png” isn’t a PDF.");
+    let nothing = refused(&call(&client, "find_reference", json!({ "query": " " })).await);
+    assert_eq!(
+        nothing,
+        "Give some words of the title or the authors to find."
+    );
     client.cancel().await.unwrap();
 }
 

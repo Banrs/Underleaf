@@ -76,8 +76,9 @@ before an agent first works on a project, and the menu bar shows the agents conn
   undoable edit in the app. A version is saved before the first of a burst of an agent's edits; a burst ends after 2
   minutes without one. It also refuses what is out of an agent's reach (below).
 - `citations.rs` fetches the BibTeX for a DOI or arXiv identifier, with `/usr/bin/curl`, over HTTPS only, skipping the
-  person's `~/.curlrc` and fetching at most 1 MB. It moved from the app to the core: the app's Citation from DOI or
-  arXiv… now makes the `AddReference` request, as an agent does.
+  person's `~/.curlrc` and fetching at most 4 MB. It moved from the app to the core: the app's Citation from DOI or
+  arXiv… now makes the `AddReference` request, as an agent does. It also finds references by words
+  (`FindReferences`) and reads what identifies a paper from its PDF (`ReferenceInPdf`).
 - `texlocal-mcp` holds the MCP surface: the tools and their text, the socket listener and the helper as a `[[bin]]`.
   It uses `rmcp`, pinned exactly and with only its `server` feature, and registers tools by hand, so a breaking `rmcp`
   release changes one file. `rmcp` had three major releases between March and July 2026, which is why it is kept out
@@ -113,6 +114,8 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `rename_symbol` | Renames a label or citation key everywhere |
 | `replace_all` | Replaces every match in the project's text files |
 | `add_reference` | Adds the BibTeX entry for a DOI or arXiv identifier |
+| `find_reference` | Finds references by words of their title or authors, marking those the bibliography has |
+| `reference_in_pdf` | The DOI or arXiv identifier and the title a paper's PDF gives |
 | `move` | Moves or renames a file or folder; sources naming it aren't changed |
 | `create_folder` | Makes a folder, numbered if the name is taken |
 | `trash` | Moves a file or folder to the Trash, never the main file |
@@ -160,6 +163,12 @@ An agent can't turn it on: `Sessions::ask` refuses `SetSettings` naming shell es
 request) and the shell-escape fix of `AgentApplyFix`, in the core, whatever the MCP layer sends. An issue lists its fix
 with `forAgents` false when it is shell escape.
 
+`find_reference` asks Crossref and PubMed at once, with curl's own user agent, and sends them the words given and
+nothing else: no project, file or person's name. It gives at most 12 matches, Crossref's first, each DOI once; one
+service failing leaves the other's. `reference_in_pdf` takes a full path, as `import_files` does, and sends nothing:
+it reads the first two pages' text and the title from the PDF's metadata, with PDFKit on a Mac and Poppler's
+`pdftotext` and `pdfinfo` on Linux, and refuses a file over 200 MB or one that isn't a PDF.
+
 `page_image` renders in the core, behind `sys.rs`: with CoreGraphics on a Mac and with Poppler's `pdftoppm` on Linux,
 refusing clearly when Poppler isn't installed. Both draw the page's crop box. A page is about 1200 pixels wide unless `scale` says otherwise, and an
 image is at most 2000 pixels on its long side; a region is in points from the page's top-left corner and is cut to the
@@ -187,7 +196,9 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
 - `texlocal-core/tests/agent.rs` covers the requests and the questions and grants without MCP, and an agent's edits: a
   version before the first of them, and an edit of an open document reaching the editor as an undoable reload. It
   also covers the fixes (never shell escape), imports, putting back, exporting, looking up, rendering a page or a
-  region, and asking the app to open a project.
+  region, reading a paper's DOI and title from a PDF, and asking the app to open a project. A search's requests and
+  the reading of each service's answer are tested in `texlocal-latex` against answers Crossref and PubMed gave, so no
+  test reaches the network.
 - `texlocal-core/tests/sessions.rs` covers the versions of changes from outside: the files before and after a change,
   and a change made while the project was closed, kept as a version on opening.
 - Builds and SyncTeX against real TeX are ignored by default and run where TeX is installed.

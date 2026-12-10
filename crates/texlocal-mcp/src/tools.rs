@@ -226,6 +226,14 @@ on_project! {
         /// arxiv.org link works too.
         id: String,
     }
+    FindReference {
+        /// Words of its title, its authors' names, or both, such as `Vaswani attention is all you need`.
+        query: String,
+    }
+    ReferenceInPdf {
+        /// The full path of the paper's PDF on this computer.
+        path: String,
+    }
     Move {
         /// The file or folder, relative to the project's folder.
         from: String,
@@ -406,8 +414,9 @@ const IDEMPOTENT: [&str; 8] = [
     "open_project",
 ];
 
-/// The tools that reach outside the project and TeXLocal: doi.org and arxiv.org, and TeX Live's repository.
-const OPEN_WORLD: [&str; 2] = ["add_reference", "apply_fix"];
+/// The tools that reach outside the project and TeXLocal: doi.org and arxiv.org, Crossref and PubMed, and TeX Live's
+/// repository.
+const OPEN_WORLD: [&str; 3] = ["add_reference", "find_reference", "apply_fix"];
 
 fn tool<T: JsonSchema + 'static>(
     name: &'static str,
@@ -571,7 +580,26 @@ pub(crate) fn list() -> Vec<Tool> {
             "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its \
              BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography \
              has the reference already, gives the key it has. Never write a bibliography entry from memory: look the \
-             reference up with this.",
+             reference up with this. Without its DOI, find it by its title or authors with `find_reference` first, \
+             or read a paper's PDF with `reference_in_pdf`.",
+        ),
+        tool::<FindReference>(
+            "find_reference",
+            "Find a reference",
+            Does::Reads,
+            "Finds papers, articles and books by words of their title or their authors' names, in Crossref and \
+             PubMed, and lists the matches: each one's title, authors, year, where it was published and DOI, and the \
+             key of those the project's bibliography has already. Use this rather than writing an entry from memory, \
+             or guessing a DOI: pick the match meant, then add it with `add_reference` and its DOI. Only the words \
+             given are sent, nothing about the project.",
+        ),
+        tool::<ReferenceInPdf>(
+            "reference_in_pdf",
+            "Reference from a PDF",
+            Does::Reads,
+            "Reads what identifies a paper from its PDF on this computer: the DOI or arXiv identifier printed on its \
+             first page or in its file's name, and the title its metadata gives. Add it with `add_reference` and the \
+             identifier, or find it with `find_reference` and the title. Nothing is sent anywhere.",
         ),
         tool::<Move>(
             "move",
@@ -958,6 +986,21 @@ impl Tools {
                 let input = json!(a);
                 ask(a.project, "AgentAddReference", input, |v| {
                     (text::reference(&v), v)
+                })
+            }
+            "find_reference" => {
+                let a: FindReference = args(request)?;
+                let input = json!(a);
+                ask(a.project, "FindReferences", input, move |v| {
+                    let text = text::found(&a.query, &v);
+                    (text, json!({ "query": a.query, "found": v }))
+                })
+            }
+            "reference_in_pdf" => {
+                let a: ReferenceInPdf = args(request)?;
+                let input = json!(a);
+                ask(a.project, "ReferenceInPdf", input, move |v| {
+                    (text::in_pdf(&a.path, &v), v)
                 })
             }
             "move" => {
