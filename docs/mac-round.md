@@ -29,3 +29,7 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   with TeXLocal in front and behind, and with the project's window already open.
 - Measure an autosave's history work on the 400-page book (`tools/perf-book.py`) and on a large project; the working
   record is compared only where files changed, but `files_now` still walks the tree on a change to it.
+- Edit › Paste as LaTeX (roadmap step 2) from Word, Safari, Chrome, Google Docs, Pages and TextEdit: which of HTML, RTF
+  and plain text each puts on the pasteboard, and that the emphasis, lists, links and tables come in. The item is
+  enabled with anything on the pasteboard in an editable LaTeX file and not otherwise, and a paste is one undo step,
+  Paste as LaTeX.

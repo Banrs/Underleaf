@@ -130,6 +130,10 @@ final class SourceDocument {
         call(PasteTable(selection: TextRange(selection), cells: cells, booktabs: booktabs)) ?? nil
     }
 
+    func pasteRich(_ html: String, at selection: NSRange, booktabs: Bool) -> Change? {
+        call(PasteRich(selection: TextRange(selection), html: html, booktabs: booktabs)) ?? nil
+    }
+
     func map(_ selections: [NSRange], through edits: [TextEdit]) -> [NSRange] {
         call(MapSelections(edits: edits, selections: selections.map(TextRange.init)))?.map(\.range) ?? selections
     }
