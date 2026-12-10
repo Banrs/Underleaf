@@ -982,6 +982,30 @@ impl SyncTex {
         }
     }
 
+    /// The source lines a page typesets: for each input, the first and last line of its boxes on the page, inputs in
+    /// the order the page first reaches them. None for a page the file doesn't have.
+    pub fn page_lines(&self, page: i32) -> Option<Vec<(&str, i32, i32)>> {
+        let sheet = self.sheets.iter().find(|sheet| sheet.page == page)?;
+        let mut spans: Vec<(i32, i32, i32)> = Vec::new();
+        let mut stack = vec![sheet.node];
+        while let Some(id) = stack.pop() {
+            let node = self.node(id);
+            if node.line > 0 && self.inputs.contains_key(&node.tag) {
+                match spans.iter_mut().find(|(tag, ..)| *tag == node.tag) {
+                    Some((_, first, last)) => {
+                        (*first, *last) = ((*first).min(node.line), (*last).max(node.line))
+                    }
+                    None => spans.push((node.tag, node.line, node.line)),
+                }
+            }
+            let children: Vec<u32> = self.children(id).collect();
+            stack.extend(children.into_iter().rev());
+        }
+        let named =
+            |(tag, first, last): (i32, i32, i32)| (self.inputs[&tag].name.as_str(), first, last);
+        Some(spans.into_iter().map(named).collect())
+    }
+
     pub fn inverse(&self, page: i32, h: f32, v: f32) -> Option<(&str, i32)> {
         let sheet = self.sheets.iter().find(|sheet| sheet.page == page)?;
         let hit = Point {

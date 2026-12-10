@@ -5,6 +5,34 @@ nonisolated extension ProjectInfo: Identifiable {
     var folder: URL { URL(filePath: path, directoryHint: .isDirectory) }
 }
 
+nonisolated extension AgentInfo: Identifiable {
+    /// What the agent is doing now, as the menu bar shows it under its name; none while it is idle.
+    var doing: String? {
+        if asking { return "Asking for Access" }
+        return switch activity {
+        case .compiling: "Compiling"
+        case .working: "Working"
+        case nil: nil
+        }
+    }
+
+    /// The project the agent works on, once it is let in.
+    var holding: String? { asking ? nil : project }
+
+    /// Whether the agent is asking about the project open in this session.
+    func asks(about session: UInt64) -> Bool { asking && self.session == session }
+}
+
+nonisolated extension AgentGrant {
+    /// The project folder it is for, and until when.
+    var detail: String {
+        let name = URL(filePath: folder).lastPathComponent
+        guard let until else { return name }
+        let end = Date(timeIntervalSince1970: Double(until) / 1000)
+        return "\(name), until \(end.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
 nonisolated extension ProjectTemplate: Identifiable {
     var id: Self { self }
 }
@@ -195,7 +223,7 @@ nonisolated enum PDFPaper: String, CaseIterable, Identifiable {
     }
 }
 
-enum SettingsPane: String { case general, editor, compiling, pdf, livePreview }
+enum SettingsPane: String { case general, editor, compiling, pdf, livePreview, agents }
 
 nonisolated extension Menus {
     static let shared = Syntax.call(ListMenus()) ?? Menus(templates: Templates(math: [], insert: [], list: [], references: []), symbolGroups: [])

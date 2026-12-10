@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use texlocal_latex::message::Message;
 
+use crate::agents::{AgentAccess, AgentGrant};
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
 use crate::messages;
@@ -232,6 +233,10 @@ impl SettingsPatch {
 pub(crate) struct AppSettings {
     pub tex_dir: Option<PathBuf>,
     pub texpresso_dir: Option<PathBuf>,
+    #[serde(skip_serializing_if = "AgentAccess::is_never")]
+    pub agent_access: AgentAccess,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_grants: Vec<AgentGrant>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }

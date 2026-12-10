@@ -16,6 +16,8 @@
 //!   session is gone.
 
 mod actor;
+mod agent;
+mod agent_edits;
 mod build;
 mod document;
 mod documents;
@@ -33,8 +35,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::{Entry, VacantEntry};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -88,7 +91,13 @@ pub(crate) enum Msg {
 
 pub(crate) type OnActor = Box<dyn FnOnce(&mut actor::Actor) + Send>;
 
-pub(crate) struct Reply(Option<(u64, std::sync::mpsc::Sender<Said>)>);
+pub(crate) struct Reply(Option<Asker>);
+
+/// Who a reply goes to: the app's listener, by the id it asked with, or a caller inside the process waiting on it.
+enum Asker {
+    Listener(u64, std::sync::mpsc::Sender<Said>),
+    Caller(oneshot::Sender<Result<Value, CoreError>>),
+}
 
 impl Reply {
     pub fn send(mut self, answer: Result<Value, CoreError>) {
@@ -96,9 +105,15 @@ impl Reply {
     }
 
     fn answer(&mut self, answer: Result<Value, CoreError>) {
-        if let Some((id, queue)) = self.0.take() {
-            let answer = answer.into();
-            let _ = queue.send(Said::Reply(Replied { id, answer }));
+        match self.0.take() {
+            Some(Asker::Listener(id, queue)) => {
+                let answer = answer.into();
+                let _ = queue.send(Said::Reply(Replied { id, answer }));
+            }
+            Some(Asker::Caller(caller)) => {
+                let _ = caller.send(answer);
+            }
+            None => {}
         }
     }
 }
@@ -155,6 +170,16 @@ struct Open {
     tx: mpsc::UnboundedSender<Msg>,
     docs: Shared,
     opens: Arc<AtomicU64>,
+    // The project's name and folder, once its session has opened.
+    about: Arc<OnceLock<ProjectOpen>>,
+}
+
+/// A project open in a session.
+#[derive(Clone, Debug)]
+pub struct ProjectOpen {
+    pub session: u64,
+    pub name: String,
+    pub root: PathBuf,
 }
 
 pub struct Sessions {
@@ -183,6 +208,7 @@ impl Sessions {
         let hub = Hub::new(listener);
         let _ = service.hub.set(hub.queue.clone());
         tokio::spawn(service.call("CheckTex", json!({})));
+        service.publish_agents();
         Self {
             service,
             hub,
@@ -191,6 +217,10 @@ impl Sessions {
             watch,
             open: Mutex::default(),
         }
+    }
+
+    pub fn service(&self) -> &Arc<Service> {
+        &self.service
     }
 
     pub fn log_panics(&self) {
@@ -232,12 +262,51 @@ impl Sessions {
         }
     }
 
+    /// Sends a request to an open session and answers with its reply, which doesn't reach the app's listener. A
+    /// session's events and sections still do, so the app shows what the request changed.
+    pub fn ask(
+        &self,
+        session: u64,
+        command: &str,
+        args: Value,
+    ) -> impl Future<Output = Result<Value, CoreError>> + Send + use<> {
+        let (caller, answer) = oneshot::channel();
+        let reply = Reply(Some(Asker::Caller(caller)));
+        match Session::parse(command, args) {
+            Ok(request) if let Some(refused) = request.refused_to_agents() => {
+                reply.send(Err(refused));
+            }
+            Ok(request) => match lock(&self.open).get(&session) {
+                Some(open) => {
+                    // Counted as the app's are, so the session shows the last file asked for.
+                    if matches!(request, Session::Open(..)) {
+                        open.opens.fetch_add(1, Ordering::Relaxed);
+                    }
+                    drop(open.tx.send(Msg::Command(request, reply)));
+                }
+                None => reply.send(Err(gone())),
+            },
+            Err(err) => reply.send(Err(err)),
+        }
+        async move { answer.await.unwrap_or_else(|_| Err(gone())) }
+    }
+
+    /// The projects open now, by session.
+    pub fn open_projects(&self) -> Vec<ProjectOpen> {
+        let open = lock(&self.open);
+        let mut projects: Vec<ProjectOpen> = (open.values())
+            .filter_map(|open| open.about.get().cloned())
+            .collect();
+        projects.sort_unstable_by_key(|project| project.session);
+        projects
+    }
+
     pub fn refuse(&self, id: u64, error: CoreError) {
         self.reply(id).send(Err(error));
     }
 
     fn reply(&self, id: u64) -> Reply {
-        Reply(Some((id, self.hub.queue.clone())))
+        Reply(Some(Asker::Listener(id, self.hub.queue.clone())))
     }
 
     fn open(
@@ -249,10 +318,12 @@ impl Sessions {
         let session = *entry.key();
         let (tx, rx) = mpsc::unbounded_channel();
         let docs = Docs::default();
+        let about = Arc::new(OnceLock::new());
         entry.insert(Open {
             tx: tx.clone(),
             docs: docs.shared(),
             opens: Arc::clone(&docs.opens),
+            about: Arc::clone(&about),
         });
         let (sessions, runtime) = (Arc::clone(self), tokio::runtime::Handle::current());
         let (mut alive, runtime_gone) = oneshot::channel::<()>();
@@ -265,6 +336,12 @@ impl Sessions {
                     let _entered = runtime.enter();
                     match actor::Actor::new(&sessions, session, opening, docs, tx.clone()) {
                         Ok((actor, ui)) => {
+                            let project = &actor.core.project;
+                            let _ = about.set(ProjectOpen {
+                                session,
+                                name: project.name(),
+                                root: project.root.clone(),
+                            });
                             reply.send(Ok(ui));
                             runtime.block_on(actor.run(rx, runtime_gone));
                         }
@@ -302,7 +379,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_background_reply_answers_once_even_when_its_work_panics() {
         let (queue, replies) = channel();
-        let reply = |id| Pending::<u32>::new(Reply(Some((id, queue.clone()))));
+        let reply = |id| Pending::<u32>::new(Reply(Some(Asker::Listener(id, queue.clone()))));
         reply(1).spawn(|| Ok(42));
         reply(2).spawn(|| panic!("background work panics"));
         let mut answers = HashMap::new();

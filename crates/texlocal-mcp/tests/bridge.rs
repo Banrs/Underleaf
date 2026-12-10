@@ -1,0 +1,777 @@
+//! An agent's client reaching a project open in the app, through the `texlocal-mcp` helper as a client starts it.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use rmcp::RoleClient;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
+use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RunningService};
+use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use texlocal_core::service::Service;
+use texlocal_core::session::Sessions;
+
+const MAIN: &str = "\\documentclass{article}
+\\begin{document}
+\\section{Intro}\\label{intro}
+See \\ref{intro} and \\cite{known}.
+\\bibliography{refs}
+\\end{document}
+";
+const REFS: &str = "@article{known, author={Ada Lovelace}, year={1843}, title={Notes}}\n";
+const SESSION: u64 = 1;
+
+struct App {
+    _dir: TempDir,
+    sessions: Arc<Sessions>,
+    root: PathBuf,
+    socket: PathBuf,
+    agents: Arc<Mutex<Value>>,
+}
+
+fn wait_until(why: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{why}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Applies a change on disk to an open document as the app's editor does, taking the edit the session asks for.
+fn reload(sessions: &Weak<Sessions>, said: &Value) {
+    let event = &said["value"]["event"];
+    if said["type"] != "event" || event["type"] != "reload" {
+        return;
+    }
+    let Some(sessions) = sessions.upgrade() else {
+        return;
+    };
+    let reload = &event["value"];
+    let path = reload["path"].as_str().unwrap();
+    let Some(doc) = sessions.document(SESSION, path) else {
+        return;
+    };
+    for edit in reload["edits"].as_array().unwrap().iter().rev() {
+        let at = |key: &str| edit[key].as_u64().unwrap() as u32;
+        let text = edit["text"].as_str().unwrap();
+        doc.edit(at("start"), at("length"), text, None, false);
+    }
+}
+
+/// Answers each question the app asks about an agent as the person at the Mac would, or leaves it unanswered given no
+/// answer, keeping the agents the app last published. Takes the edits the session asks the editor to make, as the app
+/// does.
+fn answer_agents(
+    service: Arc<Service>,
+    said: Receiver<String>,
+    answer: Option<&'static str>,
+    agents: Arc<Mutex<Value>>,
+    sessions: Weak<Sessions>,
+) {
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let mut sessions_opened = SESSION;
+        for said in said {
+            let said: Value = serde_json::from_str(&said).unwrap();
+            reload(&sessions, &said);
+            // Opens the project an agent asks for, as the app does.
+            if said["type"] == "agentOpen"
+                && let Some(sessions) = sessions.upgrade()
+            {
+                sessions_opened += 1;
+                let opening = json!({ "id": said["value"]["id"], "autoCompile": false });
+                let _entered = runtime.enter();
+                sessions.send_to(
+                    100 + sessions_opened,
+                    sessions_opened,
+                    "OpenProject",
+                    opening,
+                );
+            }
+            if said["type"] != "library" || said["value"]["type"] != "agents" {
+                continue;
+            }
+            *agents.lock().unwrap() = said["value"]["value"].clone();
+            let Some(answer) = answer else { continue };
+            for agent in said["value"]["value"]["connected"].as_array().unwrap() {
+                if agent["asking"] == true {
+                    let args = json!({ "id": agent["id"], "answer": answer });
+                    let _ = runtime.block_on(service.call("AnswerAgent", args));
+                }
+            }
+        }
+    });
+}
+
+impl App {
+    async fn open(access: &str, answer: Option<&'static str>) -> Self {
+        Self::built(access, answer, None).await
+    }
+
+    /// Opens the project with the PDF given as its last build's.
+    async fn built(access: &str, answer: Option<&'static str>, pdf: Option<&str>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, state) = (dir.path().join("data"), dir.path().join("state"));
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        let service = Arc::new(Service::new(data, state.clone(), None));
+        let made = service
+            .call("CreateProject", json!({ "name": "P", "template": "blank" }))
+            .await;
+        let id = made.unwrap()["id"].as_str().unwrap().to_owned();
+        let root = service.project(&id).unwrap().root;
+        std::fs::write(root.join("main.tex"), MAIN).unwrap();
+        std::fs::write(root.join("refs.bib"), REFS).unwrap();
+        if let Some(pdf) = pdf {
+            std::fs::create_dir(root.join("build")).unwrap();
+            std::fs::write(root.join("build/main.pdf"), pdf).unwrap();
+        }
+        let (tx, said) = channel();
+        let tx = std::sync::Mutex::new(tx);
+        let listener = Box::new(move |said: String| drop(tx.lock().unwrap().send(said)));
+        let sessions = Arc::new(Sessions::new(Arc::clone(&service), listener));
+        let agents = Arc::default();
+        let editor = Arc::downgrade(&sessions);
+        answer_agents(
+            Arc::clone(&service),
+            said,
+            answer,
+            Arc::clone(&agents),
+            editor,
+        );
+        let opening = json!({ "id": id, "autoCompile": false });
+        sessions.send_to(1, SESSION, "OpenProject", opening);
+        wait_until("the project opens", || !sessions.open_projects().is_empty());
+        service
+            .call("SetAgentAccess", json!({ "access": access }))
+            .await
+            .unwrap();
+        let folder = texlocal_mcp::folder(&state);
+        texlocal_mcp::start(Arc::clone(&sessions), folder.clone());
+        let socket = folder.join(texlocal_mcp::SOCKET_FILE);
+        if access != "never" {
+            wait_until("the app listens", || socket.exists());
+        }
+        App {
+            _dir: dir,
+            agents,
+            sessions,
+            root,
+            socket,
+        }
+    }
+
+    async fn set_access(&self, access: &str) {
+        let service = self.sessions.service();
+        service
+            .call("SetAgentAccess", json!({ "access": access }))
+            .await
+            .unwrap();
+    }
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+/// Starts the helper as a client does, in the given folder, and connects to it with the given lifecycle.
+async fn agent(socket: &Path, cwd: &Path, modern: bool) -> Client {
+    let helper =
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_texlocal-mcp")).configure(|cmd| {
+            cmd.env("TEXLOCAL_MCP_SOCKET", socket)
+                .env_remove("CLAUDE_PROJECT_DIR")
+                .current_dir(cwd);
+        });
+    let transport = TokioChildProcess::new(helper).unwrap();
+    let lifecycle = if modern {
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        }
+    } else {
+        ClientLifecycleMode::Initialize
+    };
+    ().serve_with_lifecycle(transport, lifecycle).await.unwrap()
+}
+
+async fn call(client: &Client, tool: &str, args: Value) -> CallToolResult {
+    let Value::Object(args) = args else { panic!() };
+    let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
+    client.call_tool(params).await.unwrap()
+}
+
+fn text(result: &CallToolResult) -> String {
+    let text = result.content.iter().filter_map(|block| block.as_text());
+    text.map(|text| text.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[track_caller]
+fn ok(result: &CallToolResult) -> String {
+    assert_ne!(result.is_error, Some(true), "{}", text(result));
+    text(result)
+}
+
+#[track_caller]
+fn refused(result: &CallToolResult) -> String {
+    assert_eq!(result.is_error, Some(true), "{}", text(result));
+    text(result)
+}
+
+fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
+    tools.iter().map(|tool| tool.name.to_string()).collect()
+}
+
+const TOOLS: [&str; 36] = [
+    "projects",
+    "open_project",
+    "new_project",
+    "project",
+    "read_file",
+    "compile",
+    "diagnostics",
+    "search",
+    "labels",
+    "citations",
+    "outline",
+    "pdf_location",
+    "source_location",
+    "page_lines",
+    "write_file",
+    "edit_file",
+    "rename_symbol",
+    "replace_all",
+    "add_reference",
+    "move",
+    "create_folder",
+    "trash",
+    "versions",
+    "compare_version",
+    "save_version",
+    "restore_version",
+    "settings",
+    "stop_compile",
+    "clean",
+    "show",
+    "page_image",
+    "look_up",
+    "apply_fix",
+    "import_files",
+    "put_back",
+    "export_zip",
+];
+
+async fn reads_the_project(modern: bool) {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, modern).await;
+    assert_eq!(names(&client.list_all_tools().await.unwrap()), TOOLS);
+    let info = client.peer_info().unwrap();
+    assert_eq!(info.server_info.as_ref().unwrap().name, "texlocal");
+
+    let project = ok(&call(&client, "project", json!({})).await);
+    assert!(project.starts_with("“P” at "), "{project}");
+    assert!(
+        project.contains("Main file main.tex, built with pdfLaTeX"),
+        "{project}"
+    );
+    let listed = ok(&call(&client, "projects", json!({})).await);
+    assert!(
+        listed.contains("used when no project is named)"),
+        "{listed}"
+    );
+
+    let read = call(
+        &client,
+        "read_file",
+        json!({ "path": "main.tex", "from": 3, "to": 3 }),
+    )
+    .await;
+    assert_eq!(
+        ok(&read),
+        "main.tex, lines 3–3 of 6:\n3\t\\section{Intro}\\label{intro}\nLines 4–6 follow: read on from line 4."
+    );
+    assert_eq!(read.structured_content.unwrap()["lines"], 6);
+    let labels = ok(&call(&client, "labels", json!({})).await);
+    assert_eq!(
+        labels,
+        "1 label:\nintro (Intro): defined at main.tex:3; referred to at main.tex:4"
+    );
+    let citations = ok(&call(&client, "citations", json!({ "key": "known" })).await);
+    assert!(
+        citations.contains("defined at refs.bib:1; cited at main.tex:4"),
+        "{citations}"
+    );
+    let outline = ok(&call(&client, "outline", json!({})).await);
+    assert!(
+        outline.ends_with("\nIntro (Section, main.tex:3)"),
+        "{outline}"
+    );
+    let found = ok(&call(&client, "search", json!({ "query": "intro", "limit": 1 })).await);
+    assert!(
+        found.starts_with("2 matches for “intro”:\nmain.tex:3:10: "),
+        "{found}"
+    );
+    assert!(
+        found.ends_with("Showing 1–1 of 2; call again with offset 1 for the rest."),
+        "{found}"
+    );
+    let issues = ok(&call(&client, "diagnostics", json!({})).await);
+    assert!(
+        issues.starts_with("Not built since the project opened."),
+        "{issues}"
+    );
+
+    let built = call(&client, "compile", json!({ "wait_seconds": 120 })).await;
+    let built = ok(&built);
+    assert!(built.starts_with("The last build"), "{built}");
+    refused(&call(&client, "page_lines", json!({ "page": 1 })).await);
+    let elsewhere = refused(&call(&client, "outline", json!({ "project": "Q" })).await);
+    assert_eq!(elsewhere, "“Q” isn’t open in TeXLocal. Open now: “P”.");
+    let bad = client
+        .call_tool(CallToolRequestParams::new("read_file"))
+        .await;
+    assert!(
+        bad.is_err(),
+        "a call without its arguments is the client's mistake"
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_reads_the_open_project_through_the_helper() {
+    reads_the_project(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_on_the_stateless_protocol_reads_it_too() {
+    reads_the_project(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_changes_the_project_through_the_helper_with_a_version_before() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let annotated = |name: &str| {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        tool.annotations.clone().unwrap()
+    };
+    assert_eq!(annotated("versions").read_only_hint, Some(true));
+    let write = annotated("write_file");
+    assert_eq!(
+        (
+            write.read_only_hint,
+            write.destructive_hint,
+            write.idempotent_hint
+        ),
+        (Some(false), Some(true), Some(true))
+    );
+    assert_eq!(annotated("add_reference").open_world_hint, Some(true));
+    assert_eq!(annotated("create_folder").destructive_hint, Some(false));
+
+    let written = call(
+        &client,
+        "write_file",
+        json!({ "path": "notes/todo.tex", "text": "first\nsecond\n" }),
+    )
+    .await;
+    let said = ok(&written);
+    assert!(
+        said.starts_with("Wrote notes/todo.tex.\nVersion "),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(" holds the files as they were; restore_version undoes this."),
+        "{said}"
+    );
+    let version = written.structured_content.unwrap()["snapshot"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call(&client, "read_file", json!({ "path": "notes/todo.tex" })).await;
+    assert_eq!(
+        ok(&read),
+        "notes/todo.tex, lines 1–2 of 2:\n1\tfirst\n2\tsecond"
+    );
+
+    let project = ok(&call(&client, "project", json!({})).await);
+    assert!(project.contains("Shown: main.tex"), "{project}");
+    let edit =
+        |old: &str, new: &str| json!({ "path": "main.tex", "old_text": old, "new_text": new });
+    let edited = ok(&call(&client, "edit_file", edit("{Intro}", "{Introduction}")).await);
+    assert!(
+        edited.starts_with("Replaced 1 place in main.tex.\nPart of this agent's current burst"),
+        "{edited}"
+    );
+    let on_disk = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    assert!(on_disk.contains("\\section{Introduction}"), "{on_disk}");
+    let read = call(
+        &client,
+        "read_file",
+        json!({ "path": "main.tex", "from": 3, "to": 3 }),
+    )
+    .await;
+    assert!(ok(&read).contains("\\section{Introduction}"));
+    let ambiguous = refused(&call(&client, "edit_file", edit("intro", "start")).await);
+    assert_eq!(
+        ambiguous,
+        "The text to replace is in “main.tex” 2 times. Give more of the text around it, or replace them all."
+    );
+
+    let compared = call(
+        &client,
+        "compare_version",
+        json!({ "id": version, "path": "main.tex" }),
+    )
+    .await;
+    let compared = ok(&compared);
+    assert!(
+        compared.contains(
+            "\n- \\section{Intro}\\label{intro}\n+ \\section{Introduction}\\label{intro}"
+        ),
+        "{compared}"
+    );
+    let versions = ok(&call(&client, "versions", json!({})).await);
+    assert!(
+        versions.contains(&format!("{version}: ")) && versions.contains("Before an Agent’s Edits"),
+        "{versions}"
+    );
+    let restored = call(
+        &client,
+        "restore_version",
+        json!({ "id": version, "paths": ["main.tex"] }),
+    )
+    .await;
+    let restored = ok(&restored);
+    assert!(
+        restored.starts_with(&format!(
+            "Put back main.tex as version {version} has them.\nVersion "
+        )),
+        "{restored}"
+    );
+    wait_until("main.tex is as it was", || {
+        std::fs::read_to_string(app.root.join("main.tex")).unwrap() == MAIN
+    });
+
+    let Value::Object(shell) = json!({ "engine": "xelatex", "shell_escape": true }) else {
+        panic!()
+    };
+    let shell = CallToolRequestParams::new("settings").with_arguments(shell);
+    let shell = client.call_tool(shell).await;
+    assert!(shell.is_err(), "shell escape is no setting of an agent's");
+    let engine = ok(&call(&client, "settings", json!({ "engine": "xelatex" })).await);
+    assert_eq!(
+        engine,
+        "Changed. Main file main.tex, built with XeLaTeX; shell escape off; stopping at the first error off."
+    );
+
+    refused(&call(&client, "settings", json!({})).await);
+    let rename = json!({ "kind": "label", "from": "intro", "to": "start" });
+    let renamed = ok(&call(&client, "rename_symbol", rename).await);
+    assert!(
+        renamed.starts_with("Renamed the label “intro” to “start” in main.tex (2 places)."),
+        "{renamed}"
+    );
+    let nothing = json!({ "query": "absent", "replacement": "x" });
+    let nothing = ok(&call(&client, "replace_all", nothing).await);
+    assert_eq!(nothing, "Nothing matches “absent”, so nothing changed.");
+    let saved = ok(&call(&client, "save_version", json!({ "name": "Draft" })).await);
+    assert!(saved.ends_with(", “Draft”."), "{saved}");
+
+    let shown = ok(&call(&client, "show", json!({ "path": "refs.bib" })).await);
+    assert_eq!(shown, "TeXLocal shows refs.bib.");
+    let project = ok(&call(&client, "project", json!({})).await);
+    assert!(project.contains("Shown: refs.bib"), "{project}");
+    let made = ok(&call(&client, "create_folder", json!({ "path": "figures" })).await);
+    assert_eq!(made, "Made the folder figures.");
+    let moved = call(
+        &client,
+        "move",
+        json!({ "from": "notes/todo.tex", "to": "figures/todo.tex" }),
+    )
+    .await;
+    assert!(ok(&moved).starts_with("Moved notes/todo.tex to figures/todo.tex."));
+    assert!(app.root.join("figures/todo.tex").is_file());
+    // Nothing is made or moved out of the project through a link.
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), app.root.join("away")).unwrap();
+    let out = json!({ "from": "figures/todo.tex", "to": "away/todo.tex" });
+    assert_eq!(
+        refused(&call(&client, "move", out).await),
+        "“away/todo.tex” leads out of the project through a link, so an agent can’t change it."
+    );
+    let made = call(&client, "create_folder", json!({ "path": "away/new" })).await;
+    assert!(refused(&made).contains("leads out of the project through a link"));
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    // Nor anything hidden.
+    let hidden = json!({ "path": ".git/config", "text": "[core]\n" });
+    let hidden = refused(&call(&client, "write_file", hidden).await);
+    assert_eq!(
+        hidden,
+        "“.git/config” isn’t among the project’s files, so an agent can’t write it."
+    );
+    assert!(!app.root.join(".git/config").exists());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_the_person_doesnt_allow_is_told_so() {
+    let app = App::open("whileOpen", Some("dontAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let told = refused(&call(&client, "outline", json!({})).await);
+    assert!(
+        told.starts_with("TeXLocal didn’t allow this agent to use “P”."),
+        "{told}"
+    );
+    client.cancel().await.unwrap();
+}
+
+async fn closed(modern: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agents/mcp.sock");
+    let client = agent(&socket, dir.path(), modern).await;
+    assert_eq!(names(&client.list_all_tools().await.unwrap()), TOOLS);
+    let told = refused(&call(&client, "outline", json!({})).await);
+    assert_eq!(told, texlocal_mcp::CLOSED);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_the_app_is_closed_the_helper_lists_the_tools_and_says_to_open_it() {
+    closed(false).await;
+    closed(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_helper_reaches_the_app_once_it_lets_agents_in_and_loses_it_when_it_stops() {
+    let app = App::open("never", Some("alwaysAllow")).await;
+    assert!(!app.socket.exists());
+    let client = agent(&app.socket, &app.root, false).await;
+    assert_eq!(
+        refused(&call(&client, "outline", json!({})).await),
+        texlocal_mcp::CLOSED
+    );
+
+    app.set_access("always").await;
+    wait_until("the app listens", || app.socket.exists());
+    let always = app.socket.with_file_name(texlocal_mcp::ALWAYS_FILE);
+    assert!(always.exists());
+    let outline = ok(&call(&client, "outline", json!({})).await);
+    assert!(
+        outline.ends_with("Intro (Section, main.tex:3)"),
+        "{outline}"
+    );
+
+    app.set_access("whileOpen").await;
+    wait_until("agents may no longer start the app", || !always.exists());
+    ok(&call(&client, "outline", json!({})).await);
+
+    app.set_access("never").await;
+    wait_until("the socket goes", || !app.socket.exists());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let told = call(&client, "outline", json!({})).await;
+        if text(&told) == texlocal_mcp::CLOSED {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", text(&told));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_goes_while_the_app_asks_about_it_is_no_longer_connected() {
+    let app = App::open("whileOpen", None).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let connected = || {
+        app.agents.lock().unwrap()["connected"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let asking = tokio::spawn({
+        let params = CallToolRequestParams::new("outline");
+        let peer = client.peer().clone();
+        async move { peer.call_tool(params).await }
+    });
+    wait_until("the app asks about the agent", || {
+        connected().iter().any(|agent| agent["asking"] == true)
+    });
+    client.cancel().await.unwrap();
+    assert!(asking.await.unwrap().is_err());
+    wait_until("the agent goes", || connected().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_lists_the_projects_and_opens_and_makes_them() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let listed = ok(&call(&client, "projects", json!({})).await);
+    assert!(
+        listed.starts_with("Projects TeXLocal knows:\n- “P” at ")
+            && listed.ends_with("(open now, used when no project is named)"),
+        "{listed}"
+    );
+    let made = call(
+        &client,
+        "new_project",
+        json!({ "name": "Q", "template": "article" }),
+    )
+    .await;
+    assert!(
+        ok(&made).starts_with("Made and opened “Q” at "),
+        "{}",
+        text(&made)
+    );
+    assert_eq!(app.sessions.open_projects().len(), 2);
+    let again = ok(&call(&client, "open_project", json!({ "project": "Q" })).await);
+    assert_eq!(again, "“Q” is open in TeXLocal already.");
+    let unknown = refused(&call(&client, "open_project", json!({ "project": "Nope" })).await);
+    assert!(unknown.starts_with("No project in TeXLocal's library is named “Nope”."));
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("paper.tex"), MAIN).unwrap();
+    let zip = folder.path().join("paper.zip");
+    std::fs::write(&zip, "PK").unwrap();
+    let not_opened = refused(&call(&client, "open_project", json!({ "project": zip })).await);
+    assert!(
+        not_opened.ends_with("which is for the person using TeXLocal to do."),
+        "{not_opened}"
+    );
+    assert_eq!(app.sessions.open_projects().len(), 2);
+    let path = folder.path().to_string_lossy();
+    let opened = ok(&call(&client, "open_project", json!({ "project": path })).await);
+    assert!(opened.starts_with("Opened “"), "{opened}");
+    assert_eq!(app.sessions.open_projects().len(), 3);
+    let listed = ok(&call(&client, "projects", json!({})).await);
+    assert!(
+        listed.contains("(opened where it is, open now)"),
+        "{listed}"
+    );
+    // A tool still works on the project the agent's folder is in.
+    let outline = ok(&call(&client, "outline", json!({})).await);
+    assert!(
+        outline.ends_with("Intro (Section, main.tex:3)"),
+        "{outline}"
+    );
+    let made = ok(&call(&client, "outline", json!({ "project": "Q" })).await);
+    assert!(made.contains("Introduction"), "{made}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let look = json!({ "path": "main.tex", "line": 4, "column": 10 });
+    let found = ok(&call(&client, "look_up", look).await);
+    assert!(
+        found.starts_with("The label “intro”, defined at main.tex:3"),
+        "{found}"
+    );
+
+    let shell = refused(&call(&client, "apply_fix", json!({ "id": "shellEscape" })).await);
+    assert_eq!(
+        shell,
+        "Shell escape lets a build run programs, so only the person using TeXLocal can turn it on."
+    );
+    let added = call(&client, "apply_fix", json!({ "id": "package:graphicx" })).await;
+    assert!(
+        ok(&added).starts_with("Applied package:graphicx in main.tex."),
+        "{}",
+        text(&added)
+    );
+
+    let from = tempfile::tempdir().unwrap();
+    let figure = from.path().join("plot.png");
+    std::fs::write(&figure, "png").unwrap();
+    let import = |conflict: Option<&str>| json!({ "paths": [figure], "folder": "figures", "conflict": conflict });
+    let copied = ok(&call(&client, "import_files", import(None)).await);
+    assert_eq!(copied, "Copied figures/plot.png into the project.");
+    let clash = refused(&call(&client, "import_files", import(None)).await);
+    assert!(
+        clash.starts_with("Nothing was copied: the project has plot.png already."),
+        "{clash}"
+    );
+    let both = ok(&call(&client, "import_files", import(Some("keep_both"))).await);
+    assert_eq!(
+        both,
+        "Copied figures/plot-2.png into the project.\nNamed apart from files already there: plot.png as \
+         plot-2.png."
+    );
+    let hidden = json!({ "paths": [figure], "folder": ".git" });
+    refused(&call(&client, "import_files", hidden).await);
+    assert!(!app.root.join(".git").exists());
+
+    let trashed = call(&client, "trash", json!({ "path": "figures/plot-2.png" })).await;
+    let trashed = trashed.structured_content.unwrap()["trashed"].clone();
+    let back = json!({ "path": "figures/plot-2.png", "trashed": trashed });
+    let back = ok(&call(&client, "put_back", back).await);
+    assert_eq!(back, "Put figures/plot-2.png back from the Trash.");
+    assert!(app.root.join("figures/plot-2.png").is_file());
+
+    let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
+    assert_eq!(unbuilt, "No compiled PDF yet");
+    client.cancel().await.unwrap();
+}
+
+/// A one-page PDF, 200 by 100 points.
+fn blank_pdf() -> String {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>",
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", n + 1));
+    }
+    let xref = pdf.len();
+    pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sees_a_page_as_an_image() {
+    // A Mac renders with CoreGraphics; elsewhere Poppler does, when it is installed.
+    let renders = cfg!(target_os = "macos")
+        || ["pdftoppm", "pdfinfo"].iter().all(|tool| {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path).any(|dir| dir.join(tool).is_file())
+        });
+    let app = App::built("whileOpen", Some("alwaysAllow"), Some(&blank_pdf())).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let page = call(&client, "page_image", json!({ "page": 1, "scale": 1 })).await;
+    if !renders {
+        assert!(refused(&page).contains("Poppler"));
+        client.cancel().await.unwrap();
+        return;
+    }
+    assert_eq!(
+        ok(&page),
+        "Page 1, 200 by 100 points, as a 200 by 100 pixel image, 1.00 pixels to a point."
+    );
+    let image = page.content.iter().find_map(|block| block.as_image());
+    let image = image.expect("the page comes as an image");
+    assert_eq!(image.mime_type, "image/png");
+    assert!(image.data.starts_with("iVBORw0KGgo"), "a PNG");
+    let structured = page.structured_content.unwrap();
+    assert_eq!(structured["width"], 200);
+    assert!(structured.get("png").is_none());
+    let region = json!({ "page": 1, "x": 150, "y": 50 });
+    let corner = ok(&call(&client, "page_image", region).await);
+    assert!(
+        corner.starts_with("The region of page 1 at x 150.0, y 50.0, 50.0 wide and 50.0 high"),
+        "{corner}"
+    );
+    client.cancel().await.unwrap();
+}

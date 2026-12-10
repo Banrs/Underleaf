@@ -250,3 +250,38 @@ fn macro_argument_counts_stay_within_texs_limit() {
         );
     }
 }
+
+#[test]
+fn the_index_lists_each_label_and_key_with_where_it_is_defined_and_used() {
+    use texlocal_latex::project::{FileLine, index};
+    use texlocal_latex::syntax::SymbolKind;
+    let ch = "\\section{Chapter}\\label{intro}\nBack to \\ref{intro}.\n";
+    let refs = "@article{known, author={Ada Lovelace}, year={1843}, title={Notes}}\n";
+    let scan = project(
+        &[("main.tex", MAIN), ("ch.tex", ch), ("refs.bib", refs)],
+        &["size10"],
+    );
+    let at = |file: &str, line| FileLine {
+        file: file.to_owned(),
+        line,
+    };
+    let labels = index(&scan, SymbolKind::Label);
+    let names: Vec<&str> = labels.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["intro", "nowhere"]);
+    assert_eq!(labels[0].defined, [at("ch.tex", 1), at("main.tex", 3)]);
+    assert_eq!(labels[0].used, [at("ch.tex", 2), at("main.tex", 4)]);
+    assert!(labels[1].defined.is_empty());
+
+    let keys = index(&scan, SymbolKind::Citation);
+    let names: Vec<&str> = keys.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["known", "unknown"]);
+    assert_eq!(keys[0].defined, [at("refs.bib", 1)]);
+    assert!(
+        keys[0]
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Notes"))
+    );
+    assert_eq!(keys[1].used, [at("main.tex", 4)]);
+    assert!(index(&scan, SymbolKind::Command).is_empty());
+}

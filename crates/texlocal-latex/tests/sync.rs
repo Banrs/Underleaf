@@ -374,3 +374,21 @@ fn a_labels_area_holds_what_it_names_and_not_its_neighbours() {
         "{heading:?}"
     );
 }
+
+#[test]
+fn a_page_lists_the_lines_it_typesets_from_each_input() {
+    let synctex = SyncTex::read(TWO_PAGES.to_vec()).unwrap();
+    let on = |page| synctex.page_lines(page).unwrap();
+    let main = |lines: &[(&str, i32, i32)]| {
+        let (_, first, last) = *lines
+            .iter()
+            .find(|(name, ..)| *name == "/p/./main.tex")
+            .unwrap();
+        (first, last)
+    };
+    let (first, last) = main(&on(1));
+    assert!(first <= 4 && (4..7).contains(&last), "{:?}", on(1));
+    let (first, last) = main(&on(2));
+    assert!(first <= 7 && 7 <= last, "{:?}", on(2));
+    assert!(synctex.page_lines(3).is_none());
+}

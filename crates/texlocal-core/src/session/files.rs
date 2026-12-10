@@ -30,12 +30,14 @@ impl Actor {
         for doc in self.docs.within(path) {
             self.close_doc(&doc, false);
         }
+        self.core.wrote(vec![path.to_owned()]);
         self.reload_tree();
         Ok(Some(trashed))
     }
 
     pub fn put_back(&mut self, path: &str, trashed: &Path) -> Result<(), CoreError> {
         projects::untrash(trashed, &paths::safe_write_path(&self.core.project, path)?)?;
+        self.core.wrote(vec![path.to_owned()]);
         self.reload_tree();
         Ok(())
     }
@@ -48,6 +50,7 @@ impl Actor {
     ) -> Result<String, CoreError> {
         let path = paths::in_folder(folder, name);
         let made = projects::create_free(&self.core.project, &path, dir)?;
+        self.core.wrote(vec![made.clone()]);
         self.reload_tree();
         Ok(made)
     }
@@ -55,8 +58,14 @@ impl Actor {
     pub fn files_changed_on_disk(&mut self) {
         let docs: Vec<String> = self.docs.keys().cloned().collect();
         let meaning = self.tree.take_changes(&self.core, &docs);
+        if meaning.tree {
+            self.core.changed_on_disk(None);
+        } else if !meaning.listed.is_empty() {
+            self.core
+                .changed_on_disk(Some(meaning.listed.iter().cloned().collect()));
+        }
         for path in &meaning.docs {
-            if self.docs.check_disk(&mut self.core, path) {
+            if self.docs.check_disk(&mut self.core, path, false) {
                 self.closed();
             }
         }
@@ -104,17 +113,19 @@ impl Actor {
         paths: &[PathBuf],
         conflict: Option<ImportConflict>,
     ) -> Result<Imported, CoreError> {
-        let imported = import::import_files(&self.core.project, dir, paths, conflict)?;
+        let imported = import::import_files(&self.core.project, dir, paths, conflict, |_| Ok(()))?;
+        self.core.wrote(imported.paths.clone());
         self.reload_tree();
         Ok(imported)
     }
 
-    pub fn export(&mut self, dest: PathBuf, for_arxiv: bool, reply: Pending<()>) {
+    /// Writes the project to a zip at `dest`, replacing a file there only if `replace`.
+    pub fn export(&mut self, dest: PathBuf, for_arxiv: bool, replace: bool, reply: Pending<()>) {
         if let Err(err) = self.docs.save_first(&mut self.core) {
             return reply.send(Err(err));
         }
         let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv));
+        reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, replace));
     }
 
     pub fn write_ui(&self, patch: UiPatch) -> Result<(), CoreError> {
@@ -144,6 +155,8 @@ impl Actor {
         self.docs.publish(&mut self.core);
         self.builds.publish(&mut self.core, &self.docs);
         self.live.publish(&mut self.core, &self.docs, false);
+        self.core
+            .wrote(vec![renamed.from.clone(), renamed.to.clone()]);
         self.reload_tree();
         if renamed.main_moved {
             self.builds.main_changed(&mut self.core);

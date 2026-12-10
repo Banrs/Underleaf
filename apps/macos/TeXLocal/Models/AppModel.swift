@@ -59,6 +59,7 @@ protocol AppWindow: AnyObject {
     func revealSidebar()
     func focusSearch()
     func show()
+    func showBehind()
     func close()
 }
 
@@ -77,6 +78,7 @@ final class AppModel {
     var projects: [ProjectInfo] { core.library.projects }
     private(set) var projectsLoaded = false
     var tex: TexStatus? { core.library.tex }
+    var agents: AgentsState? { core.library.agents }
     private(set) var settingTeX = false
     private(set) var installingTeX = false
     private(set) var libraryProblem: AppAlert?
@@ -139,6 +141,7 @@ final class AppModel {
         paper = choice(DefaultsKey.pdfPaper, .white)
         settingsPane = choice(DefaultsKey.settingsPane, .general)
         buildPanelHeight = defaults.double(forKey: DefaultsKey.buildPanelHeight)
+        core.agentOpened = { [weak self] id in self?.openForAgent(id) }
     }
 
     func opened(_ window: WindowModel) { windows.append(window) }
@@ -173,6 +176,15 @@ final class AppModel {
 
     func canChange(_ project: ProjectInfo) -> Bool { !project.opened && window(showing: project.id) == nil }
 
+    /// Opens a project’s window for an agent that asked, behind the window the person is using. An agent can’t close one.
+    func openForAgent(_ id: String) {
+        guard window(showing: id) == nil else { return }
+        let window = openWindow(id)
+        Task {
+            if await window.load() { window.controller?.showBehind() }
+        }
+    }
+
     func visited(_ id: String) {
         recentProjects = Array(([id] + recentProjects.filter { $0 != id }).prefix(recentLimit()))
     }
@@ -199,6 +211,16 @@ final class AppModel {
     }
 
     func refreshTeXStatus() async { _ = try? await core.call(CheckTex()) }
+
+    /// The helper agents' MCP clients start, quoted for a shell.
+    static let agentHelperShell = "'" + Core.helpersFolder.appending(path: "texlocal-mcp").path(percentEncoded: false)
+        .replacing("'", with: "'\\''") + "'"
+
+    func setAgentAccess(_ access: AgentAccess) { Task { _ = try? await core.call(SetAgentAccess(access: access)) } }
+
+    func answerAgent(_ id: UInt64, _ answer: AgentAnswer) { Task { _ = try? await core.call(AnswerAgent(id: id, answer: answer)) } }
+
+    func forgetAgentGrants() { Task { _ = try? await core.call(ForgetAgentGrants()) } }
 
     func setTeXFolder(_ path: String?, texpresso: Bool) async throws {
         if texpresso { try await setTeX(SetTexpressoDir(dir: path)) } else { try await setTeX(SetTexDir(dir: path)) }

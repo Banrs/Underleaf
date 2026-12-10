@@ -76,38 +76,44 @@ struct Shown {
     confirm: Option<Message>,
 }
 
+impl Fix {
+    /// The id the fix is applied by.
+    pub fn id(&self) -> String {
+        match self {
+            Self::Install(file) => format!("install:{file}"),
+            Self::AddPackage(name) => format!("package:{name}"),
+            Self::Xelatex => "engine:xelatex".into(),
+            Self::ShellEscape => "shellEscape".into(),
+        }
+    }
+
+    /// What the fix's button says.
+    pub fn title(&self) -> Message {
+        match self {
+            Self::Install(_) => messages::install_title(),
+            Self::AddPackage(name) => messages::add_package_title(name),
+            Self::Xelatex => messages::xelatex_title(),
+            Self::ShellEscape => messages::shell_escape_title(),
+        }
+    }
+
+    fn help(&self) -> Message {
+        match self {
+            Self::Install(file) => messages::install_help(file),
+            Self::AddPackage(name) => messages::add_package_help(name),
+            Self::Xelatex => messages::xelatex_help(),
+            Self::ShellEscape => messages::shell_escape_help(),
+        }
+    }
+}
+
 impl From<Fix> for Shown {
     fn from(fix: Fix) -> Self {
-        let (id, title, help, confirm) = match fix {
-            Fix::Install(file) => (
-                format!("install:{file}"),
-                messages::install_title(),
-                messages::install_help(&file),
-                None,
-            ),
-            Fix::AddPackage(name) => (
-                format!("package:{name}"),
-                messages::add_package_title(&name),
-                messages::add_package_help(&name),
-                None,
-            ),
-            Fix::Xelatex => (
-                "engine:xelatex".into(),
-                messages::xelatex_title(),
-                messages::xelatex_help(),
-                None,
-            ),
-            Fix::ShellEscape => (
-                "shellEscape".into(),
-                messages::shell_escape_title(),
-                messages::shell_escape_help(),
-                Some(messages::shell_escape_confirm()),
-            ),
-        };
+        let confirm = (fix == Fix::ShellEscape).then(messages::shell_escape_confirm);
         Self {
-            id,
-            title,
-            help,
+            id: fix.id(),
+            title: fix.title(),
+            help: fix.help(),
             confirm,
         }
     }

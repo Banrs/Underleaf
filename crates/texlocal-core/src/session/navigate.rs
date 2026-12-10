@@ -14,12 +14,12 @@ use texlocal_latex::syntax::{SymbolKind, labelled_lines, sync_lines};
 use texlocal_latex::wordmatch::{PdfHit, PdfPage, find_in_pdf};
 use texlocal_latex::{bib, project};
 
-use super::Pending;
 use super::actor::Actor;
 use super::live::{document_lines, typeset_lines};
 use super::scans::current_text;
 use super::watch::Tree;
-use crate::synctex::{self, ForwardLoc, InverseLoc, PageArea, PageClick};
+use super::{Document, Pending};
+use crate::synctex::{self, ForwardLoc, InverseLoc, PageArea, PageClick, PageSpan};
 use crate::{CoreError, lossy_string, messages, paths, settings};
 
 const LISTED: usize = 50;
@@ -140,6 +140,11 @@ impl Actor {
         let Some(doc) = self.docs.get(path).map(|doc| doc.doc.clone()) else {
             return reply.send(Ok(None));
         };
+        self.help_at(doc, offset, reply);
+    }
+
+    /// Quick help for what is at a UTF-16 offset of a document.
+    pub fn help_at(&self, doc: Document, offset: u32, reply: Pending<Option<QuickHelp>>) {
         let (project, docs) = (self.core.project.clone(), self.docs.handles());
         let settings = settings::read_settings(&project.settings);
         let aux = settings.output(&project.build, "aux");
@@ -261,6 +266,15 @@ impl Actor {
                 loc.line = map_line(&text, typeset, loc.line);
             }
             Ok(loc)
+        });
+    }
+
+    pub fn page_lines(&self, page: u32, reply: Pending<Vec<PageSpan>>) {
+        let (live, project) = (self.live.pdf(&self.core), self.core.project.clone());
+        let reader = self.core.pdf.synctex.reader();
+        reply.spawn(move || {
+            let sync = reader.of(&project, live?.as_deref())?;
+            synctex::page_lines(&sync, &project, page)
         });
     }
 

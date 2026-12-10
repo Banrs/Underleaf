@@ -803,6 +803,7 @@ struct ViewsTests {
         func revealSidebar() {}
         func focusSearch() {}
         func show() {}
+        func showBehind() {}
         func close() {}
     }
 }

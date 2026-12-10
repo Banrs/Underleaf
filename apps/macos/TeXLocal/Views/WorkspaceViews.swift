@@ -217,7 +217,8 @@ final class WorkspaceViews: ProjectViews {
     /// Takes the disk's text through an undoable edit, which an edit made since the session asked refuses.
     private func reload(_ edits: DocumentEdits) {
         let top = editor.textView.shownTop
-        if apply(edits, named: String(localized: "Reload")) { top.map(editor.textView.scroll(toShownTop:)) }
+        let name = edits.agent == true ? String(localized: "Agent Edit") : String(localized: "Reload")
+        if apply(edits, named: name) { top.map(editor.textView.scroll(toShownTop:)) }
     }
 
     /// Hovering, only a reference or citation has help worth showing unasked.

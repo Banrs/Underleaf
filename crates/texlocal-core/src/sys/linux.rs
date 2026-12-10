@@ -3,13 +3,16 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use texlocal_latex::percent_encoded;
 
 use crate::atomic::Flush;
 use crate::error::CoreError;
 use crate::messages;
+use crate::pageimage::{Drawn, Fit};
+use crate::process::{self, Processes};
+use crate::tex::find_tool;
 
 /// Moves the item to the home trash of the FreeDesktop trash specification, where file managers list it and put it
 /// back from. An item on another volume than the home folder is refused, as a volume's own trash isn't used.
@@ -71,6 +74,83 @@ fn trash_in(trash: &Path, path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Whether the item is in the home trash, where `trash` puts it.
+pub(crate) fn in_trash(path: &Path) -> bool {
+    let files = home_trash().map(|trash| trash.join("files"));
+    let (Ok(files), Some(parent)) = (files, path.parent()) else {
+        return false;
+    };
+    let real = |dir: &Path| dir.canonicalize().ok();
+    real(parent).is_some_and(|parent| Some(parent) == real(&files))
+}
+
+/// Renders a page with Poppler's `pdftoppm`, after `pdfinfo` gives its size, when they are on the PATH.
+pub(crate) async fn render_page(
+    processes: &Processes,
+    owner: u64,
+    path_env: &str,
+    pdf: &Path,
+    page: u32,
+    fit: impl FnOnce((f64, f64)) -> Result<Fit, CoreError>,
+) -> Result<Drawn, CoreError> {
+    let missing = || CoreError::not_found(messages::no_poppler());
+    let pdfinfo = find_tool("pdfinfo", path_env).ok_or_else(missing)?;
+    let pdftoppm = find_tool("pdftoppm", path_env).ok_or_else(missing)?;
+    let number = page.to_string();
+    let mut info = process::tool(&pdfinfo, path_env);
+    info.args(["-f", &number, "-l", &number]).arg(pdf);
+    let (_, said, _) = process::run(processes, Some(owner), info, Some(RENDERING)).await?;
+    let size =
+        page_size(&said, page).ok_or_else(|| CoreError::bad_request(messages::no_page(page)))?;
+    let fit = fit(size)?;
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("page");
+    let pixels = |points: f64| ((points * fit.scale).round() as u32).to_string();
+    let mut render = process::tool(&pdftoppm, path_env);
+    render
+        .args([
+            "-png",
+            "-singlefile",
+            "-cropbox",
+            "-f",
+            &number,
+            "-l",
+            &number,
+        ])
+        .args(["-r", &format!("{:.6}", fit.scale * 72.0)])
+        .args(["-x", &pixels(fit.region.x), "-y", &pixels(fit.region.y)])
+        .args(["-W", &fit.width.to_string(), "-H", &fit.height.to_string()])
+        .arg(pdf)
+        .arg(&out);
+    let (code, said, _) = process::run(processes, Some(owner), render, Some(RENDERING)).await?;
+    match fs::read(out.with_extension("png")) {
+        Ok(png) if code == 0 => Ok((png, size, fit)),
+        _ => Err(CoreError::internal(messages::page_unrendered(said.trim()))),
+    }
+}
+
+const RENDERING: Duration = Duration::from_secs(60);
+
+/// A page's size in points from what `pdfinfo` says of it, turned as it is shown.
+fn page_size(said: &str, page: u32) -> Option<(f64, f64)> {
+    let field = |name: &str| {
+        let prefix = format!("Page {page} {name}:");
+        said.lines().find_map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(line.strip_prefix(&prefix)?.trim().to_owned())
+        })
+    };
+    let size = field("size")?;
+    let mut numbers = size.split_whitespace();
+    let width: f64 = numbers.next()?.parse().ok()?;
+    let height: f64 = numbers.nth(1)?.parse().ok()?;
+    let turned = field("rot").and_then(|rot| rot.parse::<i32>().ok());
+    match turned.map(|rot| rot.rem_euclid(180)) {
+        Some(90) => Some((height, width)),
+        _ => Some((width, height)),
+    }
+}
+
 pub(crate) fn put_back(trashed: &Path, to: &Path) -> io::Result<()> {
     rename_exclusive(trashed, to)?;
     let trash = trashed.parent().and_then(Path::parent);
@@ -126,6 +206,16 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pages_size_is_read_from_pdfinfo_turned_as_shown() {
+        let said =
+            "Pages:           3\nPage    2 size: 612 x 792 pts (letter)\nPage    2 rot:  0\n";
+        assert_eq!(page_size(said, 2), Some((612.0, 792.0)));
+        assert_eq!(page_size(said, 1), None);
+        let turned = "Page    1 size: 595.276 x 841.89 pts (A4)\nPage    1 rot:  270\n";
+        assert_eq!(page_size(turned, 1), Some((841.89, 595.276)));
+    }
 
     #[test]
     fn trash_keeps_both_payloads_with_or_without_the_first_record() {

@@ -25,6 +25,14 @@ class AppWindowController: NSWindowController, NSWindowDelegate, AppWindow {
 
     override var undoManager: UndoManager? { window?.undoManager }
     func show() { showWindow(nil) }
+    /// Shows the window just behind the app’s front one, which stays key and main, and doesn’t make the app active.
+    func showBehind() {
+        guard let window, let front = NSApp.orderedWindows.first(where: { $0 !== window && $0.isVisible }) else { return show() }
+        place()
+        window.order(.below, relativeTo: front.windowNumber)
+    }
+    /// Puts the window where it first shows.
+    func place() {}
     func performPDF(_ action: PDFAction) {}
     func revealSidebar() {}
     func focusSearch() {}
@@ -82,12 +90,16 @@ final class MainWindowController: AppWindowController, NSWindowRestoration, NSMe
     required init?(coder: NSCoder) { fatalError() }
 
     override func show() {
+        place()
+        showWindow(nil)
+    }
+
+    override func place() {
         if !framed, let window, !window.isVisible, !window.isMiniaturized,
            let front = NSApp.orderedWindows.first(where: { $0 !== window && $0.isVisible && $0.windowController is MainWindowController }) {
             window.setFrame(front.cascadingReferenceFrame, display: false)
             window.cascadeTopLeft(from: window.cascadeTopLeft(from: .zero))
         }
-        showWindow(nil)
     }
 
     override func performPDF(_ action: PDFAction) { workspace?.performPDF(action) }

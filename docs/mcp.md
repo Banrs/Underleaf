@@ -1,0 +1,202 @@
+# Agents through MCP
+
+How an agent the user already has (Claude Code, Codex, Claude Desktop) works on a project open in TeXLocal. This is
+roadmap step 1, built: agents read, edit and compile.
+
+The model is Xcode 27's (`xcrun mcpbridge`): the editor that has the project open answers, a small program the agent
+launches carries the conversation to it, the user decides in Settings whether agents may use it, the editor asks
+before an agent first works on a project, and the menu bar shows the agents connected.
+
+## How a client reaches the open project
+
+- The app listens on `agents/mcp.sock` in its state folder. The folder is `0700`, the socket `0600`, and each
+  connection's user is checked against the app's (tokio's `peer_cred`: `getpeereid` on a Mac, `SO_PEERCRED` on
+  Linux). A socket an app left behind when it crashed is replaced; one an app is listening on is left alone.
+- `texlocal-mcp`, bundled at `Contents/Helpers/texlocal-mcp`, is what a client launches. It speaks stdio to the client
+  and carries each JSON line to and from the socket. It finds the socket from its own bundle's identifier, so a dev
+  build's helper reaches the dev app; `TEXLOCAL_STATE` and `TEXLOCAL_MCP_SOCKET` override that for tests.
+- It first sends one line, `{"texlocal":1,"cwd":…,"projectDir":…,"program":…}`: its working folder,
+  `CLAUDE_PROJECT_DIR` when set, and the name of the program that started it (from `ps`; the client's own name from
+  MCP's `clientInfo` when that program is only a runtime such as `node`). MCP 2026-07-28 deprecates roots, and Claude
+  Code and Codex both give a server the project's folder this way.
+- While the app can't be reached the helper answers for it from `offline.json`: `initialize` and `server/discover`,
+  `tools/list`, and every tool call with "TeXLocal isn't open, or it doesn't let agents in…". So the client starts,
+  within Codex's 10-second startup limit, and lists the tools. At each request it tries the socket again; on reaching
+  the app it repeats the client's `initialize` and drops the answer. If the app quits mid-call, the call is answered
+  with an error.
+- A call uses the open project named by its `project`, else the one whose folder holds the agent's folder, else the
+  only one open, saying so. `projects` lists every project TeXLocal knows, with the open ones.
+- No client dials a Unix socket, so the helper is needed. HTTP on localhost was not chosen: any local process and any
+  web page (DNS rebinding) can reach it, so it would need a token and `Origin` checks, and MCP's security guidance
+  prefers stdio or a restricted socket for a local server.
+- A server that ran its own core without the app was not chosen: it would not see unsaved edits, and two processes
+  would race on autosave, history and `build/`.
+
+## Whether agents may use TeXLocal
+
+- Settings › Agents has "Allow Agents to Use TeXLocal": **Always**, **While TeXLocal Is Open** or **Never**, Never by
+  default. The socket exists only while it isn't Never; turning it to Never closes the connections and refuses any
+  question still open.
+- With Always the app keeps an `always` file beside the socket, and a helper that can't reach the app opens it
+  (`open -g`, so it stays behind) at the first tool call and waits for it up to 20 seconds. The app reopens the
+  projects that were open when it quit, and for 15 seconds after it starts a call waits for one to open.
+- The first time an agent's program works on a project, the project's window asks "Allow “claude” to Use
+  “Thesis”?", and says "“claude” is asking to read, edit and compile this project. History keeps a version before its
+  edits." It offers **Always Allow**, **Allow for 24 Hours** and **Don't Allow**, as Xcode 27 does, and the Dock icon
+  bounces if TeXLocal is behind. The question comes at the first tool call, not on connecting, so a client's startup
+  doesn't wait for it. A connection is asked about one folder at a time, and a refusal holds for the connection.
+  Lasting answers are kept in the app's settings by program and folder, listed in Settings and forgotten there;
+  forgetting one, or its 24 hours ending, applies at the next call.
+- These answers are consent, not security: any process of the same user can claim any program name. The socket's
+  user check is the boundary.
+- While an agent is connected the menu bar shows an extra modelled on Xcode 27's: TeXLocal's sigma as a template
+  image, drawn in white on a badge of the accent colour while an agent holds a project. Its menu has TeXLocal as a
+  header, Connected Projects, Agent Activity (each agent with what it is doing as a subtitle: Compiling while a
+  `compile` it called runs, Working during any other call, Asking for Access) and Agent Settings…. The core keeps
+  each agent's `activity` from its calls in flight, and publishes the agents only when it changes. A refused agent
+  holds no project. The extra goes when the last agent disconnects.
+- A project that isn't open is refused, naming the open ones. An agent can open and create projects, not close or
+  remove one: `open_project` and `new_project` send the app an `agentOpen` message, and the app opens the project's
+  window behind the one the person is using, without making TeXLocal active. The first call about that project asks,
+  as above. The core refuses `OpenProject` and `CloseProject` from an agent, so only the app opens a session.
+  `open_project` takes a project of the library, by name or folder, or a folder or `.tex` file on disk, and refuses a
+  zip, which only the person imports.
+- `projects`, `open_project` and `new_project` don't wait for the question: listing names reads no project, opening
+  one asks at the first call about it, and a new project is a fresh one the person can trash.
+- Settings also shows the commands that add the helper to Claude Code (`claude mcp add texlocal -- …`) and Codex.
+
+## Where it lives
+
+- `texlocal-core` answers: `Sessions::ask` sends a session request and returns its answer to the caller rather than the
+  app's listener, and the session has the requests that read and change what an agent needs (below). `agents.rs` keeps
+  the access setting, the connected agents, the questions and the grants, publishing them as the library's `agents`
+  section. None of it depends on MCP; the app may use it too.
+- `agent_edits.rs` makes an agent's changes. They go to disk and reach an open document as a reload, which is an
+  undoable edit in the app. A version is saved before the first of a burst of an agent's edits; a burst ends after 2
+  minutes without one. It also refuses what is out of an agent's reach (below).
+- `citations.rs` fetches the BibTeX for a DOI or arXiv identifier, with `/usr/bin/curl`, over HTTPS only, skipping the
+  person's `~/.curlrc` and fetching at most 1 MB. It moved from the app to the core: the app's Citation from DOI or
+  arXiv… now makes the `AddReference` request, as an agent does.
+- `texlocal-mcp` holds the MCP surface: the tools and their text, the socket listener and the helper as a `[[bin]]`.
+  It uses `rmcp`, pinned exactly and with only its `server` feature, and registers tools by hand, so a breaking `rmcp`
+  release changes one file. `rmcp` had three major releases between March and July 2026, which is why it is kept out
+  of the core. The helper uses only `std` and `serde_json`.
+- `texlocal-ffi` starts the listener in `tl_open`. `tools/build-core.sh` builds the helper, and the "Bundle
+  texlocal-mcp" phase (`tools/bundle-mcp.sh`) copies and signs it after "Bundle TeXpresso", which can empty Helpers.
+
+## Tools
+
+Every answer is complete as text and also carries `structuredContent`; there is no `outputSchema`, which some clients
+refuse. Paths are relative to the project root and lines count from 1. Lists come 100 at a time by default, up to 500,
+with `offset` to read on; a file comes 400 lines at a time.
+
+| Tool | Answers or does |
+| --- | --- |
+| `projects` | Every project TeXLocal knows, where it is, which are open and which is used by default |
+| `open_project` | Opens a project of the library, or a folder or `.tex` file, in its window; never a zip |
+| `new_project` | Makes a project from a template and opens it |
+| `project` | Main file, settings, files, PDF, last build, open documents |
+| `read_file` | A file's numbered lines, 400 at a time, up to 2000 |
+| `compile` | Builds, waits up to `wait_seconds` (50), and gives the issues |
+| `diagnostics` | The last build's issues and TeXLocal's own checks |
+| `search` | Matches as `file:line:column: text`, at most 100 |
+| `labels` | Labels, where each is defined and referred to |
+| `citations` | Citation keys with their entries, where defined and cited |
+| `outline` | Headings with their level and place, and the word count |
+| `pdf_location` | Where a source line is typeset (SyncTeX forward) |
+| `source_location` | The source line typeset at a point (SyncTeX inverse) |
+| `page_lines` | The source lines a page is typeset from |
+| `write_file` | Makes a text file or replaces all its text |
+| `edit_file` | Replaces `old_text`, found once unless `replace_all`, with `new_text` |
+| `rename_symbol` | Renames a label or citation key everywhere |
+| `replace_all` | Replaces every match in the project's text files |
+| `add_reference` | Adds the BibTeX entry for a DOI or arXiv identifier |
+| `move` | Moves or renames a file or folder; sources naming it aren't changed |
+| `create_folder` | Makes a folder, numbered if the name is taken |
+| `trash` | Moves a file or folder to the Trash, never the main file |
+| `versions` | History's versions, newest first, with why and what changed |
+| `compare_version` | A file as a version has it against now, line by line |
+| `save_version` | Saves a named version |
+| `restore_version` | Puts back all or some of a version's files |
+| `settings` | Changes the main file, engine or stop-at-first-error; never shell escape |
+| `stop_compile` | Stops the build |
+| `clean` | Removes the build output and the PDF |
+| `show` | Shows a file in TeXLocal's editor or viewer |
+| `page_image` | A page of the PDF, or a region of it, as a PNG |
+| `look_up` | What the command, environment, label or key at a place means |
+| `apply_fix` | Applies an issue's fix: installs a package, adds `\usepackage`, or switches to XeLaTeX |
+| `import_files` | Copies files or folders from outside into the project |
+| `put_back` | Puts a trashed file or folder back where it was |
+| `export_zip` | Writes the project, or its arXiv sources, to a new zip file |
+
+The full descriptions an agent reads are in `crates/texlocal-mcp/src/tools.rs` and `offline.json`.
+
+Changes are written to disk. An open document without edits takes an agent's change as an undoable reload, named "Agent
+Edit" in the undo. One with edits typed meanwhile asks the person, as a change from outside does. If the editor's text
+changes while a call is being made, the call is refused and nothing is changed. A change to several files edits every
+one on disk and rolls them all back together if one fails, so a refused edit leaves nothing changed. Before the first
+change of a burst of an agent's edits, a version named "Before an Agent’s Edits" is saved, and the answer to that change
+names it. A burst is a run of changes less than two minutes apart. Once the person saves or the disk changes from
+outside, the burst ends, so the agent's next change takes a version again, with the person's own changes in it.
+
+Hidden files and folders (any part of the path starting with `.`), the build folder, and paths through a link that
+leads out of the project are out of an agent's reach: writes, edits, both ends of a move, trashing and new folders
+there are refused. The same goes for the folder `import_files` copies into and every path it would write there (a
+hidden file inside an imported folder refuses the import), the place `put_back` returns a file to, and an
+`export_zip` destination inside the project. `put_back` takes only a path in the Trash, and `export_zip` only a full
+path ending in `.zip` where no file is yet. An import that would replace files answers with the clashes and changes
+nothing, until the agent passes `conflict` (`replace`, with a version before it, or `keep_both`).
+
+If the person has turned shell escape on for a project, an agent's `compile` can run programs, as any build of it can.
+An agent can't turn it on: `Sessions::ask` refuses `SetSettings` naming shell escape, `ApplyFix` (the app's own fix
+request) and the shell-escape fix of `AgentApplyFix`, in the core, whatever the MCP layer sends. An issue lists its fix
+with `forAgents` false when it is shell escape.
+
+`page_image` renders in the core, behind `sys.rs`: with CoreGraphics on a Mac and with Poppler's `pdftoppm` on Linux,
+refusing clearly when Poppler isn't installed. Both draw the page's crop box. A page is about 1200 pixels wide unless `scale` says otherwise, and an
+image is at most 2000 pixels on its long side; a region is in points from the page's top-left corner and is cut to the
+page. The client gets the PNG as MCP image content with a line of text saying what it shows.
+
+## Testing
+
+All of it builds and runs on Linux, and the Linux CI job runs it with `cargo test --workspace`.
+
+- End to end (`tests/bridge.rs`): a test opens a project, starts the listener on a socket in a temporary folder,
+  launches the real helper (`CARGO_BIN_EXE_texlocal-mcp`) and drives it with `rmcp`'s client over stdio, as Claude Code
+  does, under both MCP 2025-11-25 and 2026-07-28. It answers the app's question as a person would, and covers the app
+  being closed, then letting agents in, then turning them off. It also drives the edit tools: `write_file` and
+  `edit_file` with a version before them, and an `edit_file` whose text is found more than once is refused; a move or
+  new folder through a link out of the project, a write to `.git/config` and a `settings` call naming shell escape are
+  refused. `projects`, `open_project` and `new_project` list, open and make projects, refusing a zip, with the test's
+  app answering `agentOpen` by opening the project. Other tests apply fixes, look up a place, import with a clash, trash
+  and put back, and see a page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
+- `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
+  own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
+  review.
+- The socket: its folder's and its own modes, a folder that is a link refused, a socket left by a crashed app
+  replaced, a live one not taken over, a peer of another user refused.
+- `texlocal-core/tests/agent.rs` covers the requests and the questions and grants without MCP, and an agent's edits: a
+  version before the first of them, and an edit of an open document reaching the editor as an undoable reload. It
+  also covers the fixes (never shell escape), imports, putting back, exporting, looking up, rendering a page or a
+  region, and asking the app to open a project.
+- `texlocal-core/tests/sessions.rs` covers the versions of changes from outside: the files before and after a change,
+  and a change made while the project was closed, kept as a version on opening.
+- Builds and SyncTeX against real TeX are ignored by default and run where TeX is installed.
+
+## Versions when files change outside TeXLocal
+
+History keeps an unlisted working record, `working.json`: the project's files as TeXLocal last wrote or read them. The
+session notes each of its own writes (saves, edits, renames, imports, restores, new folders, moves and trashing), so
+they aren't taken for changes from outside. The objects a record names are kept until no version or record needs them.
+
+On a change on disk the files are compared with the record by the hash of their content, only where files changed;
+the whole project is compared on a change to the tree, when the changes settle, and on opening. The session's own
+writes update the record only at the paths it wrote. The first change of a burst
+keeps the record as the version "Before Changes from Outside TeXLocal", unless the latest version holds those files
+already. Three seconds after the changes go quiet, the files as they are now are kept as "Changed Outside TeXLocal",
+again unless the latest version holds them, and the record moves on to them.
+
+On opening a project, a disk that differs from the record keeps the record as "Before Changes from Outside TeXLocal"
+and the files on disk as "Changed While TeXLocal Was Closed".
+
+An open document with unsaved edits still asks about the change on disk, as it did before.
