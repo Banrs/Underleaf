@@ -135,6 +135,18 @@ intelligence would run. It is also how a co-author on Windows or Linux would joi
 
 - To decide: whether a browser version compiles in the browser or on a paired Mac.
 
+### A timeline of agent actions (quality of life)
+
+Today an agent's edit to an open file is one undo step, "Agent Edit", and History keeps a version before each burst
+of an agent's edits. Moves, trashes, new folders and edits to files that aren't open have no undo step of their own,
+and History can't go back to between two actions of one burst.
+
+- A timeline in the project's window, like Fusion's: one entry per tool call that changes something (the agent, the
+  tool, what it touched), each able to roll back to just before it, whatever the agent's session remembers.
+- The core keeps a version per change, tagged with the agent and the tool. Versions store files once by content, so
+  this is cheap, and rolling back reuses restoring a version, from the window or through MCP.
+- Model the window on how Xcode 27.2 shows an agent's changes and checkpoints, and agree the picture before building.
+
 ## Not planned
 
 - Hosting AI, or compiling on our own servers.
