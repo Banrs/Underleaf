@@ -31,6 +31,17 @@ nonisolated struct AddCitation: SessionRequest {
     var entry: String
 }
 
+nonisolated struct AddComment: SourceRequest {
+    typealias Reply = Change?
+    static let command = "AddComment"
+
+    var line: Int
+    var author: String
+    var date: String
+    var text: String
+    var selections: [TextRange]
+}
+
 nonisolated struct AddReference: SessionRequest {
     typealias Reply = AddedCitation
     static let command = "AddReference"
@@ -52,6 +63,16 @@ nonisolated enum AgentActivity: String, Decodable, CaseIterable, Hashable, Senda
     case compiling, working
 }
 
+nonisolated struct AgentAddComment: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentAddComment"
+
+    var path: String
+    var line: Int
+    var text: String
+    var author: String
+}
+
 nonisolated struct AgentAddReference: SessionRequest {
     typealias Reply = AddedCitation
     static let command = "AgentAddReference"
@@ -70,11 +91,41 @@ nonisolated struct AgentApplyFix: SessionRequest {
     var id: String
 }
 
+nonisolated struct AgentApplyTidyFix: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentApplyTidyFix"
+
+    var fix: TidyFix
+}
+
+nonisolated struct AgentChangesPdf: SessionRequest {
+    typealias Reply = ChangesMade
+    static let command = "AgentChangesPdf"
+
+    var from: String
+    var to: String
+}
+
 nonisolated struct AgentCreateFolder: SessionRequest {
     typealias Reply = String
     static let command = "AgentCreateFolder"
 
     var path: String
+}
+
+nonisolated struct AgentExportDocx: SessionRequest {
+    typealias Reply = ExportedDocument
+    static let command = "AgentExportDocx"
+
+    var to: String
+}
+
+nonisolated struct AgentExportSubmission: SessionRequest {
+    typealias Reply = ExportedSubmission
+    static let command = "AgentExportSubmission"
+
+    var dest: String
+    var anonymous: Bool
 }
 
 nonisolated struct AgentExportZip: SessionRequest {
@@ -109,6 +160,13 @@ nonisolated struct AgentImportFiles: SessionRequest {
     var folder: String
     var paths: [String]
     var conflict: ImportConflict?
+}
+
+nonisolated struct AgentImportReferences: SessionRequest {
+    typealias Reply = ImportedReferences
+    static let command = "AgentImportReferences"
+
+    var path: String
 }
 
 nonisolated struct AgentImported: Decodable, Hashable, Sendable {
@@ -197,6 +255,24 @@ nonisolated struct AgentReplace: SessionRequest {
     var wholeWord: Bool
 }
 
+nonisolated struct AgentReplyComment: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentReplyComment"
+
+    var path: String
+    var line: Int
+    var text: String
+    var author: String
+}
+
+nonisolated struct AgentResolveComment: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentResolveComment"
+
+    var path: String
+    var line: Int
+}
+
 nonisolated struct AgentRestore: SessionRequest {
     typealias Reply = ProjectEdits
     static let command = "AgentRestore"
@@ -218,11 +294,26 @@ nonisolated struct AgentsState: Decodable, Hashable, Sendable {
     var grants: [AgentGrant]
 }
 
+nonisolated struct AlignTableColumn: SourceRequest {
+    typealias Reply = Change?
+    static let command = "AlignTableColumn"
+
+    var selection: TextRange
+    var column: Int
+    var align: ColumnAlign
+}
+
 nonisolated struct Analysis: Decodable, Hashable, Sendable {
     var tree: [OutlineNode]
     var words: Int
     var headingStyles: [HeadingStyle]
     var packages: [String]
+}
+
+nonisolated struct AnonymityFinding: Decodable, Hashable, Sendable {
+    var file: String
+    var line: Int
+    var message: Message
 }
 
 nonisolated struct AnswerAgent: LibraryRequest {
@@ -256,6 +347,13 @@ nonisolated struct ApplyFix: SessionRequest {
     static let command = "ApplyFix"
 
     var id: String
+}
+
+nonisolated struct ApplyTidyFix: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "ApplyTidyFix"
+
+    var fix: TidyFix
 }
 
 nonisolated struct BadBoxArea: Decodable, Hashable, Sendable {
@@ -297,6 +395,10 @@ nonisolated struct BuildSummary: Decodable, Hashable, Sendable {
     var last: LastBuild?
 }
 
+nonisolated enum Catalog: String, Decodable, CaseIterable, Hashable, Sendable {
+    case crossref, pubmed, zotero
+}
+
 nonisolated struct Change: Decodable, Hashable, Sendable {
     var edits: [TextEdit]
     var selections: [TextRange]
@@ -309,6 +411,24 @@ nonisolated enum ChangeKind: String, Decodable, CaseIterable, Hashable, Sendable
 nonisolated struct ChangedFile: Decodable, Hashable, Sendable {
     var path: String
     var change: ChangeKind
+}
+
+nonisolated struct ChangesMade: Decodable, Hashable, Sendable {
+    var written: Bool
+    var issues: [LogItem]
+}
+
+nonisolated struct ChangesPdf: SessionRequest {
+    typealias Reply = ChangesMade
+    static let command = "ChangesPdf"
+
+    var from: String
+    var to: String
+}
+
+nonisolated struct CheckPandoc: LibraryRequest {
+    typealias Reply = PandocStatus?
+    static let command = "CheckPandoc"
 }
 
 nonisolated struct CheckTex: LibraryRequest {
@@ -351,6 +471,14 @@ nonisolated struct Clean: SessionRequest {
     static let command = "Clean"
 }
 
+nonisolated struct CloneProject: LibraryRequest {
+    typealias Reply = ProjectInfo
+    static let command = "CloneProject"
+
+    var url: String
+    var name: String?
+}
+
 nonisolated struct CloseProject: SessionRequest {
     typealias Reply = Bool
     static let command = "CloseProject"
@@ -364,6 +492,33 @@ nonisolated struct CodeRanges: SourceRequest {
 
     var selection: TextRange
     var checker: Checker
+}
+
+nonisolated enum ColumnAlign: String, Codable, CaseIterable, Hashable, Sendable {
+    case left, center, right
+}
+
+nonisolated struct CommentAsTodo: SourceRequest {
+    typealias Reply = Change?
+    static let command = "CommentAsTodo"
+
+    var line: Int
+    var selections: [TextRange]
+}
+
+nonisolated struct CommentThread: Decodable, Hashable, Sendable {
+    var line: Int
+    var lines: Int
+    var anchor: Int
+    var about: String
+    var entries: [Entry]
+}
+
+nonisolated struct Comments: SessionRequest {
+    typealias Reply = [FileThreads]
+    static let command = "Comments"
+
+    var path: String?
 }
 
 nonisolated struct CompareVersion: SessionRequest {
@@ -461,6 +616,22 @@ nonisolated struct DeleteLines: SourceRequest {
     var selections: [TextRange]
 }
 
+nonisolated struct DeleteTableColumn: SourceRequest {
+    typealias Reply = Change?
+    static let command = "DeleteTableColumn"
+
+    var selection: TextRange
+    var column: Int
+}
+
+nonisolated struct DeleteTableRow: SourceRequest {
+    typealias Reply = Change?
+    static let command = "DeleteTableRow"
+
+    var selection: TextRange
+    var row: Int
+}
+
 nonisolated enum DiffLine: Decodable, Hashable, Sendable {
     case same(String)
     case removed(String)
@@ -543,6 +714,17 @@ nonisolated enum Engine: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
+nonisolated struct Entry: Decodable, Hashable, Sendable {
+    var kind: EntryKind
+    var author: String?
+    var date: String?
+    var text: String
+}
+
+nonisolated enum EntryKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case note, reply, todo
+}
+
 nonisolated enum ErrorKind: String, Decodable, CaseIterable, Hashable, Sendable {
     case invalid, denied, notFound, conflict, unavailable, `internal`
 }
@@ -579,12 +761,37 @@ nonisolated extension Event {
     }
 }
 
+nonisolated struct ExportDocx: SessionRequest {
+    typealias Reply = ExportedDocument
+    static let command = "ExportDocx"
+
+    var to: String
+}
+
+nonisolated struct ExportSubmission: SessionRequest {
+    typealias Reply = ExportedSubmission
+    static let command = "ExportSubmission"
+
+    var dest: String
+    var anonymous: Bool
+}
+
 nonisolated struct ExportZip: SessionRequest {
     typealias Reply = Done
     static let command = "ExportZip"
 
     var dest: String
     var forArxiv: Bool
+}
+
+nonisolated struct ExportedDocument: Decodable, Hashable, Sendable {
+    var warnings: [String]
+}
+
+nonisolated struct ExportedSubmission: Decodable, Hashable, Sendable {
+    var files: [String]
+    var warnings: [Message]
+    var findings: [AnonymityFinding]
 }
 
 nonisolated enum FileKind: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -612,6 +819,25 @@ nonisolated struct FileText: Decodable, Hashable, Sendable {
     var unsaved: Bool
 }
 
+nonisolated struct FileThreads: Decodable, Hashable, Sendable {
+    var file: String
+    var threads: [CommentThread]
+}
+
+nonisolated struct FindInZotero: SessionRequest {
+    typealias Reply = [FoundReference]
+    static let command = "FindInZotero"
+
+    var query: String
+}
+
+nonisolated struct FindReferences: SessionRequest {
+    typealias Reply = [FoundReference]
+    static let command = "FindReferences"
+
+    var query: String
+}
+
 nonisolated struct FindRestorationProject: LibraryRequest {
     typealias Reply = RestorationProject?
     static let command = "FindRestorationProject"
@@ -625,6 +851,19 @@ nonisolated struct FindUsages: SessionRequest {
 
     var path: String
     var offset: Int
+}
+
+nonisolated struct Finding: Decodable, Hashable, Sendable {
+    var kind: FindingKind
+    var key: String
+    var file: String
+    var line: Int
+    var message: Message
+    var fix: TidyFix?
+}
+
+nonisolated enum FindingKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case duplicate, missingFields, inconsistentKey, neverCited
 }
 
 nonisolated struct Fix: Decodable, Hashable, Sendable {
@@ -670,9 +909,103 @@ nonisolated struct ForwardLoc: Decodable, Hashable, Sendable {
     var matches: [ForwardLoc]
 }
 
+nonisolated struct FoundReference: Decodable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var authors: [String]
+    var year: Int?
+    var venue: String?
+    var source: Catalog
+    var inBibliography: String?
+}
+
 nonisolated struct FreeProjectName: LibraryRequest {
     typealias Reply = String
     static let command = "FreeProjectName"
+}
+
+nonisolated struct GitAbortMerge: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitAbortMerge"
+}
+
+nonisolated enum GitChange: String, Decodable, CaseIterable, Hashable, Sendable {
+    case added, modified, deleted, renamed, untracked, conflicted
+}
+
+nonisolated struct GitCommit: SessionRequest {
+    typealias Reply = String
+    static let command = "GitCommit"
+
+    var message: String
+}
+
+nonisolated struct GitDiff: SessionRequest {
+    typealias Reply = [DiffLine]
+    static let command = "GitDiff"
+
+    var path: String
+    var staged: Bool
+}
+
+nonisolated struct GitDiscard: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitDiscard"
+
+    var paths: [String]
+}
+
+nonisolated struct GitFile: Decodable, Hashable, Sendable {
+    var path: String
+    var from: String?
+    var staged: GitChange?
+    var unstaged: GitChange?
+}
+
+nonisolated struct GitInit: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitInit"
+}
+
+nonisolated struct GitPull: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitPull"
+}
+
+nonisolated struct GitPush: SessionRequest {
+    typealias Reply = Done
+    static let command = "GitPush"
+}
+
+nonisolated struct GitStage: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitStage"
+
+    var paths: [String]
+}
+
+nonisolated struct GitState: Decodable, Hashable, Sendable {
+    var repository: Bool
+    var inside: String?
+    var branch: String?
+    var upstream: String?
+    var ahead: Int
+    var behind: Int
+    var merging: Bool
+    var remote: String?
+    var files: [GitFile]
+}
+
+nonisolated struct GitStatus: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitStatus"
+}
+
+nonisolated struct GitUnstage: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitUnstage"
+
+    var paths: [String]
 }
 
 nonisolated struct Heading: Decodable, Hashable, Sendable {
@@ -724,6 +1057,13 @@ nonisolated enum ImportConflict: String, Encodable, CaseIterable, Hashable, Send
     case replace, keepBoth
 }
 
+nonisolated struct ImportDocument: LibraryRequest {
+    typealias Reply = ImportedDocument
+    static let command = "ImportDocument"
+
+    var path: String
+}
+
 nonisolated struct ImportFiles: SessionRequest {
     typealias Reply = Imported
     static let command = "ImportFiles"
@@ -733,9 +1073,29 @@ nonisolated struct ImportFiles: SessionRequest {
     var conflict: ImportConflict?
 }
 
+nonisolated struct ImportReferences: SessionRequest {
+    typealias Reply = ImportedReferences
+    static let command = "ImportReferences"
+
+    var path: String
+}
+
 nonisolated struct Imported: Decodable, Hashable, Sendable {
     var existing: [Clash]
     var paths: [String]
+}
+
+nonisolated struct ImportedDocument: Decodable, Hashable, Sendable {
+    var project: ProjectInfo
+    var leftOut: [LeftOut]
+}
+
+nonisolated struct ImportedReferences: Decodable, Hashable, Sendable {
+    var file: String
+    var added: [String]
+    var renamed: [KeyRename]
+    var skipped: [Skipped]
+    var edits: ProjectEdits?
 }
 
 nonisolated struct IncludeGraphics: SyntaxRequest {
@@ -784,10 +1144,33 @@ nonisolated struct InsertTab: SourceRequest {
     var step: Int
 }
 
+nonisolated struct InsertTableColumn: SourceRequest {
+    typealias Reply = Change?
+    static let command = "InsertTableColumn"
+
+    var selection: TextRange
+    var column: Int
+    var right: Bool
+}
+
+nonisolated struct InsertTableRow: SourceRequest {
+    typealias Reply = Change?
+    static let command = "InsertTableRow"
+
+    var selection: TextRange
+    var row: Int
+    var below: Bool
+}
+
 nonisolated struct Insertion: Decodable, Hashable, Sendable {
     var edit: TextEdit
     var caret: Int
     var fields: [SnippetField]
+}
+
+nonisolated struct InstallPandoc: LibraryRequest {
+    typealias Reply = PandocStatus
+    static let command = "InstallPandoc"
 }
 
 nonisolated struct InstallTex: LibraryRequest {
@@ -817,6 +1200,11 @@ nonisolated struct Issues: SessionRequest {
     static let command = "Issues"
 }
 
+nonisolated struct KeyRename: Codable, Hashable, Sendable {
+    var from: String
+    var to: String
+}
+
 nonisolated struct Keystroke: Decodable, Hashable, Sendable {
     var edit: TextEdit?
     var selection: TextRange?
@@ -843,6 +1231,11 @@ nonisolated struct LastBuild: Decodable, Hashable, Sendable {
     var errors: Int
     var warnings: Int
     var badBoxes: Int
+}
+
+nonisolated struct LeftOut: Decodable, Hashable, Sendable {
+    var what: Message
+    var count: Int
 }
 
 nonisolated enum LibrarySection: Decodable, Hashable, Sendable {
@@ -1012,6 +1405,11 @@ nonisolated struct Menus: Decodable, Hashable, Sendable {
     var symbolGroups: [SymbolGroup]
 }
 
+nonisolated struct Merge: Codable, Hashable, Sendable {
+    var remove: String
+    var keep: String
+}
+
 nonisolated struct Message: Decodable, Hashable, Sendable {
     var id: MessageID
     var args: [String: String]
@@ -1063,6 +1461,30 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noLabel = "no_label"
     case noCitation = "no_citation"
     case noFile = "no_file"
+    case tableColumnsUnread = "table_columns_unread"
+    case tableRowTooLong = "table_row_too_long"
+    case tableMultirow = "table_multirow"
+    case tableRowsMade = "table_rows_made"
+    case tableUnbalanced = "table_unbalanced"
+    case sameWork = "same_work"
+    case missingFields = "missing_fields"
+    case missingFieldsDoi = "missing_fields_doi"
+    case keyUnlikeMost = "key_unlike_most"
+    case neverCited = "never_cited"
+    case notSameWork = "not_same_work"
+    case authorsNamed = "authors_named"
+    case thanksNote = "thanks_note"
+    case whereAuthorsAre = "where_authors_are"
+    case acknowledgements
+    case pdfAuthor = "pdf_author"
+    case homeFolder = "home_folder"
+    case unreadableTree = "unreadable_tree"
+    case oldPandoc = "old_pandoc"
+    case raw
+    case mergedCells = "merged_cells"
+    case citationNotes = "citation_notes"
+    case unstoredImages = "unstored_images"
+    case unknownContent = "unknown_content"
     case ioError = "io_error"
     case unexpected
     case atPath = "at_path"
@@ -1078,7 +1500,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notInTrash = "not_in_trash"
     case notAFolder = "not_a_folder"
     case notAbsolute = "not_absolute"
-    case notAZipPath = "not_a_zip_path"
+    case notAnExportPath = "not_an_export_path"
     case notOpenedForAgents = "not_opened_for_agents"
     case noPoppler = "no_poppler"
     case noPage = "no_page"
@@ -1094,6 +1516,10 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notWritable = "not_writable"
     case changedMeanwhile = "changed_meanwhile"
     case nothingToReplace = "nothing_to_replace"
+    case notLatex = "not_latex"
+    case noLine = "no_line"
+    case noComment = "no_comment"
+    case noCommentText = "no_comment_text"
     case leadsOut = "leads_out"
     case textNotFound = "text_not_found"
     case textFoundOften = "text_found_often"
@@ -1165,6 +1591,16 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case referenceUnreachable = "reference_unreachable"
     case referenceTimedOut = "reference_timed_out"
     case referenceFailed = "reference_failed"
+    case nothingToFind = "nothing_to_find"
+    case answerUnread = "answer_unread"
+    case zoteroNotRunning = "zotero_not_running"
+    case zoteroNotAllowed = "zotero_not_allowed"
+    case zoteroTooOld = "zotero_too_old"
+    case zoteroNotForAgents = "zotero_not_for_agents"
+    case notAPdf = "not_a_pdf"
+    case pdfTooLarge = "pdf_too_large"
+    case pdfUnread = "pdf_unread"
+    case noPopplerText = "no_poppler_text"
     case versionNeedsName = "version_needs_name"
     case onlyTextCompared = "only_text_compared"
     case versionGone = "version_gone"
@@ -1201,13 +1637,51 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noTlmgr = "no_tlmgr"
     case noHome = "no_home"
     case tinytexThere = "tinytex_there"
-    case noTinytexBundle = "no_tinytex_bundle"
-    case tinytexMismatch = "tinytex_mismatch"
-    case tinytexUnpackFailed = "tinytex_unpack_failed"
+    case noDownload = "no_download"
+    case downloadMismatch = "download_mismatch"
+    case unpackFailed = "unpack_failed"
     case githubUnreachable = "github_unreachable"
-    case tinytexStalled = "tinytex_stalled"
-    case tinytexDownloadFailed = "tinytex_download_failed"
+    case downloadStalled = "download_stalled"
+    case downloadFailed = "download_failed"
     case noTinytexTlmgr = "no_tinytex_tlmgr"
+    case noPandoc = "no_pandoc"
+    case oldPandocInstalled = "old_pandoc_installed"
+    case pandocTimedOut = "pandoc_timed_out"
+    case pandocFailed = "pandoc_failed"
+    case notADocument = "not_a_document"
+    case latexAlready = "latex_already"
+    case documentTooLarge = "document_too_large"
+    case docNeedsMac = "doc_needs_mac"
+    case docUnconverted = "doc_unconverted"
+    case trackedChanges = "tracked_changes"
+    case comments
+    case textBoxes = "text_boxes"
+    case importedFrom = "imported_from"
+    case notALibrary = "not_a_library"
+    case libraryTooLarge = "library_too_large"
+    case noReferences = "no_references"
+    case stringDefinedOtherwise = "string_defined_otherwise"
+    case noBbl = "no_bbl"
+    case inputLeft = "input_left"
+    case noLatexdiff = "no_latexdiff"
+    case versionWithoutMain = "version_without_main"
+    case latexdiffTimedOut = "latexdiff_timed_out"
+    case latexdiffFailed = "latexdiff_failed"
+    case changesNotCompiled = "changes_not_compiled"
+    case noGit = "no_git"
+    case noRepository = "no_repository"
+    case gitRunsAProgram = "git_runs_a_program"
+    case gitNotForAgents = "git_not_for_agents"
+    case gitTimedOut = "git_timed_out"
+    case gitFailed = "git_failed"
+    case gitSignIn = "git_sign_in"
+    case gitNoIdentity = "git_no_identity"
+    case commitNeedsMessage = "commit_needs_message"
+    case nothingStaged = "nothing_staged"
+    case conflictsLeft = "conflicts_left"
+    case noUpstream = "no_upstream"
+    case pushRejected = "push_rejected"
+    case notAGitUrl = "not_a_git_url"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"
@@ -1224,6 +1698,14 @@ nonisolated struct MoveLines: SourceRequest {
 
     var selections: [TextRange]
     var up: Bool
+}
+
+nonisolated struct NextTableCell: SourceRequest {
+    typealias Reply = Change?
+    static let command = "NextTableCell"
+
+    var selection: TextRange
+    var step: Int
 }
 
 nonisolated struct Open: SessionRequest {
@@ -1304,11 +1786,25 @@ nonisolated struct PageSpan: Decodable, Hashable, Sendable {
     var to: Int
 }
 
+nonisolated struct PandocStatus: Decodable, Hashable, Sendable {
+    var path: String
+    var version: String
+}
+
 nonisolated struct Partner: SourceRequest {
     typealias Reply = Int?
     static let command = "Partner"
 
     var at: Int
+}
+
+nonisolated struct PasteRich: SourceRequest {
+    typealias Reply = Change?
+    static let command = "PasteRich"
+
+    var selection: TextRange
+    var html: String
+    var booktabs: Bool
 }
 
 nonisolated struct PasteTable: SourceRequest {
@@ -1336,6 +1832,11 @@ nonisolated struct PdfPlace: Codable, Hashable, Sendable {
     var page: Int
     var x: Double
     var y: Double
+}
+
+nonisolated struct PdfReference: Decodable, Hashable, Sendable {
+    var id: String?
+    var title: String?
 }
 
 nonisolated struct ProjectEdits: Decodable, Hashable, Sendable {
@@ -1440,7 +1941,7 @@ nonisolated struct ReadText: SessionRequest {
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
-    case replaceAll, rename, addPackage, restore, addCitation, agent, beforeOutside, outside, whileClosed
+    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
 
     var title: String {
         switch self {
@@ -1449,7 +1950,12 @@ nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
         case .addPackage: "Before Adding a Package"
         case .restore: "Before Restore"
         case .addCitation: "Before Adding a Citation"
+        case .tidyBibliography: "Before Tidying the Bibliography"
+        case .importReferences: "Before Importing References"
         case .agent: "Before an Agent’s Edits"
+        case .pull: "Before a Pull"
+        case .discard: "Before Discarding Changes"
+        case .abortMerge: "Before Aborting the Merge"
         case .beforeOutside: "Before Changes from Outside TeXLocal"
         case .outside: "Changed Outside TeXLocal"
         case .whileClosed: "Changed While TeXLocal Was Closed"
@@ -1462,6 +1968,13 @@ nonisolated struct ReferenceAt: SourceRequest {
     static let command = "ReferenceAt"
 
     var at: Int
+}
+
+nonisolated struct ReferenceInPdf: SessionRequest {
+    typealias Reply = PdfReference
+    static let command = "ReferenceInPdf"
+
+    var path: String
 }
 
 nonisolated struct Region: Codable, Hashable, Sendable {
@@ -1546,6 +2059,17 @@ nonisolated struct Replied<Payload: Decodable & Sendable>: Decodable, Sendable {
     var answer: Answered<Payload>
 }
 
+nonisolated struct ReplyComment: SourceRequest {
+    typealias Reply = Change?
+    static let command = "ReplyComment"
+
+    var line: Int
+    var author: String
+    var date: String
+    var text: String
+    var selections: [TextRange]
+}
+
 nonisolated enum Resolution: String, Encodable, CaseIterable, Hashable, Sendable {
     case save, revert, cancel, close
 }
@@ -1556,6 +2080,14 @@ nonisolated struct Resolve: SessionRequest {
 
     var path: String
     var answer: Resolution
+}
+
+nonisolated struct ResolveComment: SourceRequest {
+    typealias Reply = Change?
+    static let command = "ResolveComment"
+
+    var line: Int
+    var selections: [TextRange]
 }
 
 nonisolated struct RestorationProject: Decodable, Hashable, Sendable {
@@ -1652,6 +2184,7 @@ nonisolated enum SessionSection: Decodable, Hashable, Sendable {
     case documents([DocumentState])
     case openFile(OpenFile?)
     case outline(Analysis?)
+    case comments([FileThreads])
     case build(BuildState)
     case buildLog(String)
     case shownPdf(ShownPdf)
@@ -1671,6 +2204,7 @@ nonisolated extension SessionSection {
         case "documents": self = .documents(try wire.decode([DocumentState].self, forKey: .value))
         case "openFile": self = .openFile(try wire.decode(OpenFile?.self, forKey: .value))
         case "outline": self = .outline(try wire.decode(Analysis?.self, forKey: .value))
+        case "comments": self = .comments(try wire.decode([FileThreads].self, forKey: .value))
         case "build": self = .build(try wire.decode(BuildState.self, forKey: .value))
         case "buildLog": self = .buildLog(try wire.decode(String.self, forKey: .value))
         case "shownPdf": self = .shownPdf(try wire.decode(ShownPdf.self, forKey: .value))
@@ -1708,6 +2242,16 @@ nonisolated struct SetSettings: SessionRequest {
     static let command = "SetSettings"
 
     var patch: SettingsPatch
+}
+
+nonisolated struct SetTableCell: SourceRequest {
+    typealias Reply = Change?
+    static let command = "SetTableCell"
+
+    var selection: TextRange
+    var row: Int
+    var cell: Int
+    var text: String
 }
 
 nonisolated struct SetTexDir: LibraryRequest {
@@ -1751,6 +2295,11 @@ nonisolated struct ShownPdf: Decodable, Hashable, Sendable {
     var path: String?
     var version: UInt64
     var live: Bool
+}
+
+nonisolated struct Skipped: Decodable, Hashable, Sendable {
+    var key: String
+    var inBibliography: String
 }
 
 nonisolated struct Snapshot: Decodable, Hashable, Sendable {
@@ -1883,6 +2432,42 @@ nonisolated struct Tabbing: Decodable, Hashable, Sendable {
     var edits: [TextEdit]
 }
 
+nonisolated struct TableAt: SourceRequest {
+    typealias Reply = TableGrid?
+    static let command = "TableAt"
+
+    var selection: TextRange
+}
+
+nonisolated struct TableGrid: Decodable, Hashable, Sendable {
+    var environment: String
+    var range: TextRange
+    var columns: [TableGridColumn]
+    var rules: [String]
+    var rows: [TableGridRow]
+    var after: [String]
+    var refused: Message?
+}
+
+nonisolated struct TableGridCell: Decodable, Hashable, Sendable {
+    var text: String
+    var range: TextRange
+    var columns: Int
+}
+
+nonisolated struct TableGridColumn: Decodable, Hashable, Sendable {
+    var align: ColumnAlign?
+    var width: String?
+    var spec: String
+}
+
+nonisolated struct TableGridRow: Decodable, Hashable, Sendable {
+    var before: [String]
+    var cells: [TableGridCell]
+    var end: String
+    var after: [String]
+}
+
 nonisolated struct Template: Decodable, Hashable, Sendable {
     var title: String
     var body: String
@@ -1924,6 +2509,46 @@ nonisolated struct TextStyles: Decodable, Hashable, Sendable {
     var bold: [TextEdit]?
     var italic: [TextEdit]?
     var underline: [TextEdit]?
+}
+
+nonisolated struct Threads: SourceRequest {
+    typealias Reply = [CommentThread]
+    static let command = "Threads"
+}
+
+nonisolated struct TidyBibliography: SessionRequest {
+    typealias Reply = [Finding]
+    static let command = "TidyBibliography"
+}
+
+nonisolated enum TidyFix: Codable, Hashable, Sendable {
+    case merge(Merge)
+    case rename(KeyRename)
+
+    enum CodingKeys: String, CodingKey { case type, value }
+}
+
+nonisolated extension TidyFix {
+    init(from decoder: any Decoder) throws {
+        let wire = try decoder.container(keyedBy: CodingKeys.self)
+        switch try wire.decode(String.self, forKey: .type) {
+        case "merge": self = .merge(try wire.decode(Merge.self, forKey: .value))
+        case "rename": self = .rename(try wire.decode(KeyRename.self, forKey: .value))
+        case let type: throw DecodingError.dataCorruptedError(forKey: .type, in: wire, debugDescription: "No case \(type)")
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var wire = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .merge(let value):
+            try wire.encode("merge", forKey: .type)
+            try wire.encode(value, forKey: .value)
+        case .rename(let value):
+            try wire.encode("rename", forKey: .type)
+            try wire.encode(value, forKey: .value)
+        }
+    }
 }
 
 nonisolated struct ToggleComment: SourceRequest {
@@ -2070,6 +2695,7 @@ final class SessionStore {
     private(set) var documents: [DocumentState] = []
     private(set) var openFile: OpenFile?
     private(set) var outline: Analysis?
+    private(set) var comments: [FileThreads] = []
     private(set) var build: BuildState?
     private(set) var buildLog: String?
     private(set) var shownPdf: ShownPdf?
@@ -2084,6 +2710,7 @@ final class SessionStore {
         case .documents(let value): self.documents = value
         case .openFile(let value): self.openFile = value
         case .outline(let value): self.outline = value
+        case .comments(let value): self.comments = value
         case .build(let value): self.build = value
         case .buildLog(let value): self.buildLog = value
         case .shownPdf(let value): self.shownPdf = value

@@ -438,6 +438,67 @@ async fn an_agent_writes_and_edits_files_with_a_version_before_its_first_edit() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_comments_replies_and_resolves_with_a_version_before_and_the_project_lists_threads()
+ {
+    let rig = project().await;
+    let add = json!({ "path": "ch.tex", "line": 2, "text": "Which\nsection?", "author": "claude" });
+    let added = ask(&rig, "AgentAddComment", add).await;
+    assert!(added["snapshot"].is_string(), "{added}");
+    let note = rig.read("ch.tex").lines().nth(1).unwrap().to_owned();
+    let date = note
+        .strip_prefix("% NOTE(claude, ")
+        .unwrap()
+        .strip_suffix("): Which section?")
+        .unwrap();
+    assert!(date.len() == 10 && date.starts_with("20"), "{note}");
+
+    let reply = json!({ "path": "ch.tex", "line": 2, "text": "The intro.", "author": "codex" });
+    assert!(
+        ask(&rig, "AgentReplyComment", reply).await["snapshot"].is_null(),
+        "one burst"
+    );
+    let listed = ask(&rig, "Comments", json!({ "path": null })).await;
+    assert_eq!(listed[0]["file"], "ch.tex");
+    let thread = &listed[0]["threads"][0];
+    assert_eq!(
+        (&thread["line"], &thread["anchor"], &thread["about"]),
+        (&json!(2), &json!(4), &json!("Back to \\ref{intro}."))
+    );
+    assert_eq!(thread["entries"][1]["author"], "codex");
+    rig.section("comments", |files| {
+        files[0]["threads"][0]["entries"]
+            .as_array()
+            .is_some_and(|e| e.len() == 2)
+    });
+    assert_eq!(
+        ask(&rig, "Comments", json!({ "path": "main.tex" })).await,
+        json!([])
+    );
+
+    let resolve = |line| json!({ "path": "ch.tex", "line": line });
+    assert_eq!(
+        refused(&rig, "AgentResolveComment", resolve(1)).await,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        refused(&rig, "AgentResolveComment", resolve(9)).await,
+        ErrorKind::NotFound
+    );
+    let empty = json!({ "path": "ch.tex", "line": 1, "text": " ", "author": "claude" });
+    assert_eq!(
+        refused(&rig, "AgentAddComment", empty).await,
+        ErrorKind::Invalid
+    );
+    let bib = json!({ "path": "refs.bib", "line": 1, "text": "x", "author": "claude" });
+    assert_eq!(
+        refused(&rig, "AgentAddComment", bib).await,
+        ErrorKind::Invalid
+    );
+    ask(&rig, "AgentResolveComment", resolve(3)).await;
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agents_replace_all_saves_a_version_only_when_something_matches() {
     let rig = project().await;
     let replace = |query: &str| json!({ "query": query, "replacement": "x", "matchCase": true, "wholeWord": false });
@@ -773,6 +834,24 @@ async fn an_agent_exports_a_zip_only_to_a_new_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agents_pdf_of_what_changed_goes_only_to_a_new_pdf_from_a_version_there_is() {
+    let rig = project().await;
+    let changes = |from: &str, to: &std::path::Path| json!({ "from": from, "to": to });
+    let refusals = [
+        changes("1", &rig.library.path("changes.zip")),
+        changes("1", "changes.pdf".as_ref()),
+        changes("not a version", &rig.library.path("changes.pdf")),
+    ];
+    for refusal in refusals {
+        assert_eq!(
+            refused(&rig, "AgentChangesPdf", refusal.clone()).await,
+            ErrorKind::Invalid,
+            "{refusal}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_looks_up_a_place_in_a_file_open_or_not() {
     let rig = project().await;
     rig.section("outline", |outline| !outline.is_null());
@@ -795,18 +874,19 @@ async fn an_agent_looks_up_a_place_in_a_file_open_or_not() {
     assert_eq!(past, ErrorKind::Invalid);
 }
 
-/// A one-page PDF 200 by 100 points with a black box 50 by 30 points whose top-left corner is at x 10, y 60.
-fn box_pdf() -> String {
-    let content = "0 0 0 rg 10 10 50 30 re f\n";
+/// A one-page PDF 200 by 100 points that draws `content`, with Helvetica as `/F1`, and `title` in its metadata.
+fn pdf(content: &str, title: &str) -> String {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>"
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
             .to_owned(),
         format!(
             "<< /Length {} >>\nstream\n{content}endstream",
             content.len()
         ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!("<< /Title ({title}) >>"),
     ];
     let mut pdf = String::from("%PDF-1.4\n");
     let mut offsets = Vec::new();
@@ -821,9 +901,14 @@ fn box_pdf() -> String {
         pdf.push_str(&format!("{offset:010} 00000 n \n"));
     }
     pdf.push_str(&format!(
-        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        "trailer\n<< /Size {size} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n"
     ));
     pdf
+}
+
+/// A black box 50 by 30 points whose top-left corner is at x 10, y 60.
+fn box_pdf() -> String {
+    pdf("0 0 0 rg 10 10 50 30 re f\n", "A box")
 }
 
 /// The width and height a base64 PNG's header gives.
@@ -881,6 +966,59 @@ async fn a_page_or_a_region_of_it_is_rendered_as_a_png() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_papers_pdf_anywhere_gives_its_doi_and_title() {
+    let rig = project().await;
+    let folder = tempfile::tempdir().unwrap();
+    let paper = folder.path().join("handbook.pdf");
+    let text = "BT /F1 8 Tf 10 50 Td (The DOI Handbook, doi:10.1000/182.) Tj ET\n";
+    std::fs::write(&paper, pdf(text, "The DOI Handbook")).unwrap();
+    let asked = json!({ "path": paper });
+    // A Mac reads it with PDFKit; elsewhere Poppler does, when it is installed.
+    if !cfg!(target_os = "macos") && !(on_path("pdftotext") && on_path("pdfinfo")) {
+        let refused = rig.sessions.ask(SESSION, "ReferenceInPdf", asked).await;
+        assert!(refused.unwrap_err().message.text.contains("Poppler"));
+        return;
+    }
+    let found = ask(&rig, "ReferenceInPdf", asked).await;
+    assert_eq!(
+        found,
+        json!({ "id": "10.1000/182", "title": "The DOI Handbook" })
+    );
+    let notes = folder.path().join("notes.pdf");
+    std::fs::write(&notes, "not a PDF").unwrap();
+    for path in [notes, "handbook.pdf".into()] {
+        let asked = json!({ "path": path });
+        assert_eq!(
+            refused(&rig, "ReferenceInPdf", asked).await,
+            ErrorKind::Invalid
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cant_read_the_persons_zotero_library() {
+    let rig = project().await;
+    for (command, asked) in [
+        ("FindInZotero", json!({ "query": "waves" })),
+        ("AgentAddReference", json!({ "id": "zotero:X42A7DEE" })),
+        ("AddReference", json!({ "id": "zotero:X42A7DEE" })),
+    ] {
+        let refused = rig.sessions.ask(SESSION, command, asked).await.unwrap_err();
+        assert_eq!(refused.message.id, "zotero_not_for_agents", "{command}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_for_no_words_is_refused_before_anything_is_sent() {
+    let rig = project().await;
+    let asked = json!({ "query": "  " });
+    assert_eq!(
+        refused(&rig, "FindReferences", asked).await,
+        ErrorKind::Invalid
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_asks_the_app_to_open_a_project_of_the_library() {
     let rig = project().await;
     let other = rig.library.create("Q", "blank").await;
@@ -888,4 +1026,149 @@ async fn an_agent_asks_the_app_to_open_a_project_of_the_library() {
     let asked = rig.find(|said| said["type"] == "agentOpen");
     assert_eq!(asked["value"]["id"], other);
     assert!(rig.library.service.open_for_agent("nope").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_merges_a_duplicate_tidying_found_and_its_citations_name_the_entry_kept() {
+    let twice = "@article{notes, author={A. Lovelace}, year={1843}, title={Notes}}\n";
+    let refs = format!("{REFS}\n{twice}");
+    let main = MAIN.replace("\\cite{known}", "\\cite{known,notes}");
+    let rig = Rig::open(&[
+        ("main.tex", &main),
+        ("ch.tex", CHAPTER),
+        ("refs.bib", &refs),
+    ])
+    .await;
+    rig.section("outline", |outline| !outline.is_null());
+    let found = ask(&rig, "TidyBibliography", json!({})).await;
+    let duplicate = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "duplicate");
+    let duplicate = duplicate.unwrap_or_else(|| panic!("{found}"));
+    assert_eq!(
+        (&duplicate["key"], &duplicate["line"]),
+        (&json!("notes"), &json!(3))
+    );
+    let fix = duplicate["fix"].clone();
+    assert_eq!(
+        fix,
+        json!({ "type": "merge", "value": { "remove": "notes", "keep": "known" } })
+    );
+    assert_eq!(rig.read("refs.bib"), refs, "tidying only proposes");
+
+    let merged = ask(&rig, "AgentApplyTidyFix", json!({ "fix": fix })).await;
+    assert!(merged["snapshot"].is_string(), "{merged}");
+    assert_eq!(rig.read("refs.bib"), REFS);
+    assert!(rig.read("main.tex").contains("\\cite{known,known}"));
+    assert_eq!(reasons(&rig).iter().filter(|r| *r == "agent").count(), 1);
+    assert_eq!(
+        refused(&rig, "AgentApplyTidyFix", json!({ "fix": fix })).await,
+        ErrorKind::Conflict
+    );
+
+    let rename = json!({ "type": "rename", "value": { "from": "known", "to": "lovelace1843" } });
+    ask(&rig, "AgentApplyTidyFix", json!({ "fix": rename })).await;
+    assert!(rig.read("refs.bib").starts_with("@article{lovelace1843,"));
+    assert!(
+        rig.read("main.tex")
+            .contains("\\cite{lovelace1843,lovelace1843}")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_of_entries_that_arent_the_same_work_is_refused_and_changes_nothing() {
+    let other = "@book{other, author={Alan Turing}, year={1936}, title={Computable Numbers}}\n";
+    let refs = format!("{REFS}{other}");
+    let rig = Rig::open(&[("main.tex", MAIN), ("refs.bib", &refs)]).await;
+    let merge = json!({ "type": "merge", "value": { "remove": "other", "keep": "known" } });
+    assert_eq!(
+        refused(&rig, "AgentApplyTidyFix", json!({ "fix": merge })).await,
+        ErrorKind::Conflict
+    );
+    assert_eq!(rig.read("refs.bib"), refs);
+    assert!(!reasons(&rig).contains(&json!("agent")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_imports_a_library_skipping_what_the_bibliography_has_and_freeing_clashing_keys() {
+    let rig = project().await;
+    rig.section("outline", |outline| !outline.is_null());
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("Exported Items.bib");
+    std::fs::write(
+        &library,
+        "@book{lovelace, author={Lovelace, Ada}, year={1843}, title={{Notes}}}\n\
+         @book{known, author={Alan Turing}, year={1936}, title={Computable Numbers}}\n\
+         @misc{knuth1984, author={Donald Knuth}, year={1984}, title={Literate Programming}}\n",
+    )
+    .unwrap();
+    let imported = ask(&rig, "AgentImportReferences", json!({ "path": library })).await;
+    assert_eq!(imported["file"], "refs.bib");
+    assert_eq!(imported["added"], json!(["knowna", "knuth1984"]));
+    assert_eq!(
+        imported["renamed"],
+        json!([{ "from": "known", "to": "knowna" }])
+    );
+    assert_eq!(
+        imported["skipped"],
+        json!([{ "key": "lovelace", "inBibliography": "known" }])
+    );
+    assert!(imported["edits"]["snapshot"].is_string(), "{imported}");
+    let refs = rig.read("refs.bib");
+    assert!(refs.starts_with(REFS), "{refs}");
+    assert!(
+        refs.contains("\n@book{knowna, author={Alan Turing}"),
+        "{refs}"
+    );
+
+    let again = ask(&rig, "AgentImportReferences", json!({ "path": library })).await;
+    assert_eq!(
+        (again["added"].clone(), again["edits"].clone()),
+        (json!([]), Value::Null)
+    );
+    assert_eq!(rig.read("refs.bib"), refs);
+
+    let unknown = folder.path().join("library.txt");
+    std::fs::write(&unknown, "text").unwrap();
+    let refusals = [
+        (unknown, ErrorKind::Invalid),
+        ("refs.bib".into(), ErrorKind::Invalid),
+        (folder.path().join("missing.bib"), ErrorKind::NotFound),
+    ];
+    for (path, kind) in refusals {
+        let asked = json!({ "path": path });
+        assert_eq!(
+            refused(&rig, "AgentImportReferences", asked).await,
+            kind,
+            "{path:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
+    let rig = project().await;
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("export.ris");
+    let ris = "TY  - JOUR\nAU  - Knuth, Donald E.\nTI  - Literate Programming\nT2  - The Computer Journal\n\
+               PY  - 1984\nDO  - 10.1093/comjnl/27.2.97\nER  - \n";
+    std::fs::write(&library, ris).unwrap();
+    let asked = json!({ "path": library });
+    let said = std::process::Command::new("pandoc")
+        .arg("--version")
+        .output();
+    if !said.is_ok_and(|said| said.stdout.starts_with(b"pandoc 3")) {
+        assert_eq!(
+            refused(&rig, "AgentImportReferences", asked).await,
+            ErrorKind::NotFound
+        );
+        return;
+    }
+    let imported = ask(&rig, "AgentImportReferences", asked).await;
+    assert_eq!(imported["added"], json!(["knuth1984literate"]));
+    let refs = rig.read("refs.bib");
+    assert!(refs.contains("doi = {10.1093/comjnl/27.2.97}"), "{refs}");
+    assert!(refs.contains("journal = {The Computer Journal}"), "{refs}");
 }

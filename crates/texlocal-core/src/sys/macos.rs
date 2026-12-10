@@ -3,20 +3,25 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use objc2::AnyThread;
+use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{CFMutableData, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGPDFBox, CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSFileManager, NSURL};
+use objc2_foundation::{NSFileManager, NSString, NSURL};
 use objc2_image_io::CGImageDestination;
+use objc2_pdf_kit::{PDFDocument, PDFDocumentTitleAttribute};
 
 use crate::atomic::Flush;
 use crate::error::CoreError;
 use crate::messages;
+use crate::packages::said;
 use crate::pageimage::{Drawn, Fit};
-use crate::process::Processes;
+use crate::process::{self, Processes};
 
 pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
     let failed = |said: String| CoreError::internal(messages::trash_failed(said));
@@ -29,6 +34,15 @@ pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
     trashed
         .and_then(|url| url.to_file_path())
         .ok_or_else(unnamed)
+}
+
+/// Whether `git` is one that runs: `/usr/bin/git` only asks to install the command line tools until they are.
+pub(crate) fn git_runs(git: &Path) -> bool {
+    let tools = [
+        "/var/db/xcode_select_link",
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+    ];
+    git != Path::new("/usr/bin/git") || tools.iter().any(|tools| Path::new(tools).exists())
 }
 
 pub(crate) fn put_back(trashed: &Path, to: &Path) -> io::Result<()> {
@@ -107,6 +121,64 @@ fn render_now(
         return Err(failed());
     }
     Ok((data.to_vec(), size, fit))
+}
+
+/// The first pages' text, each ended by a form feed as Poppler ends them, and the title the metadata gives, read with
+/// PDFKit.
+pub(crate) async fn pdf_text(
+    _processes: &Processes,
+    _owner: u64,
+    _path_env: &str,
+    pdf: &Path,
+    pages: usize,
+) -> Result<(String, Option<String>), CoreError> {
+    let pdf = pdf.to_owned();
+    let reading = tokio::task::spawn_blocking(move || autoreleasepool(|_| read_now(&pdf, pages)));
+    let failed = |err| CoreError::internal(messages::unexpected(err));
+    reading.await.map_err(failed)?
+}
+
+fn read_now(pdf: &Path, pages: usize) -> Result<(String, Option<String>), CoreError> {
+    let unread = || CoreError::bad_request(messages::pdf_unread(pdf.display()));
+    let url = NSURL::from_file_path(pdf).ok_or_else(unread)?;
+    let document = unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url) };
+    let document = document.ok_or_else(unread)?;
+    // `pageAtIndex:` raises an exception for a page past the last.
+    let count = unsafe { document.pageCount() }.min(pages);
+    let text = (0..count).map(|index| {
+        let page = unsafe { document.pageAtIndex(index) };
+        let text = page.and_then(|page| unsafe { page.string() });
+        format!(
+            "{}\u{c}",
+            text.map(|text| text.to_string()).unwrap_or_default()
+        )
+    });
+    let attributes = unsafe { document.documentAttributes() };
+    let title =
+        attributes.and_then(|found| found.objectForKey(unsafe { PDFDocumentTitleAttribute }));
+    let title = title.and_then(|title| title.downcast::<NSString>().ok());
+    Ok((text.collect(), title.map(|title| title.to_string())))
+}
+
+/// Converts an old Word document to `.docx` with macOS's own textutil.
+pub(crate) async fn docx_from_doc(
+    processes: &Processes,
+    doc: &Path,
+    docx: &Path,
+    path_env: &str,
+) -> Result<(), CoreError> {
+    let mut textutil = process::tool(Path::new("/usr/bin/textutil"), path_env);
+    textutil
+        .args(["-convert", "docx", "-output"])
+        .arg(docx)
+        .arg(doc);
+    let timeout = Some(Duration::from_secs(120));
+    match process::run(processes, None, textutil, timeout).await? {
+        (0, _, false) => Ok(()),
+        (_, out, _) => Err(CoreError::bad_request(messages::doc_unconverted(said(
+            &out,
+        )))),
+    }
 }
 
 pub(crate) fn flush(file: &File, flush: Flush) -> io::Result<()> {

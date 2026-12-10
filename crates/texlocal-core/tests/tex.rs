@@ -75,6 +75,52 @@ async fn a_glossary_is_built_with_makeglossaries() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs TeX and latexdiff"]
+async fn a_pdf_of_what_changed_since_a_version_marks_what_was_added_and_taken_out() {
+    let main = "\\documentclass{article}\n\\pdfcompresslevel=0\n\\begin{document}\n\\input{part}\n\\end{document}\n";
+    let rig = Rig::open(&[
+        ("main.tex", main),
+        ("part.tex", "The first draft of a paragraph.\n"),
+    ])
+    .await;
+    let version = rig.call("SaveVersion", json!({ "name": "Submitted" }));
+    write(
+        &rig.root(),
+        &[("part.tex", "The revised draft of a paragraph.\n")],
+    );
+    let to = rig.library.path("changes.pdf");
+    let made = rig.call("ChangesPdf", json!({ "from": version["id"], "to": to }));
+    assert_eq!(made, json!({ "written": true, "issues": [] }));
+    // The marked-up source is gone with its temporary folder, but an uncompressed page shows latexdiff's colours:
+    // blue for what was added and red for what was taken out.
+    let pdf = String::from_utf8_lossy(&std::fs::read(&to).unwrap()).into_owned();
+    assert!(
+        pdf.contains("0 0 1 rg") && pdf.contains("1 0 0 rg"),
+        "marked up"
+    );
+
+    write(
+        &rig.root(),
+        &[("part.tex", "The revised draft, \\undefined.\n")],
+    );
+    let to = rig.library.path("broken.pdf");
+    let made = rig.call("ChangesPdf", json!({ "from": version["id"], "to": to }));
+    let issues = &made["issues"];
+    assert_eq!(
+        (&made["written"], &issues[0]["message"]["id"]),
+        (&json!(false), &json!("changes_not_compiled"))
+    );
+    let error = &issues[1];
+    assert!(
+        error["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Undefined control sequence")
+    );
+    assert!(error["file"].is_null() && !to.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs TeX and TeXpresso"]
 async fn live_preview_writes_pages_as_the_text_changes() {
     let main =

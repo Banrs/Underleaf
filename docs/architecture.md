@@ -9,8 +9,8 @@ change makes a line here wrong, change the line in the same commit.
 
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
-| `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs), project checks, search, log and SyncTeX reading, diffs, templates | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, citation lookup, import and export, TeX discovery | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, comments taken out, the files it uses and what gives an anonymous submission away), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source (`session/comments.rs`), import and export, a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -94,7 +94,8 @@ timer alone, so it fires at most that often.
 4. The session gets `Msg::Edited`, marks the document dirty and arms Autosave. If Live Preview is
    running, the edit is sent to TeXpresso as a patch.
 5. 700 ms after the last edit, the file is written; 150 ms after saving, all open sources' facts are read again,
-   closed sources use the file cache, and the project is checked; the checks are published as a section.
+   closed sources use the file cache, and the project is checked; the checks, the outline and every file's comment
+   threads (`Comments`, gathered with each file's facts) are published as sections.
 
 ## What a build goes through
 
@@ -109,9 +110,61 @@ SyncTeX is written plain (`-synctex=-1`): gzipping it took pdfLaTeX a sixth as l
 times the size on disk, 16 MB for that book. A gzipped file from an older build or another tool is still read,
 and of the two the one written last is used (`synctex_file`).
 
+A PDF of what changed since a version (`changes.rs`) sets out the version's files and the project's, as an export
+chooses them, in a temporary folder, runs `latexdiff --flatten` on the two main files, and builds the marked-up copy
+as above (`compile::start_in`, shell escape only if the project has it) into a temporary build folder.
+
 **Live Preview** runs a patched TeXpresso (`tools/texpresso`) as a child process speaking JSON lines
 (`texpresso.rs`, `session/live.rs`). Each revision of the document is written to the run's own temporary
 folder as `live.pdf.N.pdf` with `live.pdf.N.synctex` beside it, and TeXpresso removes the one before last.
+
+## What an import goes through
+
+`convert.rs` runs Pandoc in its sandbox twice, once for the document's JSON tree with its media extracted and once
+for its references as BibTeX, and never with a filter. `rich::pandoc` reads the tree into the rich model, counting by
+name what it leaves out, and `rich::write::document` writes the main file with only the packages its content needs.
+The figures, `references.bib` and the main file become a new library project, and what Pandoc passes over without a
+word in a Word or OpenDocument file (tracked changes, comments, text boxes) is counted from its XML.
+
+An export to Word is Pandoc's alone: it reads the saved main file and what it inputs, resolves the citations from the
+bibliographies the main file names, and lists its warnings and the commands it skipped as what didn't convert. It
+runs outside the sandbox, which would keep it from those files and from its own data files.
+
+Another reference manager's library is read by `convert::library`: a `.bib` as it is, and RIS, EndNote XML and CSL
+JSON through Pandoc in its sandbox, written as BibTeX and as biblatex at once, since its BibTeX leaves out the DOI.
+`cite::library` leaves out the entries the bibliography has (`cite::Work`: the same DOI, else the same title and
+year), gives a clashing key a letter, and keys converted RIS and EndNote entries as a fetched reference is keyed. The
+entries are added where `AddReference` would add one.
+
+## How Git is run
+
+`git.rs` runs the system's `git`, found on the tools' `PATH`; on a Mac `/usr/bin/git` counts only once Xcode's command
+line tools are installed, as until then it only offers to install them. Every run goes through `Git::run`:
+
+- Nothing asks: no terminal prompt, an empty `GIT_ASKPASS` (which also silences a config's `core.askPass`), no
+  `SSH_ASKPASS`, `true` as the editor, no input, output capped, a minute's limit and five for the network. Credentials
+  come from the helper the person's git uses (on a Mac, the Keychain's); a run that wanted a sign-in says so.
+- The environment's `GIT_` variables are dropped, as a hook's `GIT_DIR` would turn the run on another repository. The
+  locale is C, paths come after `--`, and git's answers are read in their `-z` and porcelain forms.
+- The repository is the `.git` in the project's folder, else in the nearest folder above it, named to git with
+  `--git-dir` and `--work-tree`, so a config's `core.worktree` can't move the work tree. A project inside a larger
+  repository lists only its own files; staging, committing and pulling act on the repository, as git does.
+- A project folder can arrive with someone else's `.git`, whose config and hooks name programs. Every run turns hooks
+  and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), guesses no identity, and
+  allows only https, ssh and local transports (`ext::` runs a command). A setting that names a program and can't be
+  turned off for good that way (a filter, merge or diff driver, a credential helper, a signing program,
+  `core.sshCommand`, `core.alternateRefsCommand`) is refused when the repository's own config sets it, naming it; the
+  person's global config and the system's are theirs, and used as they are. Pulls, pushes and clones name
+  `git-upload-pack` and `git-receive-pack`, which a remote's config could replace; diffs are made by
+  `texlocal_latex::diff::compare` from what `cat-file` reads, and no command that runs a diff driver is used. A URL
+  that begins with `-` is refused. Opening or importing a zip, and importing a folder, leave `.git` out.
+- TeXLocal's own files go in the repository's `info/exclude` when it is first seen or made, which changes no file of
+  the project: the settings, the build folder when it is in the project, and `.texlocal-*` (the history, files being
+  written). The settings name the main file and the engine, but TeXLocal writes them into every project, a clone of
+  an Overleaf project too, where they'd be a stray file; a clone finds its main file as a zip does, and a repository
+  that tracks them keeps them.
+- A pull, a discard and an abort save a version first, then the session takes what changed as it takes a change on
+  disk: open documents reload, the tree follows, and History keeps the result as a change from outside.
 
 ## What is kept on disk, and how hard it is flushed
 

@@ -51,8 +51,18 @@ pub enum Reason {
     Restore,
     #[schemars(title = "Before Adding a Citation")]
     AddCitation,
+    #[schemars(title = "Before Tidying the Bibliography")]
+    TidyBibliography,
+    #[schemars(title = "Before Importing References")]
+    ImportReferences,
     #[schemars(title = "Before an Agent’s Edits")]
     Agent,
+    #[schemars(title = "Before a Pull")]
+    Pull,
+    #[schemars(title = "Before Discarding Changes")]
+    Discard,
+    #[schemars(title = "Before Aborting the Merge")]
+    AbortMerge,
     #[schemars(title = "Before Changes from Outside TeXLocal")]
     BeforeOutside,
     #[schemars(title = "Changed Outside TeXLocal")]
@@ -405,6 +415,12 @@ impl History {
             .map(|(path, hash)| Ok((path, fs::read(objects.join(hash))?)))
             .collect()
     }
+}
+
+/// Keeps a new project's files as its first version, under a name.
+pub(crate) fn first_version(project: &Project, name: String) -> Result<(), CoreError> {
+    let history = History::at(project.history.clone());
+    history.take(project, Taken::Named(name)).map(drop)
 }
 
 fn changes(

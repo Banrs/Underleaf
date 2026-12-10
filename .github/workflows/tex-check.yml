@@ -28,7 +28,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       TINYTEX: v2026.10
-      TEX_PACKAGES: glossaries nomencl makeindex koma-script synctex
+      TEX_PACKAGES: glossaries nomencl makeindex koma-script synctex latexdiff ulem listings
       TEXPRESSO: ${{ github.workspace }}/.texpresso
     steps:
       - uses: actions/checkout@v7

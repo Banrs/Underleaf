@@ -18,18 +18,18 @@ pub(crate) const MAX_FILES: usize = 20_000;
 
 pub use files::{RenameResult, create_free, rename_entry};
 pub(crate) use files::{copy_paths, inside, untrash, write_creating};
-pub(crate) use history::{History, Job, Reason, Snapshot, Taken, put_back};
+pub(crate) use history::{History, Job, Reason, Snapshot, Taken, first_version, put_back};
 pub use library::{
     ProjectInfo, create_project, free_project_name, list_projects, put_back_project,
     rename_project, trash_project,
 };
 pub(crate) use library::{
-    RestorationProject, guess_main_file, main_candidate, new_project, real_path,
-    restoration_project,
+    RestorationProject, guess_main_file, main_candidate, name_project, new_project, project_folder,
+    real_path, restoration_project,
 };
 pub use opened::{Opening, forget_folder, open_path};
 pub(crate) use opened::{find as find_opened, is_opened};
-pub(crate) use search::replace_in_files;
+pub(crate) use search::{Replacements, replace_in_files};
 pub use search::{SearchGroup, Written, search_project};
 pub use symbols::{Files, scan_facts};
 pub use tree::{TreeNode, file_tree};

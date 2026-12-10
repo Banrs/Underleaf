@@ -1,0 +1,126 @@
+{
+ "header": {
+  "type": "esummary",
+  "version": "0.3"
+ },
+ "result": {
+  "uids": [
+   "43160912",
+   "13054692",
+   "14907713"
+  ],
+  "43160912": {
+   "uid": "43160912",
+   "pubdate": "2026 Sep",
+   "source": "J Genet Eng Biotechnol",
+   "authors": [
+    {
+     "name": "Fargi E",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Tahmasebi MM",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Asadi A",
+     "authtype": "Author",
+     "clusterid": ""
+    }
+   ],
+   "title": "CRISPR/Cas9-based functional genomics and therapeutic approaches to overcome cancer drug resistance.",
+   "fulljournalname": "Journal, genetic engineering & biotechnology",
+   "articleids": [
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "43160912"
+    },
+    {
+     "idtype": "doi",
+     "idtypen": 3,
+     "value": "10.1016/j.jgeb.2026.100847"
+    },
+    {
+     "idtype": "pii",
+     "idtypen": 4,
+     "value": "S1687-157X(26)00191-5"
+    }
+   ]
+  },
+  "13054692": {
+   "uid": "13054692",
+   "pubdate": "1953 Apr 25",
+   "source": "Nature",
+   "authors": [
+    {
+     "name": "WATSON JD",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "CRICK FH",
+     "authtype": "Author",
+     "clusterid": ""
+    }
+   ],
+   "title": "Molecular structure of nucleic acids; a structure for deoxyribose nucleic acid.",
+   "fulljournalname": "Nature",
+   "articleids": [
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "13054692"
+    },
+    {
+     "idtype": "doi",
+     "idtypen": 3,
+     "value": "10.1038/171737a0"
+    }
+   ]
+  },
+  "14907713": {
+   "uid": "14907713",
+   "pubdate": "1951 Nov",
+   "source": "J Biol Chem",
+   "authors": [
+    {
+     "name": "LOWRY OH",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "ROSEBROUGH NJ",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "FARR AL",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "RANDALL RJ",
+     "authtype": "Author",
+     "clusterid": ""
+    }
+   ],
+   "title": "Protein measurement with the Folin phenol reagent.",
+   "fulljournalname": "The Journal of biological chemistry",
+   "articleids": [
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "14907713"
+    },
+    {
+     "idtype": "pii",
+     "idtypen": 4,
+     "value": "S0021-9258(19)52451-6"
+    }
+   ]
+  }
+ }
+}

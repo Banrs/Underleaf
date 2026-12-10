@@ -3,14 +3,18 @@ pub mod cite;
 pub mod diff;
 pub mod facts;
 pub mod logparse;
+pub mod lookup;
 pub mod message;
 pub mod messages;
 pub mod project;
 pub mod protocol;
+pub mod rich;
 pub mod search;
+pub mod submission;
 pub mod synctex;
 pub mod syntax;
 pub mod templates;
+pub mod tidy;
 pub mod utf16;
 pub mod wordmatch;
 

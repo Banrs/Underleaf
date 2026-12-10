@@ -177,6 +177,22 @@ struct EditorTests {
         #expect(!text.canPasteTable)
     }
 
+    @Test func htmlPastesAsLaTeXInOneUndoStep() {
+        let (editor, window) = Self.editor("Say  now")
+        defer { window.close() }
+        let text = editor.textView, board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("<meta charset='utf-8'><b>bold</b> &amp; <i>italic</i>", forType: .html)
+        text.selection = .caret(4)
+        #expect(text.pasteLaTeX(from: board, booktabs: false))
+        let pasted = "Say \\textbf{bold} \\& \\emph{italic}"
+        #expect(text.string == pasted + " now" && text.document.text == text.string)
+        #expect(text.selection == .caret((pasted as NSString).length) && text.undo.undoActionName == "Paste as LaTeX")
+        text.undo.undo()
+        #expect(text.string == "Say  now" && text.document.text == text.string)
+    }
+
     @Test func continuityCamerasImagesComeInAsFiguresThroughTheFigurePath() async throws {
         let (editor, window) = Self.editor("")
         defer { window.close() }

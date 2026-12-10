@@ -340,6 +340,44 @@ pub(crate) fn indexed(kind: Kind, list: Value, page: Paged) -> (String, Value) {
     paged(page, owned_items(list), key, heading, line)
 }
 
+/// The comment threads of the project's files, each with where it is, what it is about, and its entries under it.
+pub(crate) fn comments(files: Value, page: Paged) -> (String, Value) {
+    let threads = owned_items(files).into_iter().flat_map(|mut file| {
+        let name = file["file"].take();
+        owned_items(file["threads"].take())
+            .into_iter()
+            .map(move |mut thread| {
+                thread["file"] = name.clone();
+                thread
+            })
+    });
+    let heading = |total| match total {
+        0 => "No comments.".to_owned(),
+        _ => format!(
+            "{}:",
+            plural(total as u64, "comment thread", "comment threads")
+        ),
+    };
+    let line = |thread: &Value| {
+        let anchor = thread["anchor"].as_u64().unwrap_or_default();
+        let mut text = match str(&thread["about"]) {
+            "" => format!("{}, about line {anchor}", at(thread)),
+            about => format!("{}, about line {anchor}: {about}", at(thread)),
+        };
+        for entry in items(&thread["entries"]) {
+            let kind = str(&entry["kind"]).to_uppercase();
+            let by = match (entry["author"].as_str(), entry["date"].as_str()) {
+                (Some(author), Some(date)) => format!(" {author}, {date}"),
+                (None, Some(date)) => format!(" {date}"),
+                _ => String::new(),
+            };
+            let _ = write!(text, "\n  {kind}{by}: {}", str(&entry["text"]));
+        }
+        text
+    };
+    paged(page, threads.collect(), "threads", heading, line)
+}
+
 pub(crate) fn outline(outline: &Value) -> String {
     let headings = items(&outline["headings"]);
     let words = outline["words"].as_u64().unwrap_or_default();
@@ -446,8 +484,12 @@ pub(crate) enum Change {
     Write,
     Edit,
     Rename(Kind, String, String),
+    Merge(String, String),
     Replace(String, String),
     Restore(String),
+    Commented(String, u32),
+    Replied(String, u32),
+    Resolved(String, u32),
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -487,6 +529,10 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
                 files_written(written)
             )
         }
+        Change::Merge(remove, keep) => format!(
+            "Took out “{remove}” and cited “{keep}” in its place, in {}.",
+            files_written(written)
+        ),
         Change::Replace(query, _) if written.is_empty() => {
             return format!("Nothing matches “{query}”, so nothing changed.");
         }
@@ -497,6 +543,11 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
         ),
         Change::Restore(id) if written.is_empty() => {
             return format!("The files are already as version {id} has them, so nothing changed.");
+        }
+        Change::Commented(path, line) => format!("Added a comment above line {line} of {path}."),
+        Change::Replied(path, line) => format!("Replied to the comment at {path}:{line}."),
+        Change::Resolved(path, line) => {
+            format!("Resolved the comment at {path}:{line}, taking its lines out.")
         }
         Change::Restore(id) => {
             let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();
@@ -525,6 +576,134 @@ pub(crate) fn reference(added: &Value) -> String {
         edits => format!(
             "Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.\n{}",
             before(edits)
+        ),
+    }
+}
+
+/// What tidying the bibliography would change, one finding a line with its fix.
+pub(crate) fn tidied(findings: Value, page: Paged) -> (String, Value) {
+    let heading = |total| match total {
+        0 => "The bibliography has nothing to tidy.".to_owned(),
+        _ => format!(
+            "{} in the bibliography. Nothing changes until a fix is passed to `apply_bibliography_fix`:",
+            plural(total as u64, "finding", "findings")
+        ),
+    };
+    let line = |finding: &Value| {
+        let fix = &finding["fix"];
+        let value = &fix["value"];
+        let does = match str(&fix["type"]) {
+            "merge" => format!(
+                "takes out “{}” and cites “{}” in its place",
+                str(&value["remove"]),
+                str(&value["keep"])
+            ),
+            "rename" => format!("renames it “{}”", str(&value["to"])),
+            _ => return format!("{}: {}", at(finding), str(&finding["message"]["text"])),
+        };
+        format!(
+            "{}: {} Fix {fix}: {does}.",
+            at(finding),
+            str(&finding["message"]["text"])
+        )
+    };
+    paged(page, owned_items(findings), "findings", heading, line)
+}
+
+/// What importing a library added, under which keys, and what it left out as there already.
+pub(crate) fn references_imported(path: &str, imported: &Value) -> String {
+    let file = str(&imported["file"]);
+    let listed = |key: &str, line: &dyn Fn(&Value) -> String| {
+        let all = items(&imported[key]);
+        let mut listed: Vec<String> = all.iter().take(FILES_NAMED).map(line).collect();
+        if all.len() > FILES_NAMED {
+            listed.push(format!("{} more", all.len() - FILES_NAMED));
+        }
+        (all.len() as u64, and(&listed))
+    };
+    let mut text = match listed("added", &|key| str(key).to_owned()) {
+        (0, _) => format!("Added nothing from {path}."),
+        (added, keys) => format!(
+            "Added {} to {file}, to cite by these keys: {keys}.",
+            plural(added, "reference", "references")
+        ),
+    };
+    let became = |renamed: &Value| format!("{} to {}", str(&renamed["from"]), str(&renamed["to"]));
+    if let (1.., renamed) = listed("renamed", &became) {
+        let _ = write!(
+            text,
+            "\nKeys the bibliography used already were changed: {renamed}."
+        );
+    }
+    let had = |had: &Value| format!("{} as {}", str(&had["key"]), str(&had["inBibliography"]));
+    if let (skipped @ 1.., had) = listed("skipped", &had) {
+        let _ = write!(
+            text,
+            "\n{file} has {skipped} of them already, under its own keys: {had}."
+        );
+    }
+    if !imported["edits"].is_null() {
+        let _ = write!(text, "\n{}", before(&imported["edits"]));
+    }
+    text
+}
+
+/// The references found, one a line, with the key of those the bibliography has already.
+pub(crate) fn found(query: &str, found: &Value) -> String {
+    let found = items(found);
+    if found.is_empty() {
+        return format!(
+            "Nothing was found for “{query}”. Try fewer words, or the title as it is written."
+        );
+    }
+    let line = |found: &Value| {
+        let authors: Vec<String> = (items(&found["authors"]).iter())
+            .map(|author| str(author).to_owned())
+            .collect();
+        let authors = match authors.as_slice() {
+            [first, _, _, _, ..] => format!("{first} et al."),
+            authors => and(authors),
+        };
+        let parts = [
+            Some(format!("“{}”", str(&found["title"]))),
+            Some(authors).filter(|authors| !authors.is_empty()),
+            found["year"].as_u64().map(|year| year.to_string()),
+            found["venue"].as_str().map(str::to_owned),
+            Some(format!("DOI {}", str(&found["id"]))),
+            (found["inBibliography"].as_str())
+                .map(|key| format!("in the bibliography already, as “{key}”")),
+        ];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        format!("\n- {}", parts.join(" · "))
+    };
+    let lines: String = found.iter().map(line).collect();
+    format!(
+        "{} for “{query}” in Crossref and PubMed. Add the one meant with `add_reference` and its DOI:{lines}",
+        plural(found.len() as u64, "match", "matches")
+    )
+}
+
+/// What a paper's PDF gives to look it up by.
+pub(crate) fn in_pdf(path: &str, found: &Value) -> String {
+    let id = found["id"].as_str();
+    let kind = match id {
+        Some(id) if id.starts_with("10.") => "the DOI",
+        _ => "the arXiv identifier",
+    };
+    let title = found["title"].as_str().map(|title| format!("“{title}”"));
+    match (id, title) {
+        (Some(id), Some(title)) => format!(
+            "{path} gives {kind} {id} and the title {title}. Add it with `add_reference` and {id}."
+        ),
+        (Some(id), None) => {
+            format!("{path} gives {kind} {id}. Add it with `add_reference` and {id}.")
+        }
+        (None, Some(title)) => format!(
+            "{path} gives no DOI or arXiv identifier, but its title is {title}: find it with `find_reference`."
+        ),
+        (None, None) => format!(
+            "{path} gives no DOI or arXiv identifier, and no title in its metadata. Find it with `find_reference` and \
+             the title and authors its first page shows."
         ),
     }
 }
@@ -772,6 +951,94 @@ pub(crate) fn exported(dest: &str, for_arxiv: bool) -> String {
     format!("Wrote the project to {dest}{arxiv}.")
 }
 
+pub(crate) fn exported_docx(path: &str, warnings: &Value) -> String {
+    let wrote = format!("Wrote the project to {path} as a Word file.");
+    let warnings = warnings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let listed: Vec<String> = warnings.map(|warning| format!("\n- {warning}")).collect();
+    match listed.is_empty() {
+        true => wrote,
+        false => format!(
+            "{wrote} What Pandoc said didn't convert:{}",
+            listed.concat()
+        ),
+    }
+}
+
+pub(crate) fn exported_submission(path: &str, anonymous: bool, exported: &Value) -> String {
+    let files: Vec<String> = items(&exported["files"])
+        .iter()
+        .map(|f| str(f).to_owned())
+        .collect();
+    let mut text = format!(
+        "Wrote a copy for submission to {path}, holding {}.",
+        and(&files)
+    );
+    for warning in items(&exported["warnings"]) {
+        let _ = write!(text, "\n- {}", str(&warning["text"]));
+    }
+    let findings = items(&exported["findings"]);
+    if anonymous && findings.is_empty() {
+        text.push_str("\nNothing found gives the authors away.");
+    } else if anonymous {
+        text.push_str("\nWhat gives the authors away, to change in the project before sending it:");
+        for finding in findings {
+            let _ = write!(
+                text,
+                "\n{}: {}",
+                at(finding),
+                str(&finding["message"]["text"])
+            );
+        }
+    }
+    text
+}
+
+pub(crate) fn changes_pdf(version: &str, path: &str, made: &Value) -> String {
+    if made["written"] == true {
+        return format!(
+            "Wrote what changed since version {version} to {path}, marked up by latexdiff."
+        );
+    }
+    let mut text = "No PDF was written:".to_owned();
+    for issue in items(&made["issues"]) {
+        let fix = &issue["fix"];
+        let fix = match fix["id"].as_str() {
+            Some("shellEscape") => {
+                " [fix: shell escape, which only the person can turn on]".to_owned()
+            }
+            Some(id) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
+            None => String::new(),
+        };
+        let _ = write!(text, "\n- {}{fix}", str(&issue["message"]["text"]));
+    }
+    text
+}
+
+/// What an import left out, each with how many times.
+pub(crate) fn left_out(left_out: &[Value]) -> String {
+    let check = "Read `main.tex` and compile to check the rest.";
+    if left_out.is_empty() {
+        return format!("Nothing was left out of the conversion. {check}");
+    }
+    let listed: Vec<String> = (left_out.iter())
+        .map(|left| {
+            format!(
+                "- {} ({})",
+                left["what"].as_str().unwrap_or_default(),
+                left["count"]
+            )
+        })
+        .collect();
+    format!(
+        "Left out of the conversion:\n{}\n{check}",
+        listed.join("\n")
+    )
+}
+
 /// A time in milliseconds since 1970 as a UTC date and time, to the minute.
 fn utc(ms: i64) -> String {
     let (days, minute) = (
@@ -901,6 +1168,37 @@ mod tests {
     }
 
     #[test]
+    fn a_submission_says_what_it_holds_what_to_see_to_and_what_gives_the_authors_away() {
+        let exported = json!({
+            "files": ["main.tex", "refs.bib"],
+            "warnings": [{ "text": "The last build left no .bbl." }],
+            "findings": [{ "file": "main.tex", "line": 3, "message": { "text": "\\author names the authors." } }],
+        });
+        assert_eq!(
+            exported_submission("/tmp/s.zip", true, &exported),
+            "Wrote a copy for submission to /tmp/s.zip, holding main.tex and refs.bib.\n- The last build left no \
+             .bbl.\nWhat gives the authors away, to change in the project before sending it:\nmain.tex:3: \\author \
+             names the authors."
+        );
+    }
+
+    #[test]
+    fn a_pdf_of_what_changed_that_wasnt_written_gives_why_and_its_fixes() {
+        let made = json!({ "written": false, "issues": [
+            { "message": { "text": "latexdiff isn’t installed." }, "fix": { "id": "install:latexdiff.pl", "title": "Install" } },
+        ] });
+        assert_eq!(
+            changes_pdf("3", "/tmp/c.pdf", &made),
+            "No PDF was written:\n- latexdiff isn’t installed. [fix: apply_fix install:latexdiff.pl, “Install”]"
+        );
+        let made = json!({ "written": true, "issues": [] });
+        assert!(
+            changes_pdf("3", "/tmp/c.pdf", &made)
+                .starts_with("Wrote what changed since version 3 to /tmp/c.pdf")
+        );
+    }
+
+    #[test]
     fn a_file_is_numbered_from_its_first_line_and_says_what_follows() {
         let read = json!({ "path": "a.tex", "lines": 12, "from": 9, "to": 10, "text": "x\ny\n", "unsaved": true });
         assert_eq!(
@@ -924,6 +1222,80 @@ mod tests {
             versions(list, Paged::FIRST).0,
             "2 versions, newest first:\n2: 2026-12-10 10:53 UTC, “Draft”; no files changed\n1: 2026-12-10 09:49 UTC, \
              Before an Agent’s Edits; changed a.tex, added b.tex"
+        );
+    }
+
+    #[test]
+    fn references_found_read_one_a_line_with_the_key_of_those_cited() {
+        let list = json!([
+            {
+                "id": "10.1038/171737a0", "title": "Molecular Structure of Nucleic Acids",
+                "authors": ["J. D. Watson", "F. H. C. Crick"], "year": 1953, "venue": "Nature",
+                "source": "crossref", "inBibliography": "watson",
+            },
+            {
+                "id": "10.1103/x", "title": "Observation", "authors": ["A", "B", "C", "D"], "year": null,
+                "venue": null, "source": "pubmed", "inBibliography": null,
+            },
+        ]);
+        assert_eq!(
+            found("dna", &list),
+            "2 matches for “dna” in Crossref and PubMed. Add the one meant with `add_reference` and its DOI:\n\
+             - “Molecular Structure of Nucleic Acids” · J. D. Watson and F. H. C. Crick · 1953 · Nature · DOI \
+             10.1038/171737a0 · in the bibliography already, as “watson”\n- “Observation” · A et al. · DOI 10.1103/x"
+        );
+        assert!(found("dna", &json!([])).starts_with("Nothing was found for “dna”."));
+    }
+
+    #[test]
+    fn findings_read_one_a_line_with_what_each_fix_does() {
+        let list = json!([
+            {
+                "kind": "duplicate", "key": "b", "file": "refs.bib", "line": 4,
+                "message": { "text": "“b” is the same work as “a”, on line 1 of refs.bib." },
+                "fix": { "type": "merge", "value": { "remove": "b", "keep": "a" } },
+            },
+            {
+                "kind": "neverCited", "key": "c", "file": "refs.bib", "line": 9,
+                "message": { "text": "“c” is never cited." }, "fix": null,
+            },
+        ]);
+        assert_eq!(
+            tidied(list, Paged::FIRST).0,
+            "2 findings in the bibliography. Nothing changes until a fix is passed to `apply_bibliography_fix`:\n\
+             refs.bib:4: “b” is the same work as “a”, on line 1 of refs.bib. Fix \
+             {\"type\":\"merge\",\"value\":{\"remove\":\"b\",\"keep\":\"a\"}}: takes out “b” and cites “a” in its \
+             place.\nrefs.bib:9: “c” is never cited."
+        );
+    }
+
+    #[test]
+    fn an_import_says_what_it_added_under_which_keys_and_what_was_there() {
+        let imported = json!({
+            "file": "refs.bib", "added": ["knuth1984a"], "edits": null,
+            "renamed": [{ "from": "knuth1984", "to": "knuth1984a" }],
+            "skipped": [{ "key": "w", "inBibliography": "watson" }],
+        });
+        assert_eq!(
+            references_imported("/lib.ris", &imported),
+            "Added 1 reference to refs.bib, to cite by these keys: knuth1984a.\nKeys the bibliography used \
+             already were changed: knuth1984 to knuth1984a.\nrefs.bib has 1 of them already, under its own keys: \
+             w as watson."
+        );
+    }
+
+    #[test]
+    fn a_pdf_says_what_to_add_or_find_it_by() {
+        let both = json!({ "id": "2106.01234", "title": "A Paper" });
+        assert_eq!(
+            in_pdf("/p.pdf", &both),
+            "/p.pdf gives the arXiv identifier 2106.01234 and the title “A Paper”. Add it with `add_reference` and \
+             2106.01234."
+        );
+        let titled = json!({ "id": null, "title": "A Paper" });
+        assert_eq!(
+            in_pdf("/p.pdf", &titled),
+            "/p.pdf gives no DOI or arXiv identifier, but its title is “A Paper”: find it with `find_reference`."
         );
     }
 

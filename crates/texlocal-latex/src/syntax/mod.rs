@@ -1,10 +1,13 @@
 mod call;
 pub mod catalog;
+pub mod comments;
 mod complete;
 mod edit;
 mod folds;
+mod grid;
 pub(crate) mod headings;
 mod highlight;
+mod paste;
 mod preview;
 pub(crate) mod prose;
 mod render;
@@ -14,7 +17,7 @@ mod snippet;
 mod stack;
 mod style;
 mod sync;
-mod table;
+pub(crate) mod table;
 mod typing;
 
 use std::sync::Arc;
@@ -297,7 +300,7 @@ fn comment_start(line: &[u16]) -> usize {
 
 const NAME: usize = 64;
 
-const INDENT: &str = "  ";
+pub(crate) const INDENT: &str = "  ";
 
 fn ascii<'a>(units: &[u16], buf: &'a mut [u8; NAME]) -> &'a str {
     if units.len() > buf.len() || units.iter().any(|&u| u > 0x7f) {

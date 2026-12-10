@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -10,6 +11,7 @@ use texlocal_latex::diff::{DiffLine, compare, edit_to};
 use super::actor::{Actor, Core, Timer};
 use super::edits::{DocumentEdits, ProjectEdits};
 use super::{Msg, Pending};
+use crate::changes::{self, ChangesMade};
 use crate::messages;
 use crate::paths::{Project, RelPath};
 use crate::projects::{self, History, Reason, Snapshot, Taken, Written};
@@ -19,7 +21,7 @@ pub(super) type Then<T> =
     Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T, CoreError> + Send>;
 
 impl Core {
-    fn off_thread<T: 'static>(
+    pub(super) fn off_thread<T: 'static>(
         &self,
         job: impl FnOnce(&History) -> T + Send + 'static,
         done: impl FnOnce(Option<T>) + Send + 'static,
@@ -134,6 +136,31 @@ impl Actor {
             ))
         };
         self.beside(compared, reply);
+    }
+
+    /// Makes a PDF of what changed since version `from` and moves it to `to`, over a file there only if `replace`.
+    pub fn changes_pdf(
+        &mut self,
+        from: String,
+        to: PathBuf,
+        replace: bool,
+        reply: Pending<ChangesMade>,
+    ) {
+        if let Err(err) = self.docs.save_first(&mut self.core) {
+            return reply.send(Err(err));
+        }
+        let (service, project) = (Arc::clone(&self.core.service), self.core.project.clone());
+        let (owner, runtime) = (self.core.children, tokio::runtime::Handle::current());
+        let old = move |history: &History| history.files(&from, |_| true);
+        self.core.off_thread(old, move |old| {
+            runtime.spawn(async move {
+                let made = match old.unwrap_or_else(|| Err(super::gone())) {
+                    Ok(old) => changes::pdf(&service, owner, &project, old, &to, replace).await,
+                    Err(err) => Err(err),
+                };
+                reply.send(made);
+            });
+        });
     }
 
     fn then_on_actor<U: Send + 'static, T: Serialize + 'static>(

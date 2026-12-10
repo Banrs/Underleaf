@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 
 use schemars::JsonSchema;
@@ -10,8 +11,10 @@ use texlocal_latex::templates::ProjectTemplate;
 use tokio::sync::oneshot;
 
 use crate::agents::{AgentAccess, AgentAnswer, Agents, AgentsState};
+use crate::convert::{self, ImportedDocument};
 use crate::events::{Log, LogLevel, Said, Sent};
 use crate::messages;
+use crate::pandoc::{self, PandocStatus};
 use crate::paths::Project;
 use crate::process::Processes;
 use crate::projects::{self, History, Job, Opening, ProjectInfo, RestorationProject};
@@ -19,7 +22,7 @@ use crate::protocol::requests;
 use crate::settings::{AppSettings, Engine};
 use crate::tex::{self, TexStatus};
 use crate::texpresso;
-use crate::{CoreError, import, lock, tinytex};
+use crate::{CoreError, git, import, lock, tinytex};
 
 pub struct Service {
     pub(crate) data_dir: PathBuf,
@@ -34,6 +37,8 @@ pub struct Service {
     pub(crate) hub: OnceLock<mpsc::Sender<Said>>,
     sent: Mutex<Sent<LibrarySection>>,
     pub(crate) agents: Agents,
+    zotero_port: AtomicU16,
+    git_config: OnceLock<PathBuf>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -71,11 +76,17 @@ requests! {
             let status = service.status().await;
             installed.map(|()| status)
         },
+        CheckPandoc {} -> Option<PandocStatus> = Ok(pandoc::found(service).await.ok()),
+        InstallPandoc {} -> PandocStatus = pandoc::install(service).await,
         ReloadProjects {} -> () = service.publish_projects(),
         FindRestorationProject { id: String } -> Option<RestorationProject>
             = projects::restoration_project(service, &id),
         CreateProject { name: String, template: ProjectTemplate, engine: Option<Engine> } -> ProjectInfo
             = service.relisted(projects::create_project(service, &name, template, engine)),
+        ImportDocument { path: PathBuf } -> ImportedDocument
+            = service.relisted(convert::import(service, &path).await),
+        CloneProject { url: String, name: Option<String> } -> ProjectInfo
+            = service.relisted(git::clone(service, &url, name).await),
         DuplicateProject { id: String, name: String } -> ProjectInfo
             = service.relisted(import::duplicate_project(service, &id, &name)),
         FreeProjectName {} -> String = projects::free_project_name(&service.data_dir),
@@ -121,7 +132,28 @@ impl Service {
             hub: OnceLock::new(),
             sent: Mutex::default(),
             agents,
+            zotero_port: AtomicU16::new(23119),
+            git_config: OnceLock::new(),
         }
+    }
+
+    /// Asks Zotero at another port of the loopback, where a test's server stands in for it.
+    pub fn ask_zotero_at(&self, port: u16) {
+        self.zotero_port.store(port, Ordering::Relaxed);
+    }
+
+    /// Runs git with `file` as the person's own config and without the system's, where a test's stands in for them.
+    pub fn use_git_config(&self, file: PathBuf) {
+        let _ = self.git_config.set(file);
+    }
+
+    pub(crate) fn git_config(&self) -> Option<PathBuf> {
+        self.git_config.get().cloned()
+    }
+
+    pub(crate) fn zotero(&self) -> String {
+        let port = self.zotero_port.load(Ordering::Relaxed);
+        format!("http://127.0.0.1:{port}")
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectInfo>, CoreError> {

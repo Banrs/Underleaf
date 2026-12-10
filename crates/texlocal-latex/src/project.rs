@@ -9,6 +9,7 @@ use crate::facts::{Facts, Heading, Input, Kind, Named, Slip};
 use crate::logparse::{LogItem, Severity, Topic};
 use crate::message::Message;
 use crate::messages;
+use crate::syntax::comments::Thread;
 use crate::syntax::{Installed, SymbolKind, Symbols, headings};
 
 #[derive(Default)]
@@ -126,7 +127,7 @@ pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis
     }
 }
 
-const INPUT_DEPTH: usize = 15;
+pub(crate) const INPUT_DEPTH: usize = 15;
 
 fn literal(name: &str) -> bool {
     !name.is_empty() && !name.contains(['\\', '#'])
@@ -410,6 +411,33 @@ pub fn index(scan: &Scan, kind: SymbolKind) -> Vec<Indexed> {
         }
     }
     names.into_values().collect()
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct FileThreads {
+    pub file: String,
+    pub threads: Vec<Thread>,
+}
+
+/// The comment threads of every source file that has any. As for the index, every file is read, not only those the
+/// main file reaches.
+pub fn threads(facts: &BTreeMap<String, Arc<Facts>>) -> Vec<FileThreads> {
+    let files = facts.iter().filter(|(_, facts)| !facts.threads.is_empty());
+    let files = files.map(|(file, facts)| FileThreads {
+        file: file.clone(),
+        threads: facts.threads.clone(),
+    });
+    files.collect()
+}
+
+/// Every citation key the project's sources cite, `*` among them when one cites every entry.
+pub fn cited(scan: &Scan) -> HashSet<String> {
+    let uses = scan
+        .facts
+        .values()
+        .flat_map(|facts| read(facts, &facts.uses));
+    let cited = uses.filter(|used| used.kind == SymbolKind::Citation);
+    cited.map(|used| used.name.clone()).collect()
 }
 
 fn indexed<'a, 'n>(names: &'a mut BTreeMap<&'n str, Indexed>, name: &'n str) -> &'a mut Indexed {

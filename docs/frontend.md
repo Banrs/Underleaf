@@ -77,8 +77,8 @@ graphemes; core offsets and columns use UTF-16. `SourceTextView+Editing.swift`, 
 `NSTextStorage` and the core's `TlSource` hold the same text; `SourceDocument.swift` owns the core handle. Typing asks
 `TypeText`, `DeleteBackward` or `InsertNewline` first. Storage changes pass through `EditSync.swift` to
 `tl_source_edit`; mirrors such as the other environment name follow the change, outside composition. Selections and
-composition state reach the source too. Multiple edits and undo take one TextKit pass; `PasteTable` places a pasted
-spreadsheet table in the core.
+composition state reach the source too. Multiple edits and undo take one TextKit pass; `PasteTable` and `PasteRich`
+place a pasted spreadsheet table or rich text as LaTeX in the core.
 
 `SourceTextView+Colours.swift` sets rendering attributes from core highlights and `Colors.swift`'s inks, compares shown
 fragments' runs and redraws changed ones; offscreen fragments are validated when shown. `+Viewport.swift` copies

@@ -29,3 +29,110 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   with TeXLocal in front and behind, and with the project's window already open.
 - Measure an autosave's history work on the 400-page book (`tools/perf-book.py`) and on a large project; the working
   record is compared only where files changed, but `files_now` still walks the tree on a change to it.
+- Edit › Paste as LaTeX (roadmap step 2) from Word, Safari, Chrome, Google Docs, Pages and TextEdit: which of HTML, RTF
+  and plain text each puts on the pasteboard, and that the emphasis, lists, links and tables come in. The item is
+  enabled with anything on the pasteboard in an editable LaTeX file and not otherwise, and a paste is one undo step,
+  Paste as LaTeX.
+- Import (roadmap step 2, core built): Open takes the formats Pandoc reads as well as folders, `.tex` and `.zip`, and
+  sends `ImportDocument`; `.tex` still opens where it is. When it answers that Pandoc is missing, offer
+  `InstallPandoc` (as TinyTeX is offered) and try again; `CheckPandoc` says whether one is found. After an import,
+  show the left-out list (`leftOut`: what and how many) with the new project. An old `.doc` goes through textutil in
+  the core: check it on a real `.doc`. Acceptance: a real Word file with equations, footnotes, images and Zotero
+  citations imports, compiles, and lists what it left out.
+- File › Export as Word…: a save panel for a `.docx` beside Export as Zip…, sending `ExportDocx`; offer
+  `InstallPandoc` when Pandoc is missing, and show the answer's `warnings` (what didn't convert) when there are any.
+  Open the result in Word or Pages: headings, citations and the bibliography, footnotes, equations and figures.
+- References (roadmap step 3, core built): the Citation from DOI or arXiv… field also takes a title or authors' names.
+  When it isn't a DOI or arXiv identifier, send `FindReferences` and list the matches (title, authors, year, venue),
+  marking with its key one the bibliography has already (`inBibliography`); choosing a match sends `AddReference` with
+  its `id`, a DOI. A PDF dropped on the editor or the bibliography sends `ReferenceInPdf`, then `AddReference` with the
+  `id` it gives, else `FindReferences` with its `title`, else says nothing was found. Agree the pictures first.
+- `ReferenceInPdf` with PDFKit (`sys/macos.rs`), which no session has run; the Mac CI runs only the hand-written PDF.
+  Check its text and title on real papers: a two-column paper, an arXiv preprint (whose sideways stamp must come out
+  as `arXiv:…` on one line), a journal PDF with its DOI on the first page, and a scanned PDF with no text, which should
+  answer with only its title, or nothing. `objc2-pdf-kit`, and `dispatch2`, which came with it, are Zlib, Apache-2.0
+  or MIT, all of which `deny.toml` allows; run `cargo deny check` on the Mac, which the container didn't have.
+- Tidy Bibliography (roadmap step 3, core built): a command that sends `TidyBibliography` and lists its findings by
+  file and line, each finding's message with its fix, if any, as a change to accept (`ApplyTidyFix`, with a version
+  before it). Nothing is written until one is accepted; a refused fix means the bibliography changed, so tidy again.
+- Importing references (roadmap step 3, core built): a `.ris`, EndNote `.xml`, CSL `.json` or `.bib` chosen by Open or
+  dropped on the bibliography sends `ImportReferences` with its full path, then says which keys were added, which were
+  renamed (`renamed`) and which were there already (`skipped`, with `inBibliography`). Offer `InstallPandoc` when it
+  answers that Pandoc is missing. Try it on exports from Zotero, Mendeley and EndNote.
+- Zotero (roadmap step 3, core built, never run against a real Zotero): the request shapes come from Zotero's
+  `server_localAPI.js` and `server.js` and Better BibTeX's `json-rpc.ts`, and the tests answer with JSON written from
+  them. Check each against Zotero 7, with Better BibTeX and without, and save the real answers as the fixtures:
+  - `curl -H 'Zotero-API-Version: 3' 'http://127.0.0.1:23119/api/users/0/items?q=attention&qmode=titleCreatorYear&itemType=-attachment&itemType=-note&limit=12&format=json'`
+    (`FindInZotero`): an array of items, each with `key` and `data` (`title`, `creators`, `date`,
+    `publicationTitle`, `proceedingsTitle`, `bookTitle`, `publisher`).
+  - `curl -H 'Zotero-API-Version: 3' 'http://127.0.0.1:23119/api/users/0/items/<itemKey>?format=bibtex'` (Zotero's own
+    BibTeX, when Better BibTeX doesn't answer or doesn't key the item).
+  - `curl -H 'Zotero-API-Version: 3' -H 'Content-Type: application/json' --data-binary '{"jsonrpc":"2.0","method":"item.citationkey","params":[["<itemKey>"]],"id":1}' http://127.0.0.1:23119/better-bibtex/json-rpc`,
+    then `--data-binary '{"jsonrpc":"2.0","method":"item.export","params":[["<citekey>"],"bibtex"],"id":1}'` to the
+    same URL: the result is the entry under Better BibTeX's key, which `AddReference` keeps. That a bare item key
+    means My Library, and that `"bibtex"` names Better BibTeX's translator, are read from its source.
+  - The three errors: Zotero closed (`zotero_not_running`); "Allow other applications on this computer to communicate
+    with Zotero" off (403, `zotero_not_allowed`); Zotero 6, which has no `/api/` (404, `zotero_too_old`).
+  - The app: a citation picker that sends `FindInZotero` as the person types and lists the matches as
+    `FindReferences`' are, marking those in the bibliography; choosing one sends `AddReference` with its `zotero:` id.
+    Better BibTeX's own picker (CAYW) would be the app's to call. Agree the pictures first.
+  - Open: how a `.bib` that Zotero or Better BibTeX exports automatically is marked, so TeXLocal never writes to it.
+    Better BibTeX's JSON-RPC has an `autoexport` namespace that may list them; check what it gives, then make
+    `AddReference` and `ImportReferences` refuse such a file or choose another.
+- DBLP isn't asked yet: from the container, dblp.org's search, its mirrors and its `.bib` records all answered with
+  its bot check (HTTP 202 and a page asking for JavaScript), whatever the user agent. Try
+  `curl 'https://dblp.org/search/publ/api?q=attention&format=json&h=8'` from a Mac; if it answers JSON, save it as a
+  fixture and add DBLP to the search.
+- Comments in the source (roadmap step 8, core built). The core reads threads (`Threads` for the open document, the
+  `comments` section for the project) and makes each change as one edit (`AddComment`, `ReplyComment`,
+  `ResolveComment`, `CommentAsTodo`); the app still needs, each from a picture agreed first:
+  - Threads drawn in the margin beside their anchor line, each entry with its author and date, following the text as
+    it scrolls and wraps.
+  - The comment lines themselves: hidden, dimmed or left as they are, which is a picture to agree.
+  - Adding, replying and resolving from the margin and from the menu, signed with the person's name: the system's full
+    user name, changeable in Settings, with today's local date.
+  - A list of the project's comments, by file, from the `comments` section; choosing one shows its line.
+  - Switching a thread to `todonotes`, with a word that the document needs `\usepackage{todonotes}`.
+- A PDF of what changed (roadmap step 6, core built): File › Export › Changes Since a Version…, choosing the version
+  from History's list, then a save panel for a `.pdf`, sending `ChangesPdf` (`from`, the version's id, and `to`). When
+  `written` is false, show the `issues`: the first says in words why, and one with a fix (`latexdiff` missing offers
+  `install:latexdiff.pl`) gets an Install button that sends `ApplyFix` and then tries again. Try it on a real revision,
+  with a changed table and equation.
+- A copy for a journal (roadmap step 6, core built): File › Export › Export for Submission…, a save panel for a `.zip`
+  with an Anonymous checkbox, sending `ExportSubmission` (`dest`, `anonymous`). Show the answer's `warnings` (no
+  `.bbl`: compile first; an input left as it is) and, for an anonymous one, its `findings` by file and line, each
+  opening its line. The zip is written either way. Agree the picture first.
+- A grid for tables (roadmap step 4, core built). With the caret in a table, `TableAt` gives its columns (alignment,
+  any width, the spec as written), rules between them, rows with their cells (text and range, `\multicolumn` span) and
+  what lies between rows; `refused` says why a table stays as source, and the app then shows the source as it is.
+  Each edit is one change: `SetTableCell`, `InsertTableRow`, `DeleteTableRow`, `InsertTableColumn`,
+  `DeleteTableColumn`, `AlignTableColumn` (a `p{}` column loses its width) and `NextTableCell` for Tab and ⇧Tab. The
+  grid's look over the source, and how it opens and closes, are pictures to agree on screen first. Try it on tables
+  from real papers: booktabs, ruled, spanned, `tabularx` and `longtable`.
+- Git (roadmap step 5, core built). The core answers `GitStatus` with a `GitState`: whether the project is in a
+  repository (`inside` names a larger one it is in), the branch, upstream, `ahead` and `behind`, each changed file's
+  staged and unstaged change (`from` for a rename), `merging`, and the remote's URL without credentials. `GitDiff`
+  gives History's `DiffLine`s and refuses a binary file or one over 1 MB with a message. `GitStage`, `GitUnstage`,
+  `GitDiscard`, `GitInit`, `GitPull` and `GitAbortMerge` answer with the new state, `GitCommit` with the commit's
+  short id, and the library's `CloneProject` (`url`, optional `name`) with the new project. Nothing publishes the
+  state: ask again when the panel shows, after a save and after each request. Each of these is a picture to agree:
+  - The panel: the files by staged and not, stage and unstage, discard (it says History keeps a version), a message
+    and Commit, Pull and Push with ahead and behind, the branch and the remote, and Initialize for a project that isn't
+    a repository. Errors come with their message: `nothing_staged`, `git_no_identity` (naming `git config --global`),
+    `push_rejected` (pull first), `no_upstream`, `git_runs_a_program` (the repository's own config names a program).
+  - Conflicts in the editor: after a pull answers with `merging` and `conflicted` files, the markers in each file
+    drawn as the two sides to choose between; `GitStage` marks a file resolved, `GitCommit` concludes the merge and
+    `GitAbortMerge` restores the files.
+  - The Keychain token and Overleaf's sign-in. Overleaf's Git URLs are plain https, its user `git` and its password a
+    token from Overleaf's account settings. The core runs git with the person's own credential helper and answers
+    `git_sign_in` when git had nothing to sign in with. On a Mac that helper is `git-credential-osxkeychain`, which
+    reads internet passwords from the login Keychain, so the app could save the token there (server
+    `git.overleaf.com`, protocol https, account `git`) and the core would need nothing more; check that on a Mac. If
+    not, a request that runs `git credential approve` with the token on its input, or a helper of TeXLocal's own given
+    with `-c credential.helper=`, keeps it out of the URL and the repository's config.
+  - Cloning from the Home window: a URL field beside New Project and Open, sending `CloneProject`, then opening the
+    project as any other.
+  - What an agent changed shown as a diff: `CompareVersion` from its "Before an Agent’s Edits" version, or `GitDiff`
+    in a repository.
+  - On a Mac without the command line tools, `GitStatus` answers `no_git` and no install dialog appears; with them,
+    `/usr/bin/git` is used.

@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::FileKind;
 use texlocal_latex::message::Message;
-use texlocal_latex::project::Analysis;
+use texlocal_latex::project::{Analysis, FileThreads};
 
 use super::actor::Actor;
 use super::build::{BuildState, ShownPdf};
@@ -20,6 +20,7 @@ pub(crate) enum SessionSection {
     Documents(Vec<DocumentState>),
     OpenFile(Option<OpenFile>),
     Outline(Option<Analysis>),
+    Comments(Vec<FileThreads>),
     Build(BuildState),
     BuildLog(String),
     ShownPdf(ShownPdf),
@@ -71,6 +72,7 @@ impl Actor {
         self.show_tree(tree);
         self.docs.publish(&mut self.core);
         self.core.publish(SessionSection::Outline(None));
+        self.core.publish(SessionSection::Comments(Vec::new()));
         self.builds.publish(&mut self.core, &self.docs);
         self.core.publish(SessionSection::BuildLog(String::new()));
         self.core.publish_pdf();

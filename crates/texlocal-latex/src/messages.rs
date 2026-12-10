@@ -46,4 +46,31 @@ crate::messages! {
     no_label(name) = "No label “{name}” is defined.";
     no_citation(name) = "No citation “{name}” is defined.";
     no_file(name) = "No file “{name}” is in the project.";
+    table_columns_unread(text) = "The grid can't read the columns {text} sets out, so this table stays as source.";
+    table_row_too_long(row, columns) = "Row {row} has more cells than the table's {columns} columns, so this table stays as source.";
+    table_multirow = r"\multirow joins cells across rows, which the grid can't show, so this table stays as source.";
+    table_rows_made(command) = r"\{command} makes or marks rows the grid can't see, so this table stays as source.";
+    table_unbalanced = "A brace or environment in this table isn't closed inside it, so the grid can't tell where its cells end.";
+
+    same_work(key, kept, line, file) = "“{key}” is the same work as “{kept}”, on line {line} of {file}.";
+    missing_fields(kind, key, fields) = "The @{kind} “{key}” has no {fields}.";
+    missing_fields_doi(kind, key, fields, doi) = "The @{kind} “{key}” has no {fields}. Looking up its DOI, {doi}, gives what is missing.";
+    key_unlike_most(key, like) = "“{key}” isn’t written like most keys here, such as “{like}”.";
+    never_cited(key) = "“{key}” is never cited.";
+    not_same_work(remove, keep) = "“{remove}” and “{keep}” aren’t the same work, so nothing was merged. Tidy the bibliography again to see what it proposes now.";
+
+    authors_named = r"\author names the authors. For an anonymous submission, write what the journal asks for instead, such as “Anonymous”.";
+    thanks_note = r"\thanks adds a note, which usually says who the authors are, who paid or who helped.";
+    where_authors_are(command) = r"\{command} says where the authors are or how to reach them.";
+    acknowledgements = "Acknowledgements say who helped and who paid, which tells who the authors are. Journals ask for them to be left out until the paper is accepted.";
+    pdf_author = "pdfauthor puts the authors’ names in the PDF’s properties, which reviewers can see.";
+    home_folder(path) = "{path} names a home folder, whose name is usually its owner’s.";
+
+    unreadable_tree(error) = "Pandoc’s reading of the document couldn’t be understood: {error}";
+    old_pandoc(version) = "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version {version}.";
+    raw(format) = "Raw {format}";
+    merged_cells = "Merged table cells";
+    citation_notes = "Page numbers and notes in citations";
+    unstored_images = "Images not stored in the document";
+    unknown_content(name) = "Content Pandoc calls {name}";
 }

@@ -278,6 +278,18 @@ fn lines_move_duplicate_and_delete() {
 }
 
 #[test]
+fn a_caret_inside_a_crlf_moved_to_the_last_line_stays_inside_the_text() {
+    let mut doc = SourceDocument::new("one\r\ntwo");
+    let moved = run(
+        &mut doc,
+        "MoveLines",
+        json!({ "selections": [caret(4)], "up": false }),
+    );
+    assert_eq!(moved["edits"][0]["text"], "two\r\none");
+    assert_eq!(moved["selections"], json!([caret(8)]));
+}
+
+#[test]
 fn tab_indents_and_shift_tab_outdents_every_selected_line() {
     for (text, step, tabbed) in [("a\nb", 1, "  a\n  b"), ("    a\n\tb", -1, "  a\n  b")] {
         let mut doc = SourceDocument::new(text);
@@ -795,6 +807,50 @@ fn tabs_separate_cells_before_commas_do() {
     let tabular = tabular.as_str().unwrap();
     assert!(tabular.starts_with("\\begin{tabular}{rr}"), "{tabular}");
     assert!(tabular.contains("  x, y & z \\\\"), "{tabular}");
+}
+
+fn paste_rich(text: &str, at: u32, length: u32, html: &str) -> Value {
+    let selection = json!({ "start": at, "length": length });
+    let args = json!({ "selection": selection, "html": html, "booktabs": false });
+    run(&mut SourceDocument::new(text), "PasteRich", args)
+}
+
+#[test]
+fn a_single_pasted_paragraph_replaces_the_selection_in_line() {
+    let pasted = "\\textbf{big} \\& \\emph{bold}";
+    let edit = json!({ "start": 4, "length": 5, "text": pasted });
+    let caret = caret(4 + utf16::len(pasted) as u32);
+    assert_eq!(
+        paste_rich("Say hello now", 4, 5, "<b>big</b> &amp; <i>bold</i>"),
+        json!({ "edits": [edit], "selections": [caret] })
+    );
+}
+
+#[test]
+fn pasted_blocks_go_on_lines_of_their_own_at_the_current_lines_indentation() {
+    let html = "<p>One</p><ul><li>a</li></ul>";
+    let blocks = "One\n\n  \\begin{itemize}\n    \\item a\n  \\end{itemize}";
+    for (at, length, pasted) in [
+        (3, 0, format!("\n  {blocks}")),
+        (2, 0, format!("{blocks}\n  ")),
+        (8, 0, blocks.replace("\n  ", "\n    ")),
+        (2, 1, blocks.to_owned()),
+    ] {
+        let caret = caret(at + utf16::len(&pasted) as u32);
+        let edit = json!({ "start": at, "length": length, "text": pasted });
+        assert_eq!(
+            paste_rich("  x\n    ", at, length, html),
+            json!({ "edits": [edit], "selections": [caret] })
+        );
+    }
+}
+
+#[test]
+fn html_with_nothing_in_it_pastes_nothing() {
+    assert_eq!(
+        paste_rich("x", 0, 0, "<meta charset='utf-8'><p> </p>"),
+        Value::Null
+    );
 }
 
 #[test]

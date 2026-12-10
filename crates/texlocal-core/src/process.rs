@@ -11,7 +11,7 @@ use tokio::process::{Child, Command};
 use crate::tex::find_tool;
 use crate::{lock, sys};
 
-const MAX_OUTPUT: u64 = 1_000_000;
+pub(crate) const MAX_OUTPUT: u64 = 1_000_000;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -143,7 +143,10 @@ pub(crate) fn tool(program: &Path, path_env: &str) -> Command {
     cmd
 }
 
-async fn read_capped(mut reader: impl AsyncRead + Unpin, kept: &mut Vec<u8>) {
+async fn read_capped(reader: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
+    let Some(mut reader) = reader else {
+        return;
+    };
     let read = (&mut reader).take(MAX_OUTPUT).read_to_end(kept).await;
     if read.is_ok() {
         let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
@@ -160,13 +163,42 @@ pub(crate) async fn run(
     Ok(drive(&mut child, &tree, timeout).await)
 }
 
+/// What a run printed, its output apart from its errors, each capped.
+pub(crate) struct Ran {
+    pub code: i32,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    pub timed_out: bool,
+}
+
+/// Runs a command as `run` does, keeping what it printed to its errors apart.
+pub(crate) async fn run_apart(
+    processes: &Processes,
+    owner: Option<u64>,
+    mut command: Command,
+    timeout: Option<Duration>,
+) -> io::Result<Ran> {
+    let (mut child, tree) = processes.spawn(owner, &mut command)?;
+    Ok(output(&mut child, &tree, timeout).await)
+}
+
 pub(crate) async fn drive(
     child: &mut Child,
     tree: &Tree,
     timeout: Option<Duration>,
 ) -> (i32, String, bool) {
-    let stdout = child.stdout.take().expect("stdout piped");
-    let stderr = child.stderr.take().expect("stderr piped");
+    let Ran {
+        code,
+        mut out,
+        mut err,
+        timed_out,
+    } = output(child, tree, timeout).await;
+    out.append(&mut err);
+    (code, crate::lossy_string(out), timed_out)
+}
+
+async fn output(child: &mut Child, tree: &Tree, timeout: Option<Duration>) -> Ran {
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (status, timed_out) = {
         let readers = async {
@@ -191,9 +223,13 @@ pub(crate) async fn drive(
             () = &mut readers => wait.await,
         }
     };
-    out.append(&mut err);
     let code = status.and_then(|s| s.code()).unwrap_or(-1);
-    (code, crate::lossy_string(out), timed_out)
+    Ran {
+        code,
+        out,
+        err,
+        timed_out,
+    }
 }
 
 #[cfg(test)]

@@ -30,8 +30,9 @@ project: their edits go through TeXLocal, so a file open in the editor takes the
 undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and \
 folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files \
 on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. \
-`projects` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent \
-can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.";
+`projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its \
+window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a \
+build can run programs.";
 
 /// What the helper says about the agent that started it.
 #[derive(Debug, Default, Deserialize)]
@@ -59,7 +60,7 @@ pub(crate) struct Tools {
 /// reopens the projects open when it quit.
 const RESTORING: Duration = Duration::from_secs(15);
 
-/// How long `open_project` and `new_project` wait for the project's window to open.
+/// How long `open_project`, `new_project` and `import_document` wait for the project's window to open.
 const OPENING: Duration = Duration::from_secs(20);
 
 /// A side of a page's region that an agent left out, which reaches the page's edge.
@@ -168,6 +169,30 @@ on_project! {
         /// How many keys to give, up to 500; 100 if left out.
         limit: Option<usize>,
     }
+    Comments {
+        /// One file to list the comments of, relative to the project's folder. Leave it out for every file.
+        path: Option<String>,
+        /// Which of the threads to start from, counting from 0.
+        offset: Option<usize>,
+        /// How many threads to give, up to 500; 100 if left out.
+        limit: Option<usize>,
+    }
+    AddComment {
+        /// The LaTeX file, relative to the project's folder.
+        path: String,
+        /// The line, from 1, that the new thread goes above; with `reply`, a line of the thread to reply to.
+        line: u32,
+        /// What to say, on one line: line breaks become spaces.
+        text: String,
+        /// Whether to reply to the thread at `line` rather than start one above it. Defaults to false.
+        reply: Option<bool>,
+    }
+    ResolveComment {
+        /// The LaTeX file, relative to the project's folder.
+        path: String,
+        /// A line of the thread, from 1, as `comments` gives it.
+        line: u32,
+    }
     PdfLocation {
         /// The source file, relative to the project's folder.
         file: String,
@@ -224,6 +249,23 @@ on_project! {
         /// A DOI, such as `10.1145/3290605.3300857`, or an arXiv identifier, such as `2101.00001`; a doi.org or
         /// arxiv.org link works too.
         id: String,
+    }
+    FindReference {
+        /// Words of its title, its authors' names, or both, such as `Vaswani attention is all you need`.
+        query: String,
+    }
+    ReferenceInPdf {
+        /// The full path of the paper's PDF on this computer.
+        path: String,
+    }
+    ApplyBibliographyFix {
+        /// The fix, exactly as `tidy_bibliography` gave it.
+        fix: FixArg,
+    }
+    ImportReferences {
+        /// The full path of the library on this computer: a BibTeX (`.bib`), RIS (`.ris`), EndNote XML (`.xml`) or CSL
+        /// JSON (`.json`) file.
+        path: String,
     }
     Move {
         /// The file or folder, relative to the project's folder.
@@ -297,9 +339,26 @@ on_project! {
     ExportZip {
         /// The full path of the zip to make, ending in `.zip`. Nothing may be there yet.
         dest: String,
-        /// Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, and the index and
-        /// glossary files the build made. Defaults to false.
+        /// Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, the index and
+        /// glossary files the build made, and the `.tex` files without their comment threads. Defaults to false.
         for_arxiv: Option<bool>,
+    }
+    ExportDocx {
+        /// The full path of the Word file to make, ending in `.docx`. Nothing may be there yet.
+        path: String,
+    }
+    ExportSubmission {
+        /// The full path of the zip to make, ending in `.zip`. Nothing may be there yet.
+        path: String,
+        /// Whether the submission is anonymous, so that the answer lists what gives the authors away. Defaults to
+        /// false.
+        anonymous: Option<bool>,
+    }
+    ChangesPdf {
+        /// The version's id, from `versions`: the changes are those made since it.
+        version: String,
+        /// The full path of the PDF to make, ending in `.pdf`. Nothing may be there yet.
+        path: String,
     }
     LookUp {
         /// The file, relative to the project's folder.
@@ -328,6 +387,13 @@ struct NewProject {
     template: Option<TemplateArg>,
     /// The TeX engine to build with; pdfLaTeX if left out.
     engine: Option<EngineArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImportDocument {
+    /// The full path of the document on this computer, such as a `.docx`, `.odt`, `.md` or `.html` file.
+    path: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -364,6 +430,21 @@ enum SymbolArg {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+#[schemars(inline)]
+enum FixArg {
+    /// Takes the entry `remove` out of the bibliography and cites `keep` wherever `remove` was cited.
+    Merge { remove: String, keep: String },
+    /// Renames the citation key `from` to `to`, in the bibliography and wherever it is cited.
+    Rename { from: String, to: String },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
 enum EngineArg {
@@ -383,9 +464,10 @@ enum Does {
 }
 
 /// The tools that change nothing more when called again with the same arguments.
-const IDEMPOTENT: [&str; 8] = [
+const IDEMPOTENT: [&str; 9] = [
     "write_file",
     "add_reference",
+    "import_references",
     "restore_version",
     "settings",
     "stop_compile",
@@ -394,8 +476,9 @@ const IDEMPOTENT: [&str; 8] = [
     "open_project",
 ];
 
-/// The tools that reach outside the project and TeXLocal: doi.org and arxiv.org, and TeX Live's repository.
-const OPEN_WORLD: [&str; 2] = ["add_reference", "apply_fix"];
+/// The tools that reach outside the project and TeXLocal: doi.org and arxiv.org, Crossref and PubMed, and TeX Live's
+/// repository.
+const OPEN_WORLD: [&str; 3] = ["add_reference", "find_reference", "apply_fix"];
 
 fn tool<T: JsonSchema + 'static>(
     name: &'static str,
@@ -438,6 +521,17 @@ pub(crate) fn list() -> Vec<Tool> {
             "New project",
             Does::Adds,
             "Makes a project in TeXLocal's library from a template and opens it.",
+        ),
+        tool::<ImportDocument>(
+            "import_document",
+            "Import a document",
+            Does::Adds,
+            "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), \
+             OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes \
+             `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to \
+             `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; \
+             read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using \
+             TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         ),
         tool::<OnProject>(
             "project",
@@ -492,6 +586,33 @@ pub(crate) fn list() -> Vec<Tool> {
             "Outline",
             Does::Reads,
             "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+        ),
+        tool::<Comments>(
+            "comments",
+            "Comments",
+            Does::Reads,
+            "Lists the comments written in the project's LaTeX files, a thread at a time: where it is, the line it is \
+             about, and each entry with who wrote it and when. A comment is a line of the source, such as `% \
+             NOTE(Ada, 2026-12-10): Is this the right citation?`, with `% REPLY(…)` lines under it, written above what \
+             it is about, so co-authors see it in TeXLocal, on Overleaf and in Git; `% TODO:` and `% FIXME:` lines are \
+             threads too. When a comment asks for a change, make it, then reply to the comment or resolve it as the \
+             person asked.",
+        ),
+        tool::<AddComment>(
+            "add_comment",
+            "Add a comment",
+            Does::Adds,
+            "Writes a comment into a LaTeX file, as a line the person and their co-authors see beside the text: a new \
+             thread above `line`, or with `reply` a reply under the thread at `line`, signed with this agent's name \
+             and today's date. Use it to ask or answer about the text, not for notes to yourself.",
+        ),
+        tool::<ResolveComment>(
+            "resolve_comment",
+            "Resolve a comment",
+            Does::Overwrites,
+            "Resolves the thread at `line` by taking its lines out of the file. History keeps the version before, so \
+             it can be read and put back. Resolve a comment only when the person asked, or when it asked for a change \
+             now made and the person wants it closed.",
         ),
         tool::<PdfLocation>(
             "pdf_location",
@@ -548,7 +669,54 @@ pub(crate) fn list() -> Vec<Tool> {
             "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its \
              BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography \
              has the reference already, gives the key it has. Never write a bibliography entry from memory: look the \
-             reference up with this.",
+             reference up with this. Without its DOI, find it by its title or authors with `find_reference` first, \
+             or read a paper's PDF with `reference_in_pdf`.",
+        ),
+        tool::<FindReference>(
+            "find_reference",
+            "Find a reference",
+            Does::Reads,
+            "Finds papers, articles and books by words of their title or their authors' names, in Crossref and \
+             PubMed, and lists the matches: each one's title, authors, year, where it was published and DOI, and the \
+             key of those the project's bibliography has already. Use this rather than writing an entry from memory, \
+             or guessing a DOI: pick the match meant, then add it with `add_reference` and its DOI. Only the words \
+             given are sent, nothing about the project.",
+        ),
+        tool::<ReferenceInPdf>(
+            "reference_in_pdf",
+            "Reference from a PDF",
+            Does::Reads,
+            "Reads what identifies a paper from its PDF on this computer: the DOI or arXiv identifier printed on its \
+             first page or in its file's name, and the title its metadata gives. Add it with `add_reference` and the \
+             identifier, or find it with `find_reference` and the title. Nothing is sent anywhere.",
+        ),
+        tool::<Page>(
+            "tidy_bibliography",
+            "Tidy the bibliography",
+            Does::Reads,
+            "Looks through the bibliography for entries that are the same work, by DOI or by title and year; entries \
+             missing a field BibTeX needs for their type; keys written unlike most of the others; and entries nothing \
+             cites. Each finding is a proposal, and some come with a fix: merging a duplicate into the entry kept, or \
+             a key in the shape most have. Nothing changes until a fix is passed to `apply_bibliography_fix`, so show \
+             the person what is proposed, and apply only what they want.",
+        ),
+        tool::<ApplyBibliographyFix>(
+            "apply_bibliography_fix",
+            "Apply a bibliography fix",
+            Does::Overwrites,
+            "Applies one fix `tidy_bibliography` proposed, passed exactly as it gave it. A merge takes the duplicate \
+             entry out and cites the kept one wherever the duplicate was cited; a rename changes the key in the \
+             bibliography and wherever it is cited. Refused if the bibliography has changed so that the fix no longer \
+             applies: tidy it again to see what it proposes now.",
+        ),
+        tool::<ImportReferences>(
+            "import_references",
+            "Import references",
+            Does::Adds,
+            "Adds the references of another reference manager's library to the project's bibliography: a BibTeX \
+             file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs \
+             Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a \
+             key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
         ),
         tool::<Move>(
             "move",
@@ -669,6 +837,36 @@ pub(crate) fn list() -> Vec<Tool> {
             Does::Adds,
             "Saves the open documents, then writes the project's files, without its build output, to a new zip \
              file, as TeXLocal's Export does.",
+        ),
+        tool::<ExportDocx>(
+            "export_docx",
+            "Export as Word",
+            Does::Adds,
+            "Saves the open documents, then converts the project to a new Word file through Pandoc, with its \
+             citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom \
+             macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs \
+             Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        ),
+        tool::<ExportSubmission>(
+            "export_submission",
+            "Export for submission",
+            Does::Adds,
+            "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main \
+             file with what it inputs and includes written into it and its comments taken out, the last build's \
+             `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so \
+             that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the \
+             authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written \
+             either way.",
+        ),
+        tool::<ChangesPdf>(
+            "changes_pdf",
+            "PDF of what changed",
+            Does::Adds,
+            "Saves the open documents, then makes a PDF of what changed since a version, as journals ask for with a \
+             revision: `latexdiff` marks the text added and taken out, and the marked-up copy is built as the \
+             project is, in a folder of its own. If that copy doesn't compile, no PDF is written and the answer \
+             gives TeX's errors; a change inside a table, an equation or a command's argument is the usual cause. \
+             If `latexdiff` isn't installed, the answer gives the fix for `apply_fix` that installs it.",
         ),
     ]
 }
@@ -796,6 +994,10 @@ impl Tools {
                 let a: NewProject = args(request)?;
                 return Ok(self.new_project(a).await?.into());
             }
+            "import_document" => {
+                let a: ImportDocument = args(request)?;
+                return Ok(self.import_document(&a.path).await?.into());
+            }
             "project" => {
                 let a: OnProject = args(request)?;
                 ask(a.project, "ProjectSummary", json!({}), |v| {
@@ -848,6 +1050,37 @@ impl Tools {
             "outline" => {
                 let a: OnProject = args(request)?;
                 ask(a.project, "Headings", json!({}), |v| (text::outline(&v), v))
+            }
+            "comments" => {
+                let a: Comments = args(request)?;
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "Comments", json!({ "path": a.path }), move |v| {
+                    text::comments(v, paged)
+                })
+            }
+            "add_comment" => {
+                let a: AddComment = args(request)?;
+                let input = json!({
+                    "path": a.path,
+                    "line": a.line,
+                    "text": a.text,
+                    "author": self.agent.program(),
+                });
+                let (command, change) = match a.reply.unwrap_or(false) {
+                    true => ("AgentReplyComment", text::Change::Replied(a.path, a.line)),
+                    false => ("AgentAddComment", text::Change::Commented(a.path, a.line)),
+                };
+                ask(a.project, command, input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "resolve_comment" => {
+                let a: ResolveComment = args(request)?;
+                let input = json!(a);
+                let change = text::Change::Resolved(a.path, a.line);
+                ask(a.project, "AgentResolveComment", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
             }
             "pdf_location" => {
                 let a: PdfLocation = args(request)?;
@@ -922,6 +1155,48 @@ impl Tools {
                 let input = json!(a);
                 ask(a.project, "AgentAddReference", input, |v| {
                     (text::reference(&v), v)
+                })
+            }
+            "find_reference" => {
+                let a: FindReference = args(request)?;
+                let input = json!(a);
+                ask(a.project, "FindReferences", input, move |v| {
+                    let text = text::found(&a.query, &v);
+                    (text, json!({ "query": a.query, "found": v }))
+                })
+            }
+            "reference_in_pdf" => {
+                let a: ReferenceInPdf = args(request)?;
+                let input = json!(a);
+                ask(a.project, "ReferenceInPdf", input, move |v| {
+                    (text::in_pdf(&a.path, &v), v)
+                })
+            }
+            "tidy_bibliography" => {
+                let a: Page = args(request)?;
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "TidyBibliography", json!({}), move |v| {
+                    text::tidied(v, paged)
+                })
+            }
+            "apply_bibliography_fix" => {
+                let a: ApplyBibliographyFix = args(request)?;
+                let input = json!(a);
+                let change = match a.fix {
+                    FixArg::Merge { remove, keep } => text::Change::Merge(remove, keep),
+                    FixArg::Rename { from, to } => {
+                        text::Change::Rename(text::Kind::Citation, from, to)
+                    }
+                };
+                ask(a.project, "AgentApplyTidyFix", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "import_references" => {
+                let a: ImportReferences = args(request)?;
+                let input = json!(a);
+                ask(a.project, "AgentImportReferences", input, move |v| {
+                    (text::references_imported(&a.path, &v), v)
                 })
             }
             "move" => {
@@ -1078,6 +1353,39 @@ impl Tools {
                     )
                 })
             }
+            "export_docx" => {
+                let a: ExportDocx = args(request)?;
+                ask(
+                    a.project,
+                    "AgentExportDocx",
+                    json!({ "to": a.path }),
+                    move |v| {
+                        let warnings = &v["warnings"];
+                        (
+                            text::exported_docx(&a.path, warnings),
+                            json!({ "path": a.path, "warnings": warnings }),
+                        )
+                    },
+                )
+            }
+            "export_submission" => {
+                let a: ExportSubmission = args(request)?;
+                let anonymous = a.anonymous.unwrap_or(false);
+                let input = json!({ "dest": a.path, "anonymous": anonymous });
+                ask(a.project, "AgentExportSubmission", input, move |mut v| {
+                    v["path"] = json!(a.path);
+                    (text::exported_submission(&a.path, anonymous, &v), v)
+                })
+            }
+            "changes_pdf" => {
+                let a: ChangesPdf = args(request)?;
+                let input = json!({ "from": a.version, "to": a.path });
+                ask(a.project, "AgentChangesPdf", input, move |mut v| {
+                    v["version"] = json!(a.version);
+                    v["path"] = json!(a.path);
+                    (text::changes_pdf(&a.version, &a.path, &v), v)
+                })
+            }
             name => {
                 let unknown = McpError::invalid_params(format!("There's no tool “{name}”."), None);
                 return Err(unknown.into());
@@ -1171,6 +1479,25 @@ impl Tools {
         let input = json!({ "name": asked.name, "template": template, "engine": asked.engine });
         let made = self.sessions.service().call("CreateProject", input).await?;
         self.show_project(&str_of(&made["id"]), true).await
+    }
+
+    /// Makes a project of a document through Pandoc and opens it, answering with what the conversion left out.
+    async fn import_document(&self, path: &str) -> Answer {
+        if !Path::new(path).is_absolute() {
+            return Err(CoreError::bad_request(messages::not_absolute(path)).into());
+        }
+        let service = self.sessions.service();
+        let imported = service
+            .call("ImportDocument", json!({ "path": path }))
+            .await?;
+        let id = str_of(&imported["project"]["id"]);
+        let (opened, mut value) = self.show_project(&id, true).await?;
+        let left_out: Vec<Value> = (imported["leftOut"].as_array().into_iter().flatten())
+            .map(|left| json!({ "what": left["what"]["text"], "count": left["count"] }))
+            .collect();
+        let said = format!("{opened}\n\n{}", text::left_out(&left_out));
+        value["leftOut"] = json!(left_out);
+        Ok((said, value))
     }
 
     /// Asks the app to open a project's window, unless it is open, and waits for it to open.
