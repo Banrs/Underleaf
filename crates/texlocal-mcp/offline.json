@@ -9,7 +9,7 @@
       "title": "TeXLocal",
       "version": "0.2.0"
     },
-    "instructions": "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. The tools only read: edit the files as usual, and TeXLocal sees the change. `compile` saves the open documents and builds the PDF; `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change."
+    "instructions": "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Apart from `compile`, which saves the open documents and builds the PDF, the tools only read: edit the files as usual, and TeXLocal sees the change. `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change."
   },
   "discover": {
     "resultType": "complete",
@@ -23,7 +23,7 @@
     "capabilities": {
       "tools": {}
     },
-    "instructions": "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. The tools only read: edit the files as usual, and TeXLocal sees the change. `compile` saves the open documents and builds the PDF; `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change.",
+    "instructions": "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Apart from `compile`, which saves the open documents and builds the PDF, the tools only read: edit the files as usual, and TeXLocal sees the change. `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change.",
     "ttlMs": 0,
     "cacheScope": "private",
     "_meta": {
@@ -78,7 +78,7 @@
       },
       {
         "name": "read_file",
-        "description": "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its lines. Gives at most 400 lines at once.",
+        "description": "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its lines. Gives 400 lines unless asked for more, and at most 2000.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -126,7 +126,7 @@
       },
       {
         "name": "compile",
-        "description": "Saves the project's open documents, builds its PDF as TeXLocal does, waits for the build, and gives its errors, warnings and bad boxes. If a build is going already, waits for that one.",
+        "description": "Saves the project's open documents, builds its PDF as TeXLocal does, waits for the build, and gives its errors, warnings and bad boxes. If a build is going already, builds again once it ends.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -152,7 +152,8 @@
         },
         "annotations": {
           "title": "Compile",
-          "readOnlyHint": true,
+          "readOnlyHint": false,
+          "destructiveHint": false,
           "openWorldHint": false
         }
       },
@@ -242,7 +243,7 @@
               "minimum": 0
             },
             "limit": {
-              "description": "How many matches to give, up to 500; 100 if left out.",
+              "description": "How many matches to give, up to 100, the most a search finds; 100 if left out.",
               "type": [
                 "integer",
                 "null"

@@ -250,6 +250,9 @@ pub(crate) fn still_building(wait: Duration, list: Value) -> (String, Value) {
     (text, value)
 }
 
+/// The most matches a project search gives, as in the app.
+const SEARCH_CAP: usize = 100;
+
 pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value) {
     let hits: Vec<Value> = (groups.as_array().into_iter().flatten())
         .flat_map(|group| group["hits"].as_array().cloned().unwrap_or_default())
@@ -258,6 +261,9 @@ pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value)
     let (shown, note) = page.take(hits);
     let mut text = match total {
         0 => format!("Nothing matches “{query}”."),
+        SEARCH_CAP.. => format!(
+            "The first {total} matches for “{query}”; a search stops there, so narrow it for the rest:"
+        ),
         _ => format!(
             "{} for “{query}”:",
             plural(total as u64, "match", "matches")
@@ -360,13 +366,25 @@ pub(crate) fn outline(outline: &Value) -> String {
 }
 
 fn place(found: &Value) -> String {
+    // SyncTeX places a box by the left end of its baseline, which is its bottom edge here.
     let page = found["page"].as_f64().unwrap_or_default();
     let mut text = format!("page {page}");
-    if let (Some(x), Some(y)) = (found["h"].as_f64(), found["v"].as_f64()) {
-        let _ = write!(text, " at x {x:.1}, y {y:.1}");
-    }
-    if let (Some(width), Some(height)) = (found["width"].as_f64(), found["height"].as_f64()) {
-        let _ = write!(text, " in a box {width:.1} wide and {height:.1} high");
+    let (x, bottom) = (found["h"].as_f64(), found["v"].as_f64());
+    match (x, bottom, found["width"].as_f64(), found["height"].as_f64()) {
+        (Some(x), Some(bottom), Some(width), Some(height)) => {
+            let top = bottom - height;
+            let _ = write!(
+                text,
+                " in a box {width:.1} wide and {height:.1} high, its top-left corner at x {x:.1}, y {top:.1}"
+            );
+        }
+        (Some(x), Some(bottom), ..) => {
+            _ = write!(
+                text,
+                " on a line whose baseline starts at x {x:.1}, y {bottom:.1}"
+            )
+        }
+        _ => {}
     }
     text
 }

@@ -55,6 +55,7 @@ nonisolated struct AgentInfo: Decodable, Hashable, Sendable {
     var id: UInt64
     var program: String
     var project: String?
+    var session: UInt64?
     var folder: String?
     var asking: Bool
 }

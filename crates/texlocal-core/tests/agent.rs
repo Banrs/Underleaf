@@ -83,6 +83,14 @@ async fn a_file_is_read_as_the_editor_has_it_with_its_unsaved_edits() {
         .ask(SESSION, "ReadText", json!({ "path": "../x.tex" }))
         .await;
     assert_eq!(escaping.unwrap_err().kind, ErrorKind::Invalid);
+    let outside = rig.library.path("outside.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    std::os::unix::fs::symlink(&outside, rig.root().join("link.txt")).unwrap();
+    let linked = rig
+        .sessions
+        .ask(SESSION, "ReadText", json!({ "path": "link.txt" }))
+        .await;
+    assert_eq!(linked.unwrap_err().kind, ErrorKind::Invalid);
     std::fs::write(rig.root().join("figure.png"), [0x89, b'P', b'N', b'G']).unwrap();
     let binary = rig
         .sessions
@@ -177,7 +185,10 @@ async fn an_agent_is_asked_about_once_per_folder_and_a_lasting_answer_is_kept() 
     let rig = project().await;
     let service = &rig.library.service;
     let root = rig.root();
-    let refused = service.connect_agent("claude").allowed("P", &root).await;
+    let refused = service
+        .connect_agent("claude")
+        .allowed(SESSION, "P", &root)
+        .await;
     assert_eq!(refused.unwrap_err().kind, ErrorKind::Denied);
 
     rig.library
@@ -186,31 +197,31 @@ async fn an_agent_is_asked_about_once_per_folder_and_a_lasting_answer_is_kept() 
     let agent = service.connect_agent("claude");
     let waiting = tokio::spawn({
         let root = root.clone();
-        async move { agent.allowed("P", &root).await.map(|()| agent) }
+        async move { agent.allowed(SESSION, "P", &root).await.map(|()| agent) }
     });
     let id = asking_id(&rig.find(asking_about("claude")), "claude");
     rig.library
         .call("AnswerAgent", json!({ "id": id, "answer": "alwaysAllow" }))
         .await;
     let agent = waiting.await.unwrap().unwrap();
-    agent.allowed("P", &root.join("ch")).await.unwrap();
+    agent.allowed(SESSION, "P", &root.join("ch")).await.unwrap();
     service
         .connect_agent("claude")
-        .allowed("P", &root)
+        .allowed(SESSION, "P", &root)
         .await
         .unwrap();
 
     let other = service.connect_agent("codex");
     let stopped = tokio::spawn({
         let root = root.clone();
-        async move { other.allowed("P", &root).await }
+        async move { other.allowed(SESSION, "P", &root).await }
     });
     rig.find(asking_about("codex"));
     rig.library
         .call("SetAgentAccess", json!({ "access": "never" }))
         .await;
     assert_eq!(stopped.await.unwrap().unwrap_err().kind, ErrorKind::Denied);
-    let later = agent.allowed("P", &root).await;
+    let later = agent.allowed(SESSION, "P", &root).await;
     assert_eq!(later.unwrap_err().kind, ErrorKind::Denied);
 
     let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
@@ -238,7 +249,7 @@ async fn an_answer_for_a_day_lets_the_program_in_and_dont_allow_keeps_nothing() 
         let agent = service.connect_agent(program);
         let waiting = tokio::spawn({
             let root = root.clone();
-            async move { agent.allowed("P", &root).await }
+            async move { agent.allowed(SESSION, "P", &root).await }
         });
         let id = asking_id(&rig.find(asking_about(program)), program);
         rig.library
@@ -262,4 +273,54 @@ async fn an_answer_for_a_day_lets_the_program_in_and_dont_allow_keeps_nothing() 
         serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"],
         Value::Null
     );
+}
+
+fn asking_at(folder: &std::path::Path) -> impl Fn(&Value) -> bool {
+    let folder = folder.to_string_lossy().into_owned();
+    move |e: &Value| {
+        e["type"] == "library"
+            && e["value"]["type"] == "agents"
+            && (e["value"]["value"]["connected"].as_array().unwrap().iter())
+                .any(|agent| agent["asking"] == true && agent["folder"] == folder.as_str())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_is_asked_about_one_folder_at_a_time_and_an_answer_is_for_the_one_shown() {
+    let rig = project().await;
+    let service = &rig.library.service;
+    rig.library
+        .call("SetAgentAccess", json!({ "access": "whileOpen" }))
+        .await;
+    let agent = std::sync::Arc::new(service.connect_agent("claude"));
+    let (shown, other) = (rig.root(), rig.library.path("secret"));
+    let ask = |folder: std::path::PathBuf| {
+        let agent = std::sync::Arc::clone(&agent);
+        tokio::spawn(async move { agent.allowed(SESSION, "P", &folder).await })
+    };
+    let first = ask(shown.clone());
+    let asked = rig.find(asking_at(&shown));
+    let second = ask(other.clone());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let id = asking_id(&asked, "claude");
+    rig.library
+        .call("AnswerAgent", json!({ "id": id, "answer": "alwaysAllow" }))
+        .await;
+    first.await.unwrap().unwrap();
+    let asked = rig.find(asking_at(&other));
+    rig.library
+        .call(
+            "AnswerAgent",
+            json!({ "id": asking_id(&asked, "claude"), "answer": "dontAllow" }),
+        )
+        .await;
+    assert_eq!(second.await.unwrap().unwrap_err().kind, ErrorKind::Denied);
+
+    let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
+    let grants = serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"].clone();
+    assert_eq!(
+        grants,
+        json!([{ "program": "claude", "folder": shown, "until": null }])
+    );
+    assert_eq!(asked["value"]["value"]["connected"][0]["session"], SESSION);
 }

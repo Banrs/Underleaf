@@ -257,10 +257,12 @@ impl Bridge {
             let _ = self.connect() || (method == Some("tools/call") && self.open_app());
         }
         if let Some(app) = &mut self.app {
-            if request && let Some(key) = id_key(&message) {
-                self.pending.insert(key);
-            }
+            // The app's answer comes through the same loop as this, so it can't arrive before the request is pending;
+            // a request whose write failed is answered here, not also as pending when the app is gone.
             if writeln!(app.stream, "{line}").is_ok() {
+                if request && let Some(key) = id_key(&message) {
+                    self.pending.insert(key);
+                }
                 return;
             }
             let number = app.number;

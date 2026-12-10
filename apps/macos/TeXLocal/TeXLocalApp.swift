@@ -12,14 +12,11 @@ struct TeXLocalApp: App {
             ToolbarCommands()
             SidebarCommands()
         }
-        MenuBarExtra("TeXLocal Agents", systemImage: "point.3.connected.trianglepath.dotted", isInserted: agentsConnected) {
+        // Read here, so the scene follows it: the menu bar shows the agents while any is connected.
+        let connected = !(delegate.app.agents?.connected.isEmpty ?? true)
+        MenuBarExtra("TeXLocal Agents", systemImage: "point.3.connected.trianglepath.dotted", isInserted: .constant(connected)) {
             AgentMenu().environment(delegate.app)
         }
-    }
-
-    /// Whether an agent is connected, when the menu bar shows them.
-    private var agentsConnected: Binding<Bool> {
-        Binding(get: { [app = delegate.app] in !(app.agents?.connected.isEmpty ?? true) }, set: { _ in })
     }
 }
 

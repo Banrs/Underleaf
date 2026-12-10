@@ -39,12 +39,13 @@ before an agent first works on a project, and the menu bar shows the agents conn
   question still open.
 - With Always the app keeps an `always` file beside the socket, and a helper that can't reach the app opens it
   (`open -g`, so it stays behind) at the first tool call and waits for it up to 20 seconds. The app reopens the
-  projects that were open when it quit.
+  projects that were open when it quit, and for 15 seconds after it starts a call waits for one to open.
 - The first time an agent's program works on a project, the project's window asks "Allow “claude” to Use
   “Thesis”?" with **Always Allow**, **Allow for 24 Hours** and **Don't Allow**, as Xcode 27 does, and the Dock icon
   bounces if TeXLocal is behind. The question comes at the first tool call, not on connecting, so a client's startup
-  doesn't wait for it. A connection is asked about a folder once; lasting answers are kept in the app's settings by
-  program and folder, listed in Settings and forgotten there.
+  doesn't wait for it. A connection is asked about one folder at a time, and a refusal holds for the connection.
+  Lasting answers are kept in the app's settings by program and folder, listed in Settings and forgotten there;
+  forgetting one, or its 24 hours ending, applies at the next call.
 - These answers are consent, not security: any process of the same user can claim any program name. The socket's
   user check is the boundary.
 - While an agent is connected the menu bar shows an icon whose menu lists the agents, the project each works on, and
@@ -75,10 +76,10 @@ with `offset` to read on; a file comes 400 lines at a time.
 | --- | --- |
 | `projects` | The projects open in TeXLocal, and which one is used when none is named |
 | `project` | Main file, engine, settings, files, PDF, the last build, open documents and which have unsaved edits, the file and line shown in the editor |
-| `read_file` | A file's numbered lines as the editor has them, unsaved edits included |
-| `compile` | Builds as the Build button does, saving open documents first, and answers when the build ends, with its issues. It waits `wait_seconds` (50 by default, for Codex's 60-second tool limit), reporting progress every 5 seconds; a build still going then carries on. A cancelled call stops waiting but not the build. |
+| `read_file` | A file's numbered lines as the editor has them, unsaved edits included, up to 2000 at a time. A path leading out of the project, through `..` or a link, is refused. |
+| `compile` | The one tool that changes anything. Builds as the Build button does, saving open documents first, and answers when the build ends, with its issues. It waits `wait_seconds` (50 by default, for Codex's 60-second tool limit), reporting progress every 5 seconds; a build still going then carries on. A cancelled call stops waiting but not the build. |
 | `diagnostics` | The last build's errors, warnings and bad boxes and the project's checks, by file and line |
-| `search` | Matches as `file:line:column: text`, unsaved edits included |
+| `search` | Matches as `file:line:column: text`, unsaved edits included; a search stops at 100 |
 | `labels` | Labels with where each is defined and referred to, including undefined and unused ones |
 | `citations` | Citation keys with authors, year and title from the bibliography, where each is defined and cited |
 | `outline` | Headings with their level, file and line, and the word count |

@@ -176,6 +176,12 @@ impl Actor {
                 Some(text) => text,
                 None => {
                     let abs = paths::safe_path(&root, &path)?;
+                    // A link may lead out of the project, where an agent may not have been let read.
+                    if let (Ok(real), Ok(real_root)) = (abs.canonicalize(), root.canonicalize())
+                        && !real.starts_with(&real_root)
+                    {
+                        return Err(CoreError::bad_request(messages::path_escapes()));
+                    }
                     let bytes = projects::read_capped(&abs, READ_MAX)?;
                     let bytes = match bytes {
                         Some(bytes) => bytes,

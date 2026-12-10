@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
@@ -23,9 +23,10 @@ use crate::text;
 const INSTRUCTIONS: &str = "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved \
 edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the \
 project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may \
-ask its user to let this agent in the first time it works on a project. The tools only read: edit the files as \
-usual, and TeXLocal sees the change. `compile` saves the open documents and builds the PDF; `diagnostics` gives the \
-last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change.";
+ask its user to let this agent in the first time it works on a project. Apart from `compile`, which saves the open \
+documents and builds the PDF, the tools only read: edit the files as usual, and TeXLocal sees the change. \
+`diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they \
+change.";
 
 /// What the helper says about the agent that started it.
 #[derive(Debug, Default, Deserialize)]
@@ -45,10 +46,16 @@ pub(crate) struct Tools {
     sessions: Arc<Sessions>,
     agent: Agent,
     folders: Vec<PathBuf>,
+    // When the app started listening.
+    started: Instant,
 }
 
+/// How long after the app starts a call waits for a project to open. An agent may have opened the app, which then
+/// reopens the projects open when it quit.
+const RESTORING: Duration = Duration::from_secs(15);
+
 impl Tools {
-    pub fn new(sessions: Arc<Sessions>, agent: Agent, hello: Hello) -> Self {
+    pub fn new(sessions: Arc<Sessions>, agent: Agent, hello: Hello, started: Instant) -> Self {
         let folders = [hello.project_dir, hello.cwd].into_iter().flatten();
         let folders = folders
             .filter(|dir| dir.is_absolute())
@@ -58,6 +65,7 @@ impl Tools {
             sessions,
             agent,
             folders,
+            started,
         }
     }
 }
@@ -135,7 +143,7 @@ struct Search {
     whole_word: Option<bool>,
     /// Which of the matches to start from, counting from 0.
     offset: Option<usize>,
-    /// How many matches to give, up to 500; 100 if left out.
+    /// How many matches to give, up to 100, the most a search finds; 100 if left out.
     limit: Option<usize>,
 }
 
@@ -203,7 +211,11 @@ fn tool<T: JsonSchema + 'static>(
     title: &str,
     description: &'static str,
 ) -> Tool {
-    let mut annotations = ToolAnnotations::with_title(title).read_only(true);
+    // A build saves the open documents and runs the project's TeX, which can run programs with shell escape.
+    let mut annotations = ToolAnnotations::with_title(title).read_only(name != "compile");
+    if name == "compile" {
+        annotations.destructive_hint = Some(false);
+    }
     annotations.open_world_hint = Some(false);
     let tool = Tool::new(name, description, Arc::new(JsonObject::new())).with_input_schema::<T>();
     tool.with_annotations(annotations)
@@ -228,13 +240,13 @@ pub(crate) fn list() -> Vec<Tool> {
             "read_file",
             "Read a file",
             "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its \
-             lines. Gives at most 400 lines at once.",
+             lines. Gives 400 lines unless asked for more, and at most 2000.",
         ),
         tool::<Compile>(
             "compile",
             "Compile",
             "Saves the project's open documents, builds its PDF as TeXLocal does, waits for the build, and gives \
-             its errors, warnings and bad boxes. If a build is going already, waits for that one.",
+             its errors, warnings and bad boxes. If a build is going already, builds again once it ends.",
         ),
         tool::<Page>(
             "diagnostics",
@@ -392,9 +404,12 @@ impl Tools {
 
     /// Finds the project and waits until the agent is let in to it.
     async fn on(&self, named: Option<String>) -> Result<On<'_>, Failed> {
+        while self.sessions.open_projects().is_empty() && self.started.elapsed() < RESTORING {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         let (project, note) = self.project(named.as_deref())?;
         self.agent
-            .allowed(&project.name, &real(&project.root))
+            .allowed(project.session, &project.name, &real(&project.root))
             .await?;
         Ok(On {
             tools: self,
@@ -608,7 +623,12 @@ impl ServerHandler for Tools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let result = match self.call(&request, &context).await {
+        // A cancelled call, or one whose client went away, stops waiting, on the app's question or on a build.
+        let answer = tokio::select! {
+            answer = self.call(&request, &context) => answer,
+            () = context.ct.cancelled() => return Err(McpError::internal_error("The call was cancelled.", None)),
+        };
+        let result = match answer {
             Ok((text, value)) => {
                 let mut result = CallToolResult::structured(value);
                 result.content = vec![ContentBlock::text(text)];

@@ -7,7 +7,7 @@ struct WorkspaceModals: ViewModifier {
     @Bindable var project: ProjectModel
 
     /// An agent asking to use this window's project.
-    private var asking: AgentInfo? { window.app.agents?.connected.first { $0.asks(about: project.root) } }
+    private var asking: AgentInfo? { window.app.agents?.connected.first { $0.asks(about: project.session.id) } }
 
     func body(content: Content) -> some View {
         @Bindable var window = window

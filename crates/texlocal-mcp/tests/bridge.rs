@@ -1,8 +1,8 @@
 //! An agent's client reaching a project open in the app, through the `texlocal-mcp` helper as a client starts it.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rmcp::RoleClient;
@@ -29,6 +29,7 @@ struct App {
     sessions: Arc<Sessions>,
     root: PathBuf,
     socket: PathBuf,
+    agents: Arc<Mutex<Value>>,
 }
 
 fn wait_until(why: &str, done: impl Fn() -> bool) {
@@ -39,8 +40,14 @@ fn wait_until(why: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// Answers each question the app asks about an agent as the person at the Mac would.
-fn answer_agents(service: Arc<Service>, said: Receiver<String>, answer: &'static str) {
+/// Answers each question the app asks about an agent as the person at the Mac would, or leaves it unanswered given no
+/// answer, keeping the agents the app last published.
+fn answer_agents(
+    service: Arc<Service>,
+    said: Receiver<String>,
+    answer: Option<&'static str>,
+    agents: Arc<Mutex<Value>>,
+) {
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         for said in said {
@@ -48,6 +55,8 @@ fn answer_agents(service: Arc<Service>, said: Receiver<String>, answer: &'static
             if said["type"] != "library" || said["value"]["type"] != "agents" {
                 continue;
             }
+            *agents.lock().unwrap() = said["value"]["value"].clone();
+            let Some(answer) = answer else { continue };
             for agent in said["value"]["value"]["connected"].as_array().unwrap() {
                 if agent["asking"] == true {
                     let args = json!({ "id": agent["id"], "answer": answer });
@@ -59,7 +68,7 @@ fn answer_agents(service: Arc<Service>, said: Receiver<String>, answer: &'static
 }
 
 impl App {
-    async fn open(access: &str, answer: &'static str) -> Self {
+    async fn open(access: &str, answer: Option<&'static str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (data, state) = (dir.path().join("data"), dir.path().join("state"));
         std::fs::create_dir(&data).unwrap();
@@ -76,7 +85,8 @@ impl App {
         let tx = std::sync::Mutex::new(tx);
         let listener = Box::new(move |said: String| drop(tx.lock().unwrap().send(said)));
         let sessions = Arc::new(Sessions::new(Arc::clone(&service), listener));
-        answer_agents(Arc::clone(&service), said, answer);
+        let agents = Arc::default();
+        answer_agents(Arc::clone(&service), said, answer, Arc::clone(&agents));
         let opening = json!({ "id": id, "autoCompile": false });
         sessions.send_to(1, SESSION, "OpenProject", opening);
         wait_until("the project opens", || !sessions.open_projects().is_empty());
@@ -92,6 +102,7 @@ impl App {
         }
         App {
             _dir: dir,
+            agents,
             sessions,
             root,
             socket,
@@ -173,7 +184,7 @@ const TOOLS: [&str; 12] = [
 ];
 
 async fn reads_the_project(modern: bool) {
-    let app = App::open("whileOpen", "alwaysAllow").await;
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
     let client = agent(&app.socket, &app.root, modern).await;
     assert_eq!(names(&client.list_all_tools().await.unwrap()), TOOLS);
     let info = client.peer_info().unwrap();
@@ -260,7 +271,7 @@ async fn an_agent_on_the_stateless_protocol_reads_it_too() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_the_person_doesnt_allow_is_told_so() {
-    let app = App::open("whileOpen", "dontAllow").await;
+    let app = App::open("whileOpen", Some("dontAllow")).await;
     let client = agent(&app.socket, &app.root, false).await;
     let told = refused(&call(&client, "outline", json!({})).await);
     assert!(
@@ -288,7 +299,7 @@ async fn while_the_app_is_closed_the_helper_lists_the_tools_and_says_to_open_it(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_helper_reaches_the_app_once_it_lets_agents_in_and_loses_it_when_it_stops() {
-    let app = App::open("never", "alwaysAllow").await;
+    let app = App::open("never", Some("alwaysAllow")).await;
     assert!(!app.socket.exists());
     let client = agent(&app.socket, &app.root, false).await;
     assert_eq!(
@@ -322,4 +333,27 @@ async fn the_helper_reaches_the_app_once_it_lets_agents_in_and_loses_it_when_it_
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_goes_while_the_app_asks_about_it_is_no_longer_connected() {
+    let app = App::open("whileOpen", None).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let connected = || {
+        app.agents.lock().unwrap()["connected"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let asking = tokio::spawn({
+        let params = CallToolRequestParams::new("outline");
+        let peer = client.peer().clone();
+        async move { peer.call_tool(params).await }
+    });
+    wait_until("the app asks about the agent", || {
+        connected().iter().any(|agent| agent["asking"] == true)
+    });
+    client.cancel().await.unwrap();
+    assert!(asking.await.unwrap().is_err());
+    wait_until("the agent goes", || connected().is_empty());
 }

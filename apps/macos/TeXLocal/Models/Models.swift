@@ -12,12 +12,8 @@ nonisolated extension AgentInfo: Identifiable {
         return asking ? "\(program) – asking to use “\(project)”" : "\(program) – \(project)"
     }
 
-    /// Whether the agent is asking about the project in this folder.
-    func asks(about root: URL?) -> Bool {
-        guard asking, let folder, let root else { return false }
-        return URL(filePath: folder).resolvingSymlinksInPath().standardizedFileURL
-            == root.resolvingSymlinksInPath().standardizedFileURL
-    }
+    /// Whether the agent is asking about the project open in this session.
+    func asks(about session: UInt64) -> Bool { asking && self.session == session }
 }
 
 nonisolated extension AgentGrant {

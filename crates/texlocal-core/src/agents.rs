@@ -75,8 +75,9 @@ pub(crate) struct AgentInfo {
     id: u64,
     // The program that started the agent's connection, such as claude or codex.
     program: String,
-    // The project it last worked on, or is asking to.
+    // The project it last worked on, or is asking to, by name and session.
     project: Option<String>,
+    session: Option<u64>,
     folder: Option<String>,
     // Whether the app is asking the user whether to let it work on that project.
     asking: bool,
@@ -208,8 +209,11 @@ pub struct Agent {
     service: Arc<Service>,
     id: u64,
     program: String,
-    // What this connection was told for each folder, so it is asked about one once.
+    // The folders this connection was refused, so it isn't asked about one again.
     answered: Mutex<HashMap<PathBuf, bool>>,
+    // Held while the connection is asked about a folder, so it is asked about one at a time and an answer is for the
+    // folder shown.
+    asking: tokio::sync::Mutex<()>,
 }
 
 impl Service {
@@ -219,6 +223,9 @@ impl Service {
 
     /// Counts an agent as connected, under the name of the program that started its connection.
     pub fn connect_agent(self: &Arc<Self>, program: &str) -> Agent {
+        let program: String = (program.chars().filter(|c| !c.is_control()))
+            .take(64)
+            .collect();
         let program = match program.trim() {
             "" => "an agent",
             program => program,
@@ -231,6 +238,7 @@ impl Service {
                 id,
                 program: program.to_owned(),
                 project: None,
+                session: None,
                 folder: None,
                 asking: false,
             };
@@ -243,6 +251,7 @@ impl Service {
             id,
             program: program.to_owned(),
             answered: Mutex::default(),
+            asking: tokio::sync::Mutex::default(),
         }
     }
 
@@ -274,23 +283,28 @@ impl Service {
 }
 
 impl Agent {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn program(&self) -> &str {
-        &self.program
-    }
-
     /// Waits until the agent may work on a project, asking the user when no lasting answer covers its program and
-    /// folder. A connection is asked about a folder once.
-    pub async fn allowed(&self, project: &str, folder: &Path) -> Result<(), CoreError> {
+    /// folder. A connection is asked about one folder at a time, and not again about a folder it was refused.
+    pub async fn allowed(
+        &self,
+        session: u64,
+        project: &str,
+        folder: &Path,
+    ) -> Result<(), CoreError> {
         let refused = || Err(CoreError::denied(messages::agent_refused(project)));
         let agents = &self.service.agents;
+        let answered = || lock(&self.answered).get(folder).copied();
         if *agents.access.borrow() == AgentAccess::Never {
             return refused();
         }
-        if let Some(&allowed) = lock(&self.answered).get(folder) {
+        if let Some(allowed) = answered() {
+            return if allowed { Ok(()) } else { refused() };
+        }
+        let _asking = self.asking.lock().await;
+        if *agents.access.borrow() == AgentAccess::Never {
+            return refused();
+        }
+        if let Some(allowed) = answered() {
             return if allowed { Ok(()) } else { refused() };
         }
         let answer = {
@@ -298,6 +312,7 @@ impl Agent {
             let now = now();
             if let Some(agent) = held.connected.get_mut(&self.id) {
                 agent.project = Some(project.to_owned());
+                agent.session = Some(session);
                 agent.folder = Some(folder.to_string_lossy().into_owned());
             }
             let granted = held.grants.iter();
@@ -324,8 +339,14 @@ impl Agent {
             None => true,
             Some(answer) => answer.await.unwrap_or(false),
         };
-        lock(&self.answered).insert(folder.to_owned(), allowed);
-        if allowed { Ok(()) } else { refused() }
+        if allowed {
+            Ok(())
+        } else {
+            // A refusal holds for the connection; an allowance is a grant, looked up again each time, so forgetting
+            // it or its day ending applies at once.
+            lock(&self.answered).insert(folder.to_owned(), false);
+            refused()
+        }
     }
 }
 

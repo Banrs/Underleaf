@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::ServiceExt;
 use texlocal_core::agents::AgentAccess;
@@ -96,6 +96,7 @@ pub fn start(sessions: Arc<Sessions>, dir: PathBuf) {
 }
 
 async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
+    let started = Instant::now();
     let mut access = sessions.service().agent_access();
     let path = dir.join(SOCKET_FILE);
     loop {
@@ -127,8 +128,10 @@ async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
         loop {
             tokio::select! {
                 accepted = bound.listener.accept() => {
-                    if let Ok((stream, _)) = accepted {
-                        tokio::spawn(connect(Arc::clone(&sessions), stream));
+                    match accepted {
+                        Ok((stream, _)) => drop(tokio::spawn(connect(Arc::clone(&sessions), stream, started))),
+                        // Out of file descriptors, say: wait rather than spin.
+                        Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
                     }
                 }
                 changed = access.changed() => {
@@ -151,7 +154,7 @@ pub(crate) fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
     peer == Some(own)
 }
 
-async fn connect(sessions: Arc<Sessions>, stream: UnixStream) {
+async fn connect(sessions: Arc<Sessions>, stream: UnixStream, started: Instant) {
     let peer = stream.peer_cred().ok().map(|cred| cred.uid());
     if !peer_allowed(peer, own_uid()) {
         return;
@@ -164,7 +167,7 @@ async fn connect(sessions: Arc<Sessions>, stream: UnixStream) {
     let service = sessions.service();
     let mut access = service.agent_access();
     let agent = service.connect_agent(&hello.program);
-    let tools = Tools::new(Arc::clone(&sessions), agent, hello);
+    let tools = Tools::new(Arc::clone(&sessions), agent, hello, started);
     let refused = |access: &watch::Receiver<AgentAccess>| *access.borrow() == AgentAccess::Never;
     let never = async {
         while !refused(&access) {
