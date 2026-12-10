@@ -10,7 +10,7 @@ change makes a line here wrong, change the line in the same commit.
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
 | `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs), project checks, search, log and SyncTeX reading, diffs, templates | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, compiling, Live Preview, history, import and export, TeX discovery | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, citation lookup, import and export, TeX discovery | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -118,6 +118,8 @@ folder as `live.pdf.N.pdf` with `live.pdf.N.synctex` beside it, and TeXpresso re
 - A library project is a folder under the data folder, with `.texlocal.json` (settings), `build/` and
   `.texlocal-history/` beside its sources. A folder opened where it is keeps its build and history in the
   state folder, and its settings too unless it already has a `.texlocal.json` (`projects/opened.rs`).
+- History's unlisted `working.json` holds the files as TeXLocal last wrote or read them, so a change from outside can
+  be told from the session's own writes and kept as a version (`projects/history.rs`).
 - What only this machine should know (where you were, the shell-escape grant) is in the state folder.
 - Writes go through `atomic.rs`: a temporary file beside the target, flushed, then renamed over it.
   `Flush::Full` (`F_FULLFSYNC` on a Mac) is for documents, settings and a snapshot's record, where losing

@@ -1,6 +1,7 @@
 # Roadmap
 
-What TeXLocal plans to add next, in order. Nothing here is built yet. For what exists today, see the README.
+What TeXLocal plans to add next, in order. Step 1 is built; nothing after it is yet. For what exists today, see the
+README.
 
 TeXLocal is for its author first, so what they need comes first, then what a wider audience needs:
 
@@ -16,7 +17,7 @@ TeXLocal runs no AI service, carries no token costs and sends nothing anywhere b
 
 ## 1. AI through MCP
 
-TeXLocal will run a local MCP server, so an agent the user already has can work on a project on their Mac. The server
+Built. TeXLocal runs a local MCP server, so an agent the user already has can work on a project on their Mac. The server
 is in `texlocal-mcp`, over requests `texlocal-core` answers; `docs/mcp.md` has the design.
 
 - Claude Desktop, Claude Code and Codex connect to a local server. ChatGPT and Claude on the web only reach servers on
@@ -25,9 +26,9 @@ is in `texlocal-mcp`, over requests `texlocal-core` answers; `docs/mcp.md` has t
 - Tools: compile, read diagnostics and checks, search, look up labels and citations, SyncTeX in both directions,
   rename a label or citation, and read and write files.
 - A version is saved before an agent edits through MCP, and when files change from outside the editor, so an agent
-  that edits files directly can be undone from History too. Today a change on disk is read without a version.
+  that edits files directly can be undone from History too.
 - An agent adds a reference by looking it up, never from memory: by DOI or arXiv identifier as the editor does now, and
-  by title once step 3 is done. That lookup moves from the app to `texlocal-core`, which can already download.
+  by title once step 3 is done. That lookup has moved from the app to `texlocal-core`, which fetches it over HTTPS.
 - To decide: starting the user's own Claude Code or Codex from inside TeXLocal, already pointed at the project.
 
 OpenAI is retiring Prism, its AI LaTeX editor, and moving its features into Codex, an agent working on local files.
