@@ -348,6 +348,15 @@ async fn a_connection_is_asked_about_one_folder_at_a_time_and_an_answer_is_for_t
         )
         .await;
     assert_eq!(second.await.unwrap().unwrap_err().kind, ErrorKind::Denied);
+    // Refused, it is no longer shown as on a project.
+    rig.find(|e: &Value| {
+        let agents = &e["value"]["value"];
+        let agent = &agents["connected"][0];
+        e["value"]["type"] == "agents"
+            && agents["grants"] != json!([])
+            && agent["asking"] == false
+            && agent["project"].is_null()
+    });
 
     let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
     let grants = serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"].clone();

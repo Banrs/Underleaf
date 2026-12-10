@@ -345,6 +345,11 @@ impl Agent {
         // A refusal holds for the connection; an allowance is a grant, looked up again each time, so forgetting it
         // or its day ending applies at once.
         lock(&self.refused).insert(folder.to_owned());
+        // It isn't shown as working on the project it was refused.
+        if let Some(agent) = lock(&agents.held).connected.get_mut(&self.id) {
+            (agent.project, agent.session, agent.folder) = (None, None, None);
+        }
+        self.service.publish_agents();
         refusal()
     }
 }

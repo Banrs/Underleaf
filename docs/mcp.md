@@ -53,8 +53,8 @@ before an agent first works on a project, and the menu bar shows the agents conn
   image, drawn in white on a badge of the accent colour while an agent holds a project. Its menu has TeXLocal as a
   header, Connected Projects, Agent Activity (each agent with what it is doing as a subtitle: Compiling while a
   `compile` it called runs, Working during any other call, Asking for Access) and Agent Settings…. The core keeps
-  each agent's `activity` from its calls in flight, and publishes the agents only when it changes. The extra goes when
-  the last agent disconnects.
+  each agent's `activity` from its calls in flight, and publishes the agents only when it changes. A refused agent
+  holds no project. The extra goes when the last agent disconnects.
 - A project that isn't open is refused, naming the open ones. An agent can open and create projects, not close or
   remove one: `open_project` and `new_project` send the app an `agentOpen` message, and the app opens the project's
   window behind the one the person is using, without making TeXLocal active. The first call about that project asks,
