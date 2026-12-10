@@ -207,8 +207,9 @@ impl Sessions {
     ) -> Self {
         let hub = Hub::new(listener);
         let _ = service.hub.set(hub.queue.clone());
-        tokio::spawn(service.call("CheckTex", json!({})));
+        // Before TeX is looked for, so the agents are always published first.
         service.publish_agents();
+        tokio::spawn(service.call("CheckTex", json!({})));
         Self {
             service,
             hub,
