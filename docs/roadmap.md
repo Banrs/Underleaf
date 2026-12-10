@@ -49,9 +49,10 @@ import and any later reader give the same LaTeX.
 
 - **Paste as LaTeX** (built). Rich text from Word, a web page or Google Docs pastes as LaTeX, with emphasis, lists, links,
   tables and headings kept, the way a spreadsheet already pastes as a table. Plain ⌘V stays plain text.
-- **Import** (core built; the app's part is in `docs/mac-round.md`). Any document Pandoc reads opens as a new project: Word (`.docx`), OpenDocument (`.odt`), RTF, HTML,
-  Markdown, Jupyter notebooks, Typst, EPUB and some forty formats in all. An old `.doc` is turned into `.docx` first by
-  macOS's `textutil`. Google Docs and Pages come in through their Word export.
+- **Import** (core built; the app's part is in `docs/mac-round.md`). Any document Pandoc reads opens as a new project:
+  Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown, Jupyter notebooks, Typst, EPUB and some forty formats in
+  all. An old `.doc` is turned into `.docx` first by macOS's `textutil`. Google Docs and Pages come in through their
+  Word export.
   - TeXLocal runs Pandoc for its document tree and writes the LaTeX itself, so it has no code per format. Pandoc is
     GPL-licensed, so TeXLocal runs it and never ships it: it uses one already installed, and otherwise offers to
     download the official release (about 36 MB), as it offers TinyTeX.
@@ -61,8 +62,9 @@ import and any later reader give the same LaTeX.
     out, and the project as converted is saved as a version.
   - Our own `.docx` reader is built only if the download proves a barrier. It would replace one reader and nothing
     else.
-- **Export to Word**, for a supervisor or co-author who wants a `.docx`: the project flattened, then converted by
-  Pandoc with the bibliography resolved. It isn't for round trips: custom macros, TikZ and fine layout don't survive.
+- **Export to Word** (core built; the app's part is in `docs/mac-round.md`), for a supervisor or co-author who wants a
+  `.docx`: the project flattened, then converted by Pandoc with the bibliography resolved. It isn't for round trips:
+  custom macros, TikZ and fine layout don't survive.
 - Equations in an image, a scan or a PDF are for an agent through MCP, not for TeXLocal itself.
 
 ## 3. References

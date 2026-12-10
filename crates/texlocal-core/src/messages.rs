@@ -14,7 +14,7 @@ texlocal_latex::messages! {
     not_in_trash(path) = "“{path}” isn’t in the Trash.";
     not_a_folder(path) = "“{path}” isn’t a folder.";
     not_absolute(path) = "“{path}” isn’t a full path.";
-    not_a_zip_path(path) = "“{path}” isn’t a full path ending in .zip.";
+    not_an_export_path(path, extension) = "“{path}” isn’t a full path ending in .{extension}.";
     not_opened_for_agents(path) = "“{path}” isn’t a folder or a .tex file. Opening a zip imports it as a new project, which is for the person using TeXLocal to do.";
     no_poppler = "Rendering a page needs Poppler’s pdftoppm and pdfinfo on the PATH, such as from the poppler-utils package.";
     no_page(page) = "The PDF has no page {page}.";

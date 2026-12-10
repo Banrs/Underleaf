@@ -26,6 +26,7 @@ use super::state::{Lifecycle, Stopped};
 use super::watch::Tree;
 use super::{Compiler, Msg, OnActor, Pending, Preview, Reply, SessionSection, Sessions};
 use crate::CoreError;
+use crate::convert::ExportedDocument;
 use crate::events::{Event, Said, Sent, SessionEvent};
 use crate::import::{ImportConflict, Imported};
 use crate::messages;
@@ -82,6 +83,7 @@ requests! {
         ImportFiles { dir: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> Imported
             = actor.import(&dir, &paths, conflict),
         ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(dest, for_arxiv, true, pending),
+        ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, true, pending),
         SetUiState { patch: UiPatch } -> () = actor.write_ui(patch),
         SynctexForward { file: RelPath, line: u32 } -> ForwardLoc => actor.synctex_forward(file.0, line, pending),
         SynctexInverse { page: f64, x: f64, y: f64, click: Option<PageClick> } -> InverseLoc
@@ -117,6 +119,7 @@ requests! {
             => actor.agent_import(&folder, paths, conflict, pending),
         AgentPutBack { path: RelPath, trashed: PathBuf } -> () = actor.agent_put_back(&path.0, &trashed),
         AgentExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.agent_export(dest, for_arxiv, pending),
+        AgentExportDocx { to: PathBuf } -> ExportedDocument => actor.agent_export_docx(to, pending),
         AgentLookUp { path: RelPath, line: u32, column: u32 } -> Option<QuickHelp>
             => actor.agent_look_up(path.0, line, column, pending),
         PageImage { page: u32, region: Option<Region>, scale: Option<f64> } -> RenderedPage

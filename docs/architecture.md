@@ -10,7 +10,7 @@ change makes a line here wrong, change the line in the same commit.
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
 | `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs), project checks, search, log and SyncTeX reading, diffs, templates, and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, citation lookup, import and export, documents made into projects through Pandoc (`convert.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, citation lookup, import and export, documents made into projects and projects into Word files through Pandoc (`convert.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -120,6 +120,10 @@ for its references as BibTeX, and never with a filter. `rich::pandoc` reads the 
 name what it leaves out, and `rich::write::document` writes the main file with only the packages its content needs.
 The figures, `references.bib` and the main file become a new library project, and what Pandoc passes over without a
 word in a Word or OpenDocument file (tracked changes, comments, text boxes) is counted from its XML.
+
+An export to Word is Pandoc's alone: it reads the saved main file and what it inputs, resolves the citations from the
+bibliographies the main file names, and lists its warnings and the commands it skipped as what didn't convert. It
+runs outside the sandbox, which would keep it from those files and from its own data files.
 
 ## What is kept on disk, and how hard it is flushed
 

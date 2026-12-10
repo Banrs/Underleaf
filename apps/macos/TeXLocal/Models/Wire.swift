@@ -77,6 +77,13 @@ nonisolated struct AgentCreateFolder: SessionRequest {
     var path: String
 }
 
+nonisolated struct AgentExportDocx: SessionRequest {
+    typealias Reply = ExportedDocument
+    static let command = "AgentExportDocx"
+
+    var to: String
+}
+
 nonisolated struct AgentExportZip: SessionRequest {
     typealias Reply = Done
     static let command = "AgentExportZip"
@@ -584,12 +591,23 @@ nonisolated extension Event {
     }
 }
 
+nonisolated struct ExportDocx: SessionRequest {
+    typealias Reply = ExportedDocument
+    static let command = "ExportDocx"
+
+    var to: String
+}
+
 nonisolated struct ExportZip: SessionRequest {
     typealias Reply = Done
     static let command = "ExportZip"
 
     var dest: String
     var forArxiv: Bool
+}
+
+nonisolated struct ExportedDocument: Decodable, Hashable, Sendable {
+    var warnings: [String]
 }
 
 nonisolated enum FileKind: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -1112,7 +1130,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notInTrash = "not_in_trash"
     case notAFolder = "not_a_folder"
     case notAbsolute = "not_absolute"
-    case notAZipPath = "not_a_zip_path"
+    case notAnExportPath = "not_an_export_path"
     case notOpenedForAgents = "not_opened_for_agents"
     case noPoppler = "no_poppler"
     case noPage = "no_page"

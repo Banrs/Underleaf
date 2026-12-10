@@ -18,6 +18,7 @@ use super::Pending;
 use super::actor::{Actor, Timer};
 use super::edits::ProjectEdits;
 use super::history::Then;
+use crate::convert::ExportedDocument;
 use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
@@ -363,21 +364,35 @@ impl Actor {
     /// Exports the project as a zip to a new file, never over one, nor where in the project an agent may not write.
     /// The zip is moved into place only if nothing is there by then.
     pub fn agent_export(&mut self, dest: PathBuf, for_arxiv: bool, reply: Pending<()>) {
-        let zip = (dest.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-        let zip = zip && dest.is_absolute();
-        let (Some(parent), Some(name), true) = (dest.parent(), dest.file_name(), zip) else {
-            let refused = messages::not_a_zip_path(dest.display());
-            return reply.send(Err(CoreError::bad_request(refused)));
+        match self.agent_destination(&dest, "zip") {
+            Ok(()) => self.export(dest, for_arxiv, false, reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    /// Exports the project as a Word file, by the zip export's rules.
+    pub fn agent_export_docx(&mut self, to: PathBuf, reply: Pending<ExportedDocument>) {
+        match self.agent_destination(&to, "docx") {
+            Ok(()) => self.export_docx(to, false, reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    /// Refuses an export's destination that isn't a full path ending in `extension`, or is where in the project an
+    /// agent may not write.
+    fn agent_destination(&self, dest: &Path, extension: &str) -> Result<(), CoreError> {
+        let named = (dest.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
+        let named = named && dest.is_absolute();
+        let (Some(parent), Some(name), true) = (dest.parent(), dest.file_name(), named) else {
+            let refused = messages::not_an_export_path(dest.display(), extension);
+            return Err(CoreError::bad_request(refused));
         };
         let root = self.core.project.root.canonicalize();
         if let (Ok(root), Ok(parent)) = (root, parent.canonicalize())
             && let Ok(within) = parent.strip_prefix(&root)
         {
-            let rel = within.join(name).to_string_lossy().into_owned();
-            if let Err(err) = self.agent_path(&rel) {
-                return reply.send(Err(err));
-            }
+            self.agent_path(&within.join(name).to_string_lossy())?;
         }
-        self.export(dest, for_arxiv, false, reply);
+        Ok(())
     }
 }

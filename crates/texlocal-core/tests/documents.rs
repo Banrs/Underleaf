@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use base64::Engine;
-use common::Library;
+use common::{Library, Rig};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 use zip::write::SimpleFileOptions;
@@ -191,4 +191,36 @@ async fn what_isnt_a_document_pandoc_reads_is_refused() {
         }
     }
     assert!(library.projects().as_array().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_exports_to_word_with_its_citations_resolved_and_what_didnt_convert_listed() {
+    if !pandoc() {
+        return;
+    }
+    let main = "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\n\
+                As \\cite{knuth} says, \\weirdmacro{x}.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\
+                \\end{document}\n";
+    let refs = "@book{knuth, title = {The TeXbook}, author = {Knuth, Donald}, year = {1986}}\n";
+    let rig = Rig::open(&[("main.tex", main), ("refs.bib", refs)]).await;
+    let to = rig.library.path("P.docx");
+    let exported = rig.call("ExportDocx", json!({ "to": to }));
+    let skipped = "Skipped '\\weirdmacro{x}' at main.tex line 4 column 37";
+    assert_eq!(exported["warnings"], json!([skipped]));
+    let mut zip = ZipArchive::new(File::open(&to).unwrap()).unwrap();
+    let mut document = String::new();
+    let mut entry = zip.by_name("word/document.xml").unwrap();
+    entry.read_to_string(&mut document).unwrap();
+    for part in ["Intro", "Knuth", "The TeXbook"] {
+        assert!(document.contains(part), "{part} isn't in the Word file");
+    }
+
+    assert_eq!(
+        rig.refuse("AgentExportDocx", json!({ "to": to })),
+        ErrorKind::Conflict
+    );
+    for to in ["P.docx".into(), rig.library.path("P.odt")] {
+        let refused = rig.refuse("AgentExportDocx", json!({ "to": to }));
+        assert_eq!(refused, ErrorKind::Invalid);
+    }
 }

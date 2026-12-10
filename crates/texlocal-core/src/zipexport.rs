@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::json;
+use tempfile::TempPath;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -53,6 +54,11 @@ pub(crate) fn export_zip(
         writer.write_all(bytes)?;
     }
     writer.finish()?;
+    persist(temp, dest, replace)
+}
+
+/// Moves a finished export into place, over a file there only if `replace`.
+pub(crate) fn persist(temp: TempPath, dest: &Path, replace: bool) -> Result<(), CoreError> {
     let persisted = match replace {
         true => temp.persist(dest),
         false => temp.persist_noclobber(dest),
@@ -62,8 +68,7 @@ pub(crate) fn export_zip(
             CoreError::conflict(messages::exists_already(dest.display()))
         }
         _ => CoreError::at(dest)(err.error),
-    })?;
-    Ok(())
+    })
 }
 
 fn add_file(writer: &mut ZipWriter<File>, rel: &str, path: &Path) -> Result<(), CoreError> {

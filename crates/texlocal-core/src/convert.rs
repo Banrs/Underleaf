@@ -1,6 +1,7 @@
 //! Documents of the formats Pandoc reads made into projects: Pandoc reads the document into its tree, the rich model
-//! takes the tree, and its writer writes the LaTeX.
+//! takes the tree, and its writer writes the LaTeX. And projects made into Word files, by Pandoc alone.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,9 +19,13 @@ use crate::paths;
 use crate::projects::{self, ProjectInfo, copy_paths};
 use crate::service::Service;
 use crate::settings::{SettingsPatch, write_settings};
-use crate::{SETTINGS_FILE, pandoc, sys};
+use crate::{SETTINGS_FILE, atomic, pandoc, sys, zipexport};
 
 const MAX_DOCUMENT: u64 = 200 << 20;
+/// Commands that only lay out a page, which a Word file has no use for, so their being skipped isn't news.
+const LAYOUT: &str = "bibliographystyle bigskip centering cleardoublepage clearpage geometry hspace maketitle \
+                      medskip newpage noindent pagebreak pagestyle raggedleft raggedright setlength smallskip \
+                      thispagestyle vspace";
 /// How much of a Word or OpenDocument file's XML is scanned for what Pandoc leaves out.
 const MAX_SCANNED: u64 = 64 << 20;
 
@@ -141,6 +146,82 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         project,
         left_out: left_out.collect(),
     })
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ExportedDocument {
+    // What Pandoc said it couldn't convert, one line each.
+    pub warnings: Vec<String>,
+}
+
+/// Converts a project to a Word file through Pandoc, with its citations resolved from its bibliographies, and moves
+/// it to `to`, over a file there only if `replace`.
+pub(crate) async fn export(
+    service: &Service,
+    owner: Option<u64>,
+    root: &Path,
+    main: &str,
+    bibliographies: &[String],
+    to: &Path,
+    replace: bool,
+) -> Result<ExportedDocument, CoreError> {
+    let pandoc = pandoc::found(service).await?;
+    let folder = to.parent().unwrap_or(Path::new("."));
+    let (_, temp) = atomic::create_temp(folder).map_err(CoreError::at(to))?;
+    // Not sandboxed: the main file's inputs, images and bibliographies are other files, and the Word writer reads
+    // Pandoc's own data files.
+    let mut command = pandoc::command(&pandoc, &service.tool_paths().0);
+    command.current_dir(root);
+    command.args(["--from", "latex", "--to", "docx", "--citeproc", "--verbose"]);
+    command.arg("--resource-path").arg(root);
+    command.arg("--output").arg(&temp);
+    for bibliography in bibliographies {
+        command.arg("--bibliography").arg(root.join(bibliography));
+    }
+    command.arg("--").arg(main);
+    match pandoc::run(&service.processes, owner, command).await? {
+        (0, said) => {
+            zipexport::persist(temp, to, replace)?;
+            Ok(ExportedDocument {
+                warnings: warnings(&said),
+            })
+        }
+        (_, said) => Err(pandoc::failed(&said)),
+    }
+}
+
+/// Pandoc's warnings, and the commands it skipped other than those that only lay out a page, each once and on one
+/// line. A skipped command over several lines is cut to its first.
+fn warnings(said: &str) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    let mut kept = false;
+    for line in said.lines() {
+        let skipped = line.strip_prefix("[INFO] ");
+        let skipped = skipped.filter(|info| info.starts_with("Skipped '\\"));
+        if let Some(warning) = line.strip_prefix("[WARNING] ").or(skipped) {
+            let command = warning.strip_prefix("Skipped '\\").map(|command| {
+                let mut name = command.split(|c: char| !c.is_ascii_alphabetic());
+                name.next().unwrap_or_default()
+            });
+            kept = !command.is_some_and(|command| LAYOUT.split_whitespace().any(|c| c == command));
+            if kept {
+                warnings.push(warning.to_owned());
+            }
+        } else if line.starts_with('[') {
+            kept = false;
+        } else if let Some(warning) = warnings.last_mut().filter(|_| kept) {
+            if !warning.starts_with("Skipped") {
+                warning.push(' ');
+                warning.push_str(line.trim());
+            } else if let Some(at) = line.rfind("' at ") {
+                warning.push('…');
+                warning.push_str(&line[at..]);
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    warnings.retain(|warning| seen.insert(warning.clone()));
+    warnings
 }
 
 fn extension(path: &Path) -> String {
@@ -285,5 +366,26 @@ mod tests {
         assert_eq!(safe("rId21.png"), "rId21.png");
         assert_eq!(safe("my figure (1).png"), "my-figure--1-.png");
         assert_eq!(safe(".hidden.png"), "image.hidden.png");
+    }
+
+    #[test]
+    fn pandocs_warnings_and_skipped_commands_are_listed_once_each_without_layout() {
+        let said = "[INFO] Could not load include file graphicx.sty at main.tex line 2 column 40\n\
+                    [INFO] Skipped '\\geometry{margin=1in}' at main.tex line 3 column 22\n\
+                    [INFO] Skipped '\\weird{x}' at main.tex line 5 column 9\n\
+                    [INFO] Skipped '\\centering' at main.tex line 6 column 29\n\
+                    [INFO] Skipped '\\centering' at main.tex line 6 column 29\n\
+                    [INFO] Skipped '\\begin{tikzpicture}\n  \\draw (0,0) -- (1,1);\n  \\end{tikzpicture}' at \
+                    main.tex line 7 column 20\n\
+                    [INFO] Running filter citeproc\n\
+                    [WARNING] Citeproc: citation missing not found\n\
+                    [WARNING] Could not fetch resource nope.png: replacing image with description\n";
+        let expected = [
+            "Skipped '\\weird{x}' at main.tex line 5 column 9",
+            "Skipped '\\begin{tikzpicture}…' at main.tex line 7 column 20",
+            "Citeproc: citation missing not found",
+            "Could not fetch resource nope.png: replacing image with description",
+        ];
+        assert_eq!(warnings(said), expected);
     }
 }

@@ -39,3 +39,6 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   show the left-out list (`leftOut`: what and how many) with the new project. An old `.doc` goes through textutil in
   the core: check it on a real `.doc`. Acceptance: a real Word file with equations, footnotes, images and Zotero
   citations imports, compiles, and lists what it left out.
+- File › Export as Word…: a save panel for a `.docx` beside Export as Zip…, sending `ExportDocx`; offer
+  `InstallPandoc` when Pandoc is missing, and show the answer's `warnings` (what didn't convert) when there are any.
+  Open the result in Word or Pages: headings, citations and the bibliography, footnotes, equations and figures.
