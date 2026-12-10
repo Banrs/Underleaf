@@ -31,6 +31,17 @@ nonisolated struct AddCitation: SessionRequest {
     var entry: String
 }
 
+nonisolated struct AddComment: SourceRequest {
+    typealias Reply = Change?
+    static let command = "AddComment"
+
+    var line: Int
+    var author: String
+    var date: String
+    var text: String
+    var selections: [TextRange]
+}
+
 nonisolated struct AddReference: SessionRequest {
     typealias Reply = AddedCitation
     static let command = "AddReference"
@@ -403,6 +414,22 @@ nonisolated struct CodeRanges: SourceRequest {
     var checker: Checker
 }
 
+nonisolated struct CommentAsTodo: SourceRequest {
+    typealias Reply = Change?
+    static let command = "CommentAsTodo"
+
+    var line: Int
+    var selections: [TextRange]
+}
+
+nonisolated struct CommentThread: Decodable, Hashable, Sendable {
+    var line: Int
+    var lines: Int
+    var anchor: Int
+    var about: String
+    var entries: [Entry]
+}
+
 nonisolated struct CompareVersion: SessionRequest {
     typealias Reply = [DiffLine]
     static let command = "CompareVersion"
@@ -578,6 +605,17 @@ nonisolated enum Engine: String, Codable, CaseIterable, Hashable, Sendable {
         case .lualatex: "LuaLaTeX"
         }
     }
+}
+
+nonisolated struct Entry: Decodable, Hashable, Sendable {
+    var kind: EntryKind
+    var author: String?
+    var date: String?
+    var text: String
+}
+
+nonisolated enum EntryKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case note, reply, todo
 }
 
 nonisolated enum ErrorKind: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -1746,6 +1784,17 @@ nonisolated struct Replied<Payload: Decodable & Sendable>: Decodable, Sendable {
     var answer: Answered<Payload>
 }
 
+nonisolated struct ReplyComment: SourceRequest {
+    typealias Reply = Change?
+    static let command = "ReplyComment"
+
+    var line: Int
+    var author: String
+    var date: String
+    var text: String
+    var selections: [TextRange]
+}
+
 nonisolated enum Resolution: String, Encodable, CaseIterable, Hashable, Sendable {
     case save, revert, cancel, close
 }
@@ -1756,6 +1805,14 @@ nonisolated struct Resolve: SessionRequest {
 
     var path: String
     var answer: Resolution
+}
+
+nonisolated struct ResolveComment: SourceRequest {
+    typealias Reply = Change?
+    static let command = "ResolveComment"
+
+    var line: Int
+    var selections: [TextRange]
 }
 
 nonisolated struct RestorationProject: Decodable, Hashable, Sendable {
@@ -2129,6 +2186,11 @@ nonisolated struct TextStyles: Decodable, Hashable, Sendable {
     var bold: [TextEdit]?
     var italic: [TextEdit]?
     var underline: [TextEdit]?
+}
+
+nonisolated struct Threads: SourceRequest {
+    typealias Reply = [CommentThread]
+    static let command = "Threads"
 }
 
 nonisolated struct TidyBibliography: SessionRequest {

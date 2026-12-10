@@ -1,5 +1,6 @@
 mod call;
 pub mod catalog;
+pub mod comments;
 mod complete;
 mod edit;
 mod folds;

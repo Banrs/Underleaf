@@ -21,6 +21,8 @@ const FRAGMENTS: &[&str] = &[
     "\\[",
     "\\]",
     "%",
+    "% NOTE(Ada, 2026-12-10): ",
+    "% TODO ",
     "{",
     "}",
     "[",
@@ -191,7 +193,7 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
             let mut field = || json!({ "start": rng.below(8), "length": rng.below(4), "index": 0 });
             json!({ "fields": [field(), field()], "at": at })
         }
-        "EndSnippet" | "Folds" => json!({}),
+        "EndSnippet" | "Folds" | "Threads" => json!({}),
         "InsertTab" => json!({ "selections": selections, "step": rng.below(3) as i64 - 1 }),
         "MoveLines" => json!({ "selections": selections, "up": rng.chance(2) }),
         "ToggleStyle" => {
@@ -199,6 +201,13 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
         }
         "Wrap" => {
             json!({ "selections": selections, "template": rng.pick(&["$$0$", "\\emph{$0}", "$0"]) })
+        }
+        "AddComment" | "ReplyComment" => {
+            let line = rng.below(len / 8 + 3);
+            json!({ "line": line, "author": rng.text(1), "date": "2026-12-10", "text": rng.text(2), "selections": selections })
+        }
+        "ResolveComment" | "CommentAsTodo" => {
+            json!({ "line": rng.below(len / 8 + 3), "selections": selections })
         }
         "MapSelections" => {
             let edit =

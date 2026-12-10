@@ -1,4 +1,5 @@
 use super::catalog::{Menus, menus};
+use super::comments::{self, Thread};
 use super::complete::{Completions, Definition, SnippetField, SymbolName};
 use super::edit::{Change, TextStyle, include_graphics, map_selections};
 use super::folds::Fold;
@@ -45,6 +46,11 @@ calls! {
         PasteRich { selection: TextRange, html: String, booktabs: bool } -> Option<Change> = doc.paste_rich(selection, &html, booktabs);
         MapSelections { edits: Vec<TextEdit>, selections: Vec<TextRange> } -> Vec<TextRange> = map_selections(&edits, &selections);
         Folds {} -> Vec<Fold> = doc.folds();
+        Threads {} -> Vec<Thread> = comments::threads(&doc.text);
+        AddComment { line: u32, author: String, date: String, text: String, selections: Vec<TextRange> } -> Option<Change> = comments::add(&doc.text, line, &author, &date, &text).map(|e| Change::one(e, &selections));
+        ReplyComment { line: u32, author: String, date: String, text: String, selections: Vec<TextRange> } -> Option<Change> = comments::reply(&doc.text, line, &author, &date, &text).map(|e| Change::one(e, &selections));
+        ResolveComment { line: u32, selections: Vec<TextRange> } -> Option<Change> = comments::resolve(&doc.text, line).map(|e| Change::one(e, &selections));
+        CommentAsTodo { line: u32, selections: Vec<TextRange> } -> Option<Change> = comments::as_todonote(&doc.text, line).map(|e| Change::one(e, &selections));
     }
 }
 

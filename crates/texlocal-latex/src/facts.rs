@@ -9,6 +9,7 @@ use crate::bib;
 use crate::message::Message;
 use crate::messages;
 use crate::syntax::catalog::CATALOG;
+use crate::syntax::comments::{self, Thread};
 use crate::syntax::headings::plain_title;
 use crate::syntax::prose::Reading;
 use crate::syntax::scan::{Group, Scanner, Visit, braced};
@@ -64,6 +65,7 @@ pub struct Facts {
     pub(crate) bibliographies: Vec<String>,
     pub(crate) slips: Vec<Slip>,
     pub(crate) end: Option<Place>,
+    pub threads: Vec<Thread>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -180,6 +182,7 @@ impl Facts {
             structure: Structure::default(),
             title: None,
             heading_line: None,
+            comments: Vec::new(),
         };
         let mut scanner = Scanner::default();
         scanner.run(&text.units, text.units.len(), &[], &mut reader);
@@ -188,6 +191,7 @@ impl Facts {
             defined,
             prose,
             structure,
+            comments,
             ..
         } = reader;
         let (slips, end) = structure.finish(&text, scanner.groups());
@@ -196,6 +200,7 @@ impl Facts {
         facts.defined = Arc::new(defined);
         facts.slips = slips;
         facts.end = end.map(|end| Place::of(&text, end..end));
+        facts.threads = comments::read(&text, &comments);
         facts
     }
 
@@ -243,6 +248,7 @@ struct Reader<'a> {
     structure: Structure,
     title: Option<(usize, String)>,
     heading_line: Option<usize>,
+    comments: Vec<usize>,
 }
 
 impl Visit for Reader<'_> {
@@ -252,6 +258,7 @@ impl Visit for Reader<'_> {
 
     fn comment(&mut self, from: usize, to: usize) {
         self.prose.comment(from, to);
+        self.comments.push(from);
     }
 
     fn command(&mut self, name: &str, start: usize, name_end: usize) {

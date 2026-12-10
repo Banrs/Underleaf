@@ -19,6 +19,17 @@ pub(crate) struct Change {
     pub(crate) selections: Vec<TextRange>,
 }
 
+impl Change {
+    /// One edit, with the selections moved through it.
+    pub(crate) fn one(edit: TextEdit, selections: &[TextRange]) -> Self {
+        let edits = vec![edit];
+        Self {
+            selections: map_selections(&edits, selections),
+            edits,
+        }
+    }
+}
+
 type Styled = fn(TextStyles) -> Option<Vec<TextEdit>>;
 
 #[derive(Deserialize, JsonSchema)]
