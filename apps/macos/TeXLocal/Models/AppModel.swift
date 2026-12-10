@@ -59,6 +59,7 @@ protocol AppWindow: AnyObject {
     func revealSidebar()
     func focusSearch()
     func show()
+    func showBehind()
     func close()
 }
 
@@ -140,6 +141,7 @@ final class AppModel {
         paper = choice(DefaultsKey.pdfPaper, .white)
         settingsPane = choice(DefaultsKey.settingsPane, .general)
         buildPanelHeight = defaults.double(forKey: DefaultsKey.buildPanelHeight)
+        core.agentOpened = { [weak self] id in self?.openForAgent(id) }
     }
 
     func opened(_ window: WindowModel) { windows.append(window) }
@@ -173,6 +175,15 @@ final class AppModel {
     func window(showing id: String) -> WindowModel? { windows.first { $0.shownProject?.id == id } }
 
     func canChange(_ project: ProjectInfo) -> Bool { !project.opened && window(showing: project.id) == nil }
+
+    /// Opens a project’s window for an agent that asked, behind the window the person is using. An agent can’t close one.
+    func openForAgent(_ id: String) {
+        guard window(showing: id) == nil else { return }
+        let window = openWindow(id)
+        Task {
+            if await window.load() { window.controller?.showBehind() }
+        }
+    }
 
     func visited(_ id: String) {
         recentProjects = Array(([id] + recentProjects.filter { $0 != id }).prefix(recentLimit()))

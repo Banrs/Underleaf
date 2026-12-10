@@ -59,6 +59,13 @@ nonisolated enum AgentAnswer: String, Encodable, CaseIterable, Hashable, Sendabl
     case alwaysAllow, allowForADay, dontAllow
 }
 
+nonisolated struct AgentApplyFix: SessionRequest {
+    typealias Reply = AgentFixed
+    static let command = "AgentApplyFix"
+
+    var id: String
+}
+
 nonisolated struct AgentCreateFolder: SessionRequest {
     typealias Reply = String
     static let command = "AgentCreateFolder"
@@ -66,10 +73,44 @@ nonisolated struct AgentCreateFolder: SessionRequest {
     var path: String
 }
 
+nonisolated struct AgentExportZip: SessionRequest {
+    typealias Reply = Done
+    static let command = "AgentExportZip"
+
+    var dest: String
+    var forArxiv: Bool
+}
+
+nonisolated struct AgentFix: Decodable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var forAgents: Bool
+}
+
+nonisolated struct AgentFixed: Decodable, Hashable, Sendable {
+    var edits: ProjectEdits?
+    var installed: String?
+}
+
 nonisolated struct AgentGrant: Decodable, Hashable, Sendable {
     var program: String
     var folder: String
     var until: UInt64?
+}
+
+nonisolated struct AgentImportFiles: SessionRequest {
+    typealias Reply = AgentImported
+    static let command = "AgentImportFiles"
+
+    var folder: String
+    var paths: [String]
+    var conflict: ImportConflict?
+}
+
+nonisolated struct AgentImported: Decodable, Hashable, Sendable {
+    var existing: [Clash]
+    var paths: [String]
+    var snapshot: String?
 }
 
 nonisolated struct AgentInfo: Decodable, Hashable, Sendable {
@@ -87,6 +128,7 @@ nonisolated struct AgentIssue: Decodable, Hashable, Sendable {
     var file: String?
     var line: Int?
     var message: String
+    var fix: AgentFix?
 }
 
 nonisolated enum AgentIssueFrom: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -102,12 +144,33 @@ nonisolated struct AgentIssues: Decodable, Hashable, Sendable {
     var issues: [AgentIssue]
 }
 
+nonisolated struct AgentLookUp: SessionRequest {
+    typealias Reply = QuickHelp?
+    static let command = "AgentLookUp"
+
+    var path: String
+    var line: Int
+    var column: Int
+}
+
 nonisolated struct AgentMove: SessionRequest {
     typealias Reply = RenameResult?
     static let command = "AgentMove"
 
     var from: String
     var to: String
+}
+
+nonisolated struct AgentOpen: Decodable, Hashable, Sendable {
+    var id: String
+}
+
+nonisolated struct AgentPutBack: SessionRequest {
+    typealias Reply = Done
+    static let command = "AgentPutBack"
+
+    var path: String
+    var trashed: String
 }
 
 nonisolated struct AgentRename: SessionRequest {
@@ -1005,6 +1068,17 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noSuchSession = "no_such_session"
     case sessionOpen = "session_open"
     case notForAgents = "not_for_agents"
+    case shellEscapeNotForAgents = "shell_escape_not_for_agents"
+    case notInTrash = "not_in_trash"
+    case notAFolder = "not_a_folder"
+    case notAbsolute = "not_absolute"
+    case notAZipPath = "not_a_zip_path"
+    case noPoppler = "no_poppler"
+    case noPage = "no_page"
+    case pageUnrendered = "page_unrendered"
+    case regionOffPage = "region_off_page"
+    case noPlace = "no_place"
+    case noApp = "no_app"
     case noSuchAgent = "no_such_agent"
     case agentRefused = "agent_refused"
     case buildNotSaved = "build_not_saved"
@@ -1196,6 +1270,15 @@ nonisolated struct PageClick: Encodable, Hashable, Sendable {
     var at: Int
 }
 
+nonisolated struct PageImage: SessionRequest {
+    typealias Reply = RenderedPage
+    static let command = "PageImage"
+
+    var page: Int
+    var region: Region?
+    var scale: Double?
+}
+
 nonisolated struct PageLines: SessionRequest {
     typealias Reply = [PageSpan]
     static let command = "PageLines"
@@ -1374,6 +1457,13 @@ nonisolated struct ReferenceAt: SourceRequest {
     var at: Int
 }
 
+nonisolated struct Region: Codable, Hashable, Sendable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+}
+
 nonisolated struct ReloadProjects: LibraryRequest {
     typealias Reply = Done
     static let command = "ReloadProjects"
@@ -1423,6 +1513,17 @@ nonisolated struct RenderMath: SyntaxRequest {
     var size: Double
 }
 
+nonisolated struct RenderedPage: Decodable, Hashable, Sendable {
+    var page: Int
+    var png: Data
+    var width: Int
+    var height: Int
+    var pageWidth: Double
+    var pageHeight: Double
+    var region: Region
+    var scale: Double
+}
+
 nonisolated struct Replace: SessionRequest {
     typealias Reply = ProjectEdits
     static let command = "Replace"
@@ -1468,6 +1569,7 @@ nonisolated enum Said<Payload: Decodable & Sendable>: Decodable, Sendable {
     case event(SessionEvent)
     case library(LibrarySection)
     case log(Log)
+    case agentOpen(AgentOpen)
 
     enum CodingKeys: String, CodingKey { case type, value }
 }
@@ -1480,6 +1582,7 @@ nonisolated extension Said {
         case "event": self = .event(try wire.decode(SessionEvent.self, forKey: .value))
         case "library": self = .library(try wire.decode(LibrarySection.self, forKey: .value))
         case "log": self = .log(try wire.decode(Log.self, forKey: .value))
+        case "agentOpen": self = .agentOpen(try wire.decode(AgentOpen.self, forKey: .value))
         case let type: throw DecodingError.dataCorruptedError(forKey: .type, in: wire, debugDescription: "No case \(type)")
         }
     }
