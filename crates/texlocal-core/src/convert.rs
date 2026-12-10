@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use texlocal_latex::cite;
+use texlocal_latex::facts::Facts;
 use texlocal_latex::message::Message;
 use texlocal_latex::rich::{pandoc as tree, write};
 use texlocal_latex::{FileKind, file_kind, same_folded};
@@ -22,6 +24,7 @@ use crate::settings::{SettingsPatch, write_settings};
 use crate::{SETTINGS_FILE, atomic, pandoc, sys, zipexport};
 
 const MAX_DOCUMENT: u64 = 200 << 20;
+const MAX_LIBRARY: u64 = 50 << 20;
 /// Commands that only lay out a page, which a Word file has no use for, so their being skipped isn't news.
 const LAYOUT: &str = "bibliographystyle bigskip centering cleardoublepage clearpage geometry hspace maketitle \
                       medskip newpage noindent pagebreak pagestyle raggedleft raggedright setlength smallskip \
@@ -146,6 +149,61 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         project,
         left_out: left_out.collect(),
     })
+}
+
+/// A reference manager's library as BibTeX, and whether its keys are its own: a `.bib` as it is, and a RIS file, an
+/// EndNote XML library or CSL JSON through Pandoc, which makes up keys for the first two.
+pub(crate) async fn library(
+    service: &Service,
+    owner: u64,
+    path: &Path,
+) -> Result<(String, bool), CoreError> {
+    if !path.is_absolute() {
+        return Err(CoreError::bad_request(messages::not_absolute(
+            path.display(),
+        )));
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let meta = fs::metadata(path).map_err(CoreError::at(path))?;
+    let from = match extension(path).as_str() {
+        _ if !meta.is_file() => None,
+        "bib" => Some("bibtex"),
+        "ris" => Some("ris"),
+        "xml" => Some("endnotexml"),
+        "json" => Some("csljson"),
+        _ => None,
+    };
+    let from = from.ok_or_else(|| CoreError::bad_request(messages::not_a_library(&name)))?;
+    if meta.len() > MAX_LIBRARY {
+        return Err(CoreError::bad_request(messages::library_too_large(&name)));
+    }
+    let library = match from {
+        "bibtex" => crate::lf(crate::lossy_string(fs::read(path)?)),
+        _ => {
+            let pandoc = pandoc::found(service).await?;
+            let (temp, path_env) = (tempfile::tempdir()?, service.tool_paths().0);
+            let write = |to: &str| {
+                let mut command = pandoc::command(&pandoc, &path_env);
+                command.arg("--sandbox").args(["--from", from, "--to", to]);
+                command.arg("--output").arg(temp.path().join(to)).arg(path);
+                pandoc::run(&service.processes, Some(owner), command)
+            };
+            let (bibtex, biblatex) = tokio::try_join!(write("bibtex"), write("biblatex"))?;
+            if let Some((_, said)) = [bibtex, biblatex].iter().find(|(code, _)| *code != 0) {
+                return Err(pandoc::failed(said));
+            }
+            let written = |to: &str| fs::read_to_string(temp.path().join(to));
+            cite::converted(&written("bibtex")?, &written("biblatex")?)
+        }
+    };
+    if Facts::read(&library, FileKind::Bib)
+        .defined
+        .citations
+        .is_empty()
+    {
+        return Err(CoreError::bad_request(messages::no_references(&name)));
+    }
+    Ok((library, matches!(from, "bibtex" | "csljson")))
 }
 
 #[derive(Serialize, JsonSchema)]

@@ -11,12 +11,14 @@ use texlocal_latex::logparse::Fix;
 use texlocal_latex::project::Indexed;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::SymbolKind;
+use texlocal_latex::tidy::{Finding, TidyFix};
 use texlocal_latex::wordmatch::{PdfHit, PdfPage};
 use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
 use super::agent::{AgentIssues, FileText, HeadingList, Summary};
 use super::agent_edits::{AgentFixed, AgentImported};
+use super::bibliography::ImportedReferences;
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, FoundReference, ProjectEdits};
@@ -69,6 +71,12 @@ requests! {
         AddReference { id: String } -> AddedCitation => actor.add_reference(&id, false, pending),
         FindReferences { query: String } -> Vec<FoundReference> => actor.find_references(query, pending),
         ReferenceInPdf { path: PathBuf } -> PdfReference => actor.reference_in_pdf(path, pending),
+        TidyBibliography {} -> Vec<Finding> => actor.tidy_bibliography(pending),
+        ApplyTidyFix { fix: TidyFix } -> ProjectEdits => {
+            let fix = actor.tidy_fix(fix, false);
+            actor.before(Some(Reason::TidyBibliography), fix, pending);
+        },
+        ImportReferences { path: PathBuf } -> ImportedReferences => actor.import_references(path, false, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
@@ -114,6 +122,9 @@ requests! {
         AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
             => actor.history_restore(id, paths, true, pending),
         AgentAddReference { id: String } -> AddedCitation => actor.add_reference(&id, true, pending),
+        AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => actor.agent_tidy_fix(fix, pending),
+        AgentImportReferences { path: PathBuf } -> ImportedReferences
+            => actor.import_references(path, true, pending),
         AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
         AgentTrash { path: RelPath } -> Option<PathBuf> = actor.agent_trash(&path.0),
         AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),

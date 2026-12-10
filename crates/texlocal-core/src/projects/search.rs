@@ -120,12 +120,14 @@ pub fn search_project(
     Ok(groups)
 }
 
+/// The text put in place of each place in a file, in order.
+pub(crate) type Replacements = Vec<(Place, String)>;
+
 pub(crate) fn replace_in_files(
     project: &Project,
     open: Option<&str>,
     chosen: &dyn Fn(&str) -> bool,
-    found: &dyn Fn(&str, &str) -> Vec<Place>,
-    to: &str,
+    found: &dyn Fn(&str, &str) -> Replacements,
 ) -> Result<Vec<Written>, CoreError> {
     let replace = |abs: &Path, rel: &str| -> Result<Option<(String, usize, String)>, CoreError> {
         let Some(bytes) = read_capped(abs, cap(rel))? else {
@@ -142,7 +144,7 @@ pub(crate) fn replace_in_files(
         if !utf8 {
             return Err(CoreError::bad_request(messages::not_utf8_file(rel)));
         }
-        let now = replaced(&file, &places, to);
+        let now = replaced(&file, &places);
         if file.len().max(now.len()) as u64 > MAX_KEPT {
             return Err(CoreError::bad_request(messages::too_large_to_keep(rel)));
         }
@@ -176,27 +178,38 @@ pub(crate) fn replace_in_files(
     })
 }
 
-fn replaced(file: &str, places: &[Place], to: &str) -> String {
-    let to = &to.replace('\n', newline(file));
+fn replaced(file: &str, places: &[(Place, String)]) -> String {
     let byte = |s: &str, units: u32| utf16::byte_offset(s, units as usize).unwrap_or(s.len());
+    let ends = file.match_indices(['\r', '\n']);
+    let ends = ends.filter(|&(at, end)| end == "\n" || !file[at..].starts_with("\r\n"));
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(ends.map(|(at, _)| at + 1))
+        .collect();
     let mut out = String::with_capacity(file.len());
-    let (mut line, mut column, mut copied) = (1, 0, 0);
-    for place in places {
-        let mut start = copied;
-        while line < place.line {
-            let end = start + file[start..].find(['\r', '\n']).expect("the place's line");
-            start = end + 1 + usize::from(file[end..].starts_with("\r\n"));
-            line += 1;
-            column = 0;
-        }
-        let at = start + byte(&file[start..], place.column - column);
+    let mut copied = 0;
+    for (place, to) in places {
+        let start = starts[place.line as usize - 1];
+        let at = start + byte(&file[start..], place.column);
         out.push_str(&file[copied..at]);
-        out.push_str(to);
-        copied = at + byte(&file[at..], place.length);
-        column = place.column + place.length;
+        out.push_str(&to.replace('\n', newline(file)));
+        copied = at + spanned(&file[at..], place.length);
     }
     out.push_str(&file[copied..]);
     out
+}
+
+/// The bytes `units` UTF-16 units of LF text span in `text`, whose line endings may be CRLF.
+fn spanned(text: &str, units: u32) -> usize {
+    let mut counted = 0;
+    for (at, c) in text.char_indices() {
+        if counted >= units as usize {
+            return at;
+        }
+        if c != '\r' || !text[at..].starts_with("\r\n") {
+            counted += c.len_utf16();
+        }
+    }
+    text.len()
 }
 
 #[cfg(test)]
@@ -204,6 +217,24 @@ mod tests {
     use texlocal_latex::search::Query;
 
     use super::*;
+
+    #[test]
+    fn a_replacement_over_lines_keeps_crlf_endings_and_the_places_after_it() {
+        let place = |line, column, length| Place {
+            line,
+            column,
+            length,
+        };
+        let file = "@a{x}\r\n\r\n@b{y}\r\n\r\n@c{z, crossref={y}}\r\n";
+        let edits = [
+            (place(3, 0, 7), String::new()),
+            (place(5, 16, 1), "x".into()),
+        ];
+        assert_eq!(
+            replaced(file, &edits),
+            "@a{x}\r\n\r\n@c{z, crossref={x}}\r\n"
+        );
+    }
 
     #[test]
     fn groups_are_sorted_after_the_global_limit_and_one_hit_per_line_are_applied() {

@@ -935,3 +935,148 @@ async fn an_agent_asks_the_app_to_open_a_project_of_the_library() {
     assert_eq!(asked["value"]["id"], other);
     assert!(rig.library.service.open_for_agent("nope").is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_merges_a_duplicate_tidying_found_and_its_citations_name_the_entry_kept() {
+    let twice = "@article{notes, author={A. Lovelace}, year={1843}, title={Notes}}\n";
+    let refs = format!("{REFS}\n{twice}");
+    let main = MAIN.replace("\\cite{known}", "\\cite{known,notes}");
+    let rig = Rig::open(&[
+        ("main.tex", &main),
+        ("ch.tex", CHAPTER),
+        ("refs.bib", &refs),
+    ])
+    .await;
+    rig.section("outline", |outline| !outline.is_null());
+    let found = ask(&rig, "TidyBibliography", json!({})).await;
+    let duplicate = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "duplicate");
+    let duplicate = duplicate.unwrap_or_else(|| panic!("{found}"));
+    assert_eq!(
+        (&duplicate["key"], &duplicate["line"]),
+        (&json!("notes"), &json!(3))
+    );
+    let fix = duplicate["fix"].clone();
+    assert_eq!(
+        fix,
+        json!({ "type": "merge", "value": { "remove": "notes", "keep": "known" } })
+    );
+    assert_eq!(rig.read("refs.bib"), refs, "tidying only proposes");
+
+    let merged = ask(&rig, "AgentApplyTidyFix", json!({ "fix": fix })).await;
+    assert!(merged["snapshot"].is_string(), "{merged}");
+    assert_eq!(rig.read("refs.bib"), REFS);
+    assert!(rig.read("main.tex").contains("\\cite{known,known}"));
+    assert_eq!(reasons(&rig).iter().filter(|r| *r == "agent").count(), 1);
+    assert_eq!(
+        refused(&rig, "AgentApplyTidyFix", json!({ "fix": fix })).await,
+        ErrorKind::Conflict
+    );
+
+    let rename = json!({ "type": "rename", "value": { "from": "known", "to": "lovelace1843" } });
+    ask(&rig, "AgentApplyTidyFix", json!({ "fix": rename })).await;
+    assert!(rig.read("refs.bib").starts_with("@article{lovelace1843,"));
+    assert!(
+        rig.read("main.tex")
+            .contains("\\cite{lovelace1843,lovelace1843}")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_of_entries_that_arent_the_same_work_is_refused_and_changes_nothing() {
+    let other = "@book{other, author={Alan Turing}, year={1936}, title={Computable Numbers}}\n";
+    let refs = format!("{REFS}{other}");
+    let rig = Rig::open(&[("main.tex", MAIN), ("refs.bib", &refs)]).await;
+    let merge = json!({ "type": "merge", "value": { "remove": "other", "keep": "known" } });
+    assert_eq!(
+        refused(&rig, "AgentApplyTidyFix", json!({ "fix": merge })).await,
+        ErrorKind::Conflict
+    );
+    assert_eq!(rig.read("refs.bib"), refs);
+    assert!(!reasons(&rig).contains(&json!("agent")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_imports_a_library_skipping_what_the_bibliography_has_and_freeing_clashing_keys() {
+    let rig = project().await;
+    rig.section("outline", |outline| !outline.is_null());
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("Exported Items.bib");
+    std::fs::write(
+        &library,
+        "@book{lovelace, author={Lovelace, Ada}, year={1843}, title={{Notes}}}\n\
+         @book{known, author={Alan Turing}, year={1936}, title={Computable Numbers}}\n\
+         @misc{knuth1984, author={Donald Knuth}, year={1984}, title={Literate Programming}}\n",
+    )
+    .unwrap();
+    let imported = ask(&rig, "AgentImportReferences", json!({ "path": library })).await;
+    assert_eq!(imported["file"], "refs.bib");
+    assert_eq!(imported["added"], json!(["knowna", "knuth1984"]));
+    assert_eq!(
+        imported["renamed"],
+        json!([{ "from": "known", "to": "knowna" }])
+    );
+    assert_eq!(
+        imported["skipped"],
+        json!([{ "key": "lovelace", "inBibliography": "known" }])
+    );
+    assert!(imported["edits"]["snapshot"].is_string(), "{imported}");
+    let refs = rig.read("refs.bib");
+    assert!(refs.starts_with(REFS), "{refs}");
+    assert!(
+        refs.contains("\n@book{knowna, author={Alan Turing}"),
+        "{refs}"
+    );
+
+    let again = ask(&rig, "AgentImportReferences", json!({ "path": library })).await;
+    assert_eq!(
+        (again["added"].clone(), again["edits"].clone()),
+        (json!([]), Value::Null)
+    );
+    assert_eq!(rig.read("refs.bib"), refs);
+
+    let unknown = folder.path().join("library.txt");
+    std::fs::write(&unknown, "text").unwrap();
+    let refusals = [
+        (unknown, ErrorKind::Invalid),
+        ("refs.bib".into(), ErrorKind::Invalid),
+        (folder.path().join("missing.bib"), ErrorKind::NotFound),
+    ];
+    for (path, kind) in refusals {
+        let asked = json!({ "path": path });
+        assert_eq!(
+            refused(&rig, "AgentImportReferences", asked).await,
+            kind,
+            "{path:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
+    let rig = project().await;
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("export.ris");
+    let ris = "TY  - JOUR\nAU  - Knuth, Donald E.\nTI  - Literate Programming\nT2  - The Computer Journal\n\
+               PY  - 1984\nDO  - 10.1093/comjnl/27.2.97\nER  - \n";
+    std::fs::write(&library, ris).unwrap();
+    let asked = json!({ "path": library });
+    let said = std::process::Command::new("pandoc")
+        .arg("--version")
+        .output();
+    if !said.is_ok_and(|said| said.stdout.starts_with(b"pandoc 3")) {
+        assert_eq!(
+            refused(&rig, "AgentImportReferences", asked).await,
+            ErrorKind::NotFound
+        );
+        return;
+    }
+    let imported = ask(&rig, "AgentImportReferences", asked).await;
+    assert_eq!(imported["added"], json!(["knuth1984literate"]));
+    let refs = rig.read("refs.bib");
+    assert!(refs.contains("doi = {10.1093/comjnl/27.2.97}"), "{refs}");
+    assert!(refs.contains("journal = {The Computer Journal}"), "{refs}");
+}

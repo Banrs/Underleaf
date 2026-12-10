@@ -13,6 +13,7 @@ use texlocal_latex::is_text;
 use texlocal_latex::logparse::Fix;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::SymbolKind;
+use texlocal_latex::tidy::TidyFix;
 
 use super::Pending;
 use super::actor::{Actor, Timer};
@@ -51,7 +52,7 @@ impl Actor {
     }
 
     /// Saves a version before the first of a burst of an agent's edits, then makes them.
-    fn as_agent<T: Serialize + 'static>(
+    pub(super) fn as_agent<T: Serialize + 'static>(
         &mut self,
         then: Result<Then<T>, CoreError>,
         reply: Pending<T>,
@@ -207,6 +208,11 @@ impl Actor {
     ) {
         let rename = self.rename_symbol(kind, from, to, true);
         self.as_agent(rename, reply);
+    }
+
+    pub fn agent_tidy_fix(&mut self, fix: TidyFix, reply: Pending<ProjectEdits>) {
+        let fix = self.tidy_fix(fix, true);
+        self.as_agent(fix, reply);
     }
 
     /// Replaces every match, with a version before, unless there's none: then nothing is saved or changed.

@@ -51,6 +51,10 @@ pub enum Reason {
     Restore,
     #[schemars(title = "Before Adding a Citation")]
     AddCitation,
+    #[schemars(title = "Before Tidying the Bibliography")]
+    TidyBibliography,
+    #[schemars(title = "Before Importing References")]
+    ImportReferences,
     #[schemars(title = "Before an Agent’s Edits")]
     Agent,
     #[schemars(title = "Before Changes from Outside TeXLocal")]

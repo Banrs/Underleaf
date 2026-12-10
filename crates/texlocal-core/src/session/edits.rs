@@ -19,7 +19,7 @@ use super::history::Then;
 use super::scans::{current_text, usages_in};
 use super::{Msg, Pending};
 use crate::messages;
-use crate::projects::{self, Reason, Written};
+use crate::projects::{self, Reason, Replacements, Written};
 use crate::settings::{Engine, SettingsPatch};
 use crate::{CoreError, citations, packages, paths};
 
@@ -215,7 +215,10 @@ impl Actor {
         });
     }
 
-    fn defined(&mut self, kind: SymbolKind) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
+    pub(super) fn defined(
+        &mut self,
+        kind: SymbolKind,
+    ) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
         let open = self.text_to_edit()?;
         let texts = open.map(|open| (open.path, open.text));
         let read = projects::scan_facts(
@@ -233,27 +236,42 @@ impl Actor {
         let taken = self.defined(SymbolKind::Citation)?;
         let tidied = cite::tidy(fetched, taken)
             .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
-        let bibs = self.bibliographies();
-        let (root, docs) = (self.core.project.root.clone(), self.docs.handles());
-        let text = |rel: &str| current_text(&docs, &root, rel);
-        for bib in &bibs {
-            let had = text(bib).and_then(|text| {
-                cite::find_entry(&text, tidied.doi.as_deref(), tidied.eprint.as_deref())
-            });
+        for (bib, text) in self.bibliography_texts() {
+            let had = cite::find_entry(&text, tidied.doi.as_deref(), tidied.eprint.as_deref());
             if let Some(key) = had {
                 return Ok(Citation::Had(AddedCitation {
                     key,
-                    file: bib.clone(),
+                    file: bib,
                     edits: None,
                 }));
             }
         }
+        let (file, add) = self.append_entries(&tidied.entry, agent)?;
+        let key = tidied.key;
+        Ok(Citation::Add(Box::new(move |actor, snapshot| {
+            add(actor, snapshot).map(|edits| AddedCitation {
+                key,
+                file,
+                edits: Some(edits),
+            })
+        })))
+    }
+
+    /// Adds BibTeX entries at the end of the bibliography the main file names first, else the project's first `.bib`,
+    /// else a new `references.bib`. Gives the file, and the edit.
+    pub(super) fn append_entries(
+        &mut self,
+        entries: &str,
+        agent: bool,
+    ) -> Result<(String, Then<ProjectEdits>), CoreError> {
+        let bibs = self.bibliographies();
         let new = bibs.is_empty();
         let file = bibs
             .into_iter()
             .next()
             .unwrap_or_else(|| "references.bib".to_owned());
-        let before = text(&file).unwrap_or_default();
+        let (root, docs) = (&self.core.project.root, self.docs.handles());
+        let before = current_text(&docs, root, &file).unwrap_or_default();
         let gap = match () {
             () if before.is_empty() || before.ends_with("\n\n") => "",
             () if before.ends_with('\n') => "\n",
@@ -274,30 +292,24 @@ impl Actor {
             agent,
             move |rel| rel == target,
             end,
-            format!("{gap}{}", tidied.entry),
+            format!("{gap}{entries}"),
         )?;
-        let key = tidied.key;
+        let made = file.clone();
         // Made only once the version before is taken and the edit goes ahead.
-        Ok(Citation::Add(Box::new(move |actor, snapshot| {
+        let add: Then<ProjectEdits> = Box::new(move |actor, snapshot| {
             let root = &actor.core.project.root;
-            if new && paths::safe_path(root, &file).is_ok_and(|path| !path.exists()) {
-                actor.create_entry("", &file, false)?;
+            if new && paths::safe_path(root, &made).is_ok_and(|path| !path.exists()) {
+                actor.create_entry("", &made, false)?;
             }
-            add(actor, snapshot).map(|edits| AddedCitation {
-                key,
-                file,
-                edits: Some(edits),
-            })
-        })))
+            add(actor, snapshot)
+        });
+        Ok((file, add))
     }
 
     /// Finds references by words, off the actor, marking those the bibliography has already.
     pub fn find_references(&self, query: String, reply: Pending<Vec<FoundReference>>) {
-        let (root, docs) = (&self.core.project.root, self.docs.handles());
-        let bibs = self.bibliographies().into_iter();
-        let bibs: Vec<String> = bibs
-            .filter_map(|bib| current_text(&docs, root, &bib))
-            .collect();
+        let bibs = self.bibliography_texts().into_iter();
+        let bibs: Vec<String> = bibs.map(|(_, text)| text).collect();
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
         tokio::spawn(async move {
             let path = service.tool_paths().0;
@@ -342,6 +354,14 @@ impl Actor {
         bibs
     }
 
+    /// The bibliographies with their text as the session sees it.
+    pub(super) fn bibliography_texts(&self) -> Vec<(String, String)> {
+        let (root, docs) = (&self.core.project.root, self.docs.handles());
+        let bibs = self.bibliographies().into_iter();
+        bibs.filter_map(|bib| Some((bib.clone(), current_text(&docs, root, &bib)?)))
+            .collect()
+    }
+
     /// The shown document's text, after saving every edit and closing documents a failed save had kept open, so every
     /// other file's text is on disk.
     pub fn text_to_edit(&mut self) -> Result<Option<OpenText>, CoreError> {
@@ -362,17 +382,31 @@ impl Actor {
         }))
     }
 
-    /// Saves first, so the version taken before the edits has every change, and plans the edits once it's taken,
-    /// against what's open then.
-    ///
-    /// For an agent every file is edited on disk, the shown document's included, and the editor takes them as a
-    /// change on disk: no edit is left for an app to apply.
+    /// Replaces each place `found` gives in the files `chosen` with `to`, as `edit_files` does.
     fn edit_project(
         &mut self,
         agent: bool,
         chosen: impl Fn(&str) -> bool + Send + 'static,
         found: impl Fn(&str, &str) -> Vec<Place> + Send + 'static,
         to: String,
+    ) -> Result<Then<ProjectEdits>, CoreError> {
+        let found = move |rel: &str, text: &str| {
+            let places = found(rel, text).into_iter();
+            places.map(|place| (place, to.clone())).collect()
+        };
+        self.edit_files(agent, chosen, found)
+    }
+
+    /// Saves first, so the version taken before the edits has every change, and plans the edits once it's taken,
+    /// against what's open then: each place `found` gives in the files `chosen`, replaced with its text.
+    ///
+    /// For an agent every file is edited on disk, the shown document's included, and the editor takes them as a
+    /// change on disk: no edit is left for an app to apply.
+    pub(super) fn edit_files(
+        &mut self,
+        agent: bool,
+        chosen: impl Fn(&str) -> bool + Send + 'static,
+        found: impl Fn(&str, &str) -> Replacements + Send + 'static,
     ) -> Result<Then<ProjectEdits>, CoreError> {
         self.text_to_edit()?;
         Ok(Box::new(move |actor, snapshot| {
@@ -382,10 +416,10 @@ impl Actor {
                 .filter(|open| chosen(&open.path))
                 .and_then(|open| {
                     let lines = Text::new(&open.text).lines;
-                    let edit = |place: Place| TextEdit {
+                    let edit = |(place, text): (Place, String)| TextEdit {
                         start: lines[place.line as usize - 1] + place.column,
                         length: place.length,
-                        text: to.clone(),
+                        text,
                     };
                     let edits: Vec<TextEdit> = found(&open.path, &open.text)
                         .into_iter()
@@ -400,7 +434,7 @@ impl Actor {
                 });
             let open_path = open.as_ref().map(|open| open.path.as_str());
             let written =
-                projects::replace_in_files(&actor.core.project, open_path, &chosen, &found, &to)?;
+                projects::replace_in_files(&actor.core.project, open_path, &chosen, &found)?;
             actor.wrote(&written, agent);
             Ok(ProjectEdits {
                 edits,

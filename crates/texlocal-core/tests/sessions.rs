@@ -2296,3 +2296,62 @@ async fn a_project_without_a_bibliography_gets_one_for_a_fetched_citation() {
         "@misc{lovelace1843notes,\n  author = {Ada Lovelace},\n  title = {Notes},\n  year = {1843}\n}\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_tidying_proposed_edits_the_open_document_and_keeps_a_version_before() {
+    let refs = "@book{a, author={Ada Lovelace}, title={Notes}, year={1843}}\n\
+                @book{b, author={A. Lovelace}, title={Notes}, year={1843}}\n";
+    let rig = Rig::open(&[
+        (
+            "main.tex",
+            "\\cite{b} and \\cite{a}\n\\bibliography{refs}\n",
+        ),
+        ("refs.bib", refs),
+    ])
+    .await;
+    rig.open_document("main.tex");
+    rig.section("outline", |o| !o.is_null());
+    let found = rig.call("TidyBibliography", json!({}));
+    assert_eq!(
+        names(&found, "kind"),
+        ["missingFields", "duplicate", "missingFields"]
+    );
+    let merge = json!({ "type": "merge", "value": { "remove": "b", "keep": "a" } });
+    assert_eq!(found[1]["fix"], merge);
+    let merged = rig.call("ApplyTidyFix", json!({ "fix": merge }));
+    assert_eq!(merged["edits"]["edits"].as_array().unwrap().len(), 1);
+    // The open document's citation is the editor's to change, as an edit it can undo.
+    assert_eq!(names(&merged["written"], "file"), ["refs.bib"]);
+    assert_eq!(
+        rig.read("refs.bib"),
+        refs.lines().next().unwrap().to_owned() + "\n"
+    );
+    let edit = &merged["edits"]["edits"][0];
+    assert_eq!((&edit["start"], &edit["text"]), (&json!(6), &json!("a")));
+    let versions = rig.call("ListVersions", json!({}));
+    assert_eq!(versions[0]["reason"], "tidyBibliography");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_a_library_adds_its_new_references_with_a_version_before() {
+    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
+    rig.open_document("main.tex");
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("My Library.bib");
+    fs::write(
+        &library,
+        "@misc{k, author={Ada Lovelace}, title={Notes}, year={1843}}\n",
+    )
+    .unwrap();
+    let imported = rig.call("ImportReferences", json!({ "path": library }));
+    assert_eq!(
+        (imported["file"].as_str(), imported["added"].clone()),
+        (Some("references.bib"), json!(["k"]))
+    );
+    assert_eq!(
+        rig.read("references.bib"),
+        "@misc{k, author={Ada Lovelace}, title={Notes}, year={1843}}\n"
+    );
+    let versions = rig.call("ListVersions", json!({}));
+    assert_eq!(versions[0]["reason"], "importReferences");
+}

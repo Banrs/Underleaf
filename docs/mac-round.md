@@ -52,6 +52,13 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   as `arXiv:…` on one line), a journal PDF with its DOI on the first page, and a scanned PDF with no text, which should
   answer with only its title, or nothing. `objc2-pdf-kit`, and `dispatch2`, which came with it, are Zlib, Apache-2.0
   or MIT, all of which `deny.toml` allows; run `cargo deny check` on the Mac, which the container didn't have.
+- Tidy Bibliography (roadmap step 3, core built): a command that sends `TidyBibliography` and lists its findings by
+  file and line, each finding's message with its fix, if any, as a change to accept (`ApplyTidyFix`, with a version
+  before it). Nothing is written until one is accepted; a refused fix means the bibliography changed, so tidy again.
+- Importing references (roadmap step 3, core built): a `.ris`, EndNote `.xml`, CSL `.json` or `.bib` chosen by Open or
+  dropped on the bibliography sends `ImportReferences` with its full path, then says which keys were added, which were
+  renamed (`renamed`) and which were there already (`skipped`, with `inBibliography`). Offer `InstallPandoc` when it
+  answers that Pandoc is missing. Try it on exports from Zotero, Mendeley and EndNote.
 - DBLP isn't asked yet: from the container, dblp.org's search, its mirrors and its `.bib` records all answered with
   its bot check (HTTP 202 and a page asking for JavaScript), whatever the user agent. Try
   `curl 'https://dblp.org/search/publ/api?q=attention&format=json&h=8'` from a Mac; if it answers JSON, save it as a
