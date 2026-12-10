@@ -34,8 +34,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::{Entry, VacantEntry};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -168,6 +169,16 @@ struct Open {
     tx: mpsc::UnboundedSender<Msg>,
     docs: Shared,
     opens: Arc<AtomicU64>,
+    // The project's name and folder, once its session has opened.
+    about: Arc<OnceLock<ProjectOpen>>,
+}
+
+/// A project open in a session.
+#[derive(Clone, Debug)]
+pub struct ProjectOpen {
+    pub session: u64,
+    pub name: String,
+    pub root: PathBuf,
 }
 
 pub struct Sessions {
@@ -196,6 +207,7 @@ impl Sessions {
         let hub = Hub::new(listener);
         let _ = service.hub.set(hub.queue.clone());
         tokio::spawn(service.call("CheckTex", json!({})));
+        service.publish_agents();
         Self {
             service,
             hub,
@@ -268,11 +280,14 @@ impl Sessions {
         async move { answer.await.unwrap_or_else(|_| Err(gone())) }
     }
 
-    /// The sessions open now, by id.
-    pub fn open_sessions(&self) -> Vec<u64> {
-        let mut open: Vec<u64> = lock(&self.open).keys().copied().collect();
-        open.sort_unstable();
-        open
+    /// The projects open now, by session.
+    pub fn open_projects(&self) -> Vec<ProjectOpen> {
+        let open = lock(&self.open);
+        let mut projects: Vec<ProjectOpen> = (open.values())
+            .filter_map(|open| open.about.get().cloned())
+            .collect();
+        projects.sort_unstable_by_key(|project| project.session);
+        projects
     }
 
     pub fn refuse(&self, id: u64, error: CoreError) {
@@ -292,10 +307,12 @@ impl Sessions {
         let session = *entry.key();
         let (tx, rx) = mpsc::unbounded_channel();
         let docs = Docs::default();
+        let about = Arc::new(OnceLock::new());
         entry.insert(Open {
             tx: tx.clone(),
             docs: docs.shared(),
             opens: Arc::clone(&docs.opens),
+            about: Arc::clone(&about),
         });
         let (sessions, runtime) = (Arc::clone(self), tokio::runtime::Handle::current());
         let (mut alive, runtime_gone) = oneshot::channel::<()>();
@@ -308,6 +325,12 @@ impl Sessions {
                     let _entered = runtime.enter();
                     match actor::Actor::new(&sessions, session, opening, docs, tx.clone()) {
                         Ok((actor, ui)) => {
+                            let project = &actor.core.project;
+                            let _ = about.set(ProjectOpen {
+                                session,
+                                name: project.name(),
+                                root: project.root.clone(),
+                            });
                             reply.send(Ok(ui));
                             runtime.block_on(actor.run(rx, runtime_gone));
                         }

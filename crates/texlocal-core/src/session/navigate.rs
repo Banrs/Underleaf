@@ -19,7 +19,7 @@ use super::actor::Actor;
 use super::live::{document_lines, typeset_lines};
 use super::scans::current_text;
 use super::watch::Tree;
-use crate::synctex::{self, ForwardLoc, InverseLoc, PageArea, PageClick};
+use crate::synctex::{self, ForwardLoc, InverseLoc, PageArea, PageClick, PageSpan};
 use crate::{CoreError, lossy_string, messages, paths, settings};
 
 const LISTED: usize = 50;
@@ -261,6 +261,15 @@ impl Actor {
                 loc.line = map_line(&text, typeset, loc.line);
             }
             Ok(loc)
+        });
+    }
+
+    pub fn page_lines(&self, page: u32, reply: Pending<Vec<PageSpan>>) {
+        let (live, project) = (self.live.pdf(&self.core), self.core.project.clone());
+        let reader = self.core.pdf.synctex.reader();
+        reply.spawn(move || {
+            let sync = reader.of(&project, live?.as_deref())?;
+            synctex::page_lines(&sync, &project, page)
         });
     }
 

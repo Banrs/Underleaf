@@ -1,3 +1,4 @@
+pub mod agents;
 mod atomic;
 mod compile;
 mod error;

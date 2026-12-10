@@ -230,6 +230,38 @@ fn located(shown: Shown) -> ForwardLoc {
     }
 }
 
+// The lines of one project file that a page typesets, from the first to the last.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PageSpan {
+    pub file: String,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// The project's source lines on a page, by file in the order the page reaches them. Files outside the project, such
+/// as a class or a package, are left out.
+pub(crate) fn page_lines(
+    sync: &SyncTex,
+    project: &Project,
+    page: u32,
+) -> Result<Vec<PageSpan>, CoreError> {
+    let page = i32::try_from(page).ok().filter(|page| *page >= 1);
+    let lines = page.and_then(|page| sync.page_lines(page));
+    let lines = lines.ok_or_else(|| CoreError::bad_request(messages::no_such_page()))?;
+    let mut spans: Vec<PageSpan> = Vec::new();
+    for (name, from, to) in lines {
+        let Some(file) = source_file(project, name) else {
+            continue;
+        };
+        let (from, to) = (from.max(1) as u32, to.max(1) as u32);
+        match spans.iter_mut().find(|span| span.file == file) {
+            Some(span) => (span.from, span.to) = (span.from.min(from), span.to.max(to)),
+            None => spans.push(PageSpan { file, from, to }),
+        }
+    }
+    Ok(spans)
+}
+
 pub(crate) fn inverse(
     sync: &SyncTex,
     project: &Project,

@@ -37,11 +37,47 @@ nonisolated struct AddedCitation: Decodable, Hashable, Sendable {
     var edits: ProjectEdits?
 }
 
+nonisolated enum AgentAccess: String, Codable, CaseIterable, Hashable, Sendable {
+    case never, whileOpen, always
+}
+
+nonisolated enum AgentAnswer: String, Encodable, CaseIterable, Hashable, Sendable {
+    case alwaysAllow, allowForADay, dontAllow
+}
+
+nonisolated struct AgentGrant: Decodable, Hashable, Sendable {
+    var program: String
+    var folder: String
+    var until: UInt64?
+}
+
+nonisolated struct AgentInfo: Decodable, Hashable, Sendable {
+    var id: UInt64
+    var program: String
+    var project: String?
+    var folder: String?
+    var asking: Bool
+}
+
+nonisolated struct AgentsState: Decodable, Hashable, Sendable {
+    var access: AgentAccess
+    var connected: [AgentInfo]
+    var grants: [AgentGrant]
+}
+
 nonisolated struct Analysis: Decodable, Hashable, Sendable {
     var tree: [OutlineNode]
     var words: Int
     var headingStyles: [HeadingStyle]
     var packages: [String]
+}
+
+nonisolated struct AnswerAgent: LibraryRequest {
+    typealias Reply = Done
+    static let command = "AnswerAgent"
+
+    var id: UInt64
+    var answer: AgentAnswer
 }
 
 nonisolated enum Answered<Payload: Decodable & Sendable>: Decodable, Sendable {
@@ -449,6 +485,11 @@ nonisolated struct Folds: SourceRequest {
     static let command = "Folds"
 }
 
+nonisolated struct ForgetAgentGrants: LibraryRequest {
+    typealias Reply = Done
+    static let command = "ForgetAgentGrants"
+}
+
 nonisolated struct ForgetFolder: LibraryRequest {
     typealias Reply = Done
     static let command = "ForgetFolder"
@@ -664,6 +705,7 @@ nonisolated struct LastBuild: Decodable, Hashable, Sendable {
 nonisolated enum LibrarySection: Decodable, Hashable, Sendable {
     case projects([ProjectInfo])
     case tex(TexStatus)
+    case agents(AgentsState)
 
     enum CodingKeys: String, CodingKey { case type, value }
 }
@@ -674,6 +716,7 @@ nonisolated extension LibrarySection {
         switch try wire.decode(String.self, forKey: .type) {
         case "projects": self = .projects(try wire.decode([ProjectInfo].self, forKey: .value))
         case "tex": self = .tex(try wire.decode(TexStatus.self, forKey: .value))
+        case "agents": self = .agents(try wire.decode(AgentsState.self, forKey: .value))
         case let type: throw DecodingError.dataCorruptedError(forKey: .type, in: wire, debugDescription: "No case \(type)")
         }
     }
@@ -888,6 +931,8 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noSuchSession = "no_such_session"
     case sessionOpen = "session_open"
     case notForAgents = "not_for_agents"
+    case noSuchAgent = "no_such_agent"
+    case agentRefused = "agent_refused"
     case buildNotSaved = "build_not_saved"
     case notText = "not_text"
     case tooLarge = "too_large"
@@ -971,6 +1016,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noMatchInPdf = "no_match_in_pdf"
     case noOutputHere = "no_output_here"
     case invalidPdfPlace = "invalid_pdf_place"
+    case noSuchPage = "no_such_page"
     case noMatchInSource = "no_match_in_source"
     case noSourceFile = "no_source_file"
     case labelUnnumbered = "label_unnumbered"
@@ -1064,9 +1110,22 @@ nonisolated struct PageClick: Encodable, Hashable, Sendable {
     var at: Int
 }
 
+nonisolated struct PageLines: SessionRequest {
+    typealias Reply = [PageSpan]
+    static let command = "PageLines"
+
+    var page: Int
+}
+
 nonisolated struct PageRange: Decodable, Hashable, Sendable {
     var first: Int
     var last: Int
+}
+
+nonisolated struct PageSpan: Decodable, Hashable, Sendable {
+    var file: String
+    var from: Int
+    var to: Int
 }
 
 nonisolated struct Partner: SourceRequest {
@@ -1420,6 +1479,13 @@ nonisolated extension SessionSection {
         case let type: throw DecodingError.dataCorruptedError(forKey: .type, in: wire, debugDescription: "No case \(type)")
         }
     }
+}
+
+nonisolated struct SetAgentAccess: LibraryRequest {
+    typealias Reply = Done
+    static let command = "SetAgentAccess"
+
+    var access: AgentAccess
 }
 
 nonisolated struct SetHeading: SourceRequest {
@@ -1822,11 +1888,13 @@ final class SessionStore {
 final class LibraryStore {
     private(set) var projects: [ProjectInfo] = []
     private(set) var tex: TexStatus?
+    private(set) var agents: AgentsState?
 
     func apply(_ section: LibrarySection) {
         switch section {
         case .projects(let value): self.projects = value
         case .tex(let value): self.tex = value
+        case .agents(let value): self.agents = value
         }
     }
 }

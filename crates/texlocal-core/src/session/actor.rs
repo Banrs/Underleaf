@@ -33,7 +33,7 @@ use crate::projects::{self, Job, Reason, RenameResult, SearchGroup, Snapshot};
 use crate::protocol::requests;
 use crate::service::{InSession, Service};
 use crate::settings::{self, SettingsPatch, UiPatch, UiState};
-use crate::synctex::{ForwardLoc, InverseLoc, PageClick};
+use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
 
 requests! {
     Session(actor: Actor, pending) {
@@ -95,6 +95,7 @@ requests! {
         CitationIndex { key: Option<String> } -> Vec<Indexed>
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
         Headings {} -> HeadingList => actor.tree.headings(pending),
+        PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
     }
 }
 

@@ -10,6 +10,8 @@ texlocal_latex::messages! {
     no_such_session = "No such session";
     session_open = "That session is open already";
     not_for_agents = "An agent can’t open or close a project.";
+    no_such_agent = "That agent isn’t connected.";
+    agent_refused(project) = "TeXLocal didn’t allow this agent to use “{project}”. The person using TeXLocal can allow it when TeXLocal asks, or turn agents on in TeXLocal’s Settings.";
     build_not_saved = "The build didn’t start, because an open document couldn’t be saved.";
     not_text(path) = "“{path}” isn’t a text file.";
     too_large(path) = "“{path}” is too large to read.";
@@ -99,6 +101,7 @@ texlocal_latex::messages! {
     no_match_in_pdf = "Nothing in the PDF matches this line.";
     no_output_here = "Nothing on this line appears in the PDF";
     invalid_pdf_place = "Invalid PDF location";
+    no_such_page = "The PDF has no such page.";
     no_match_in_source = "Nothing in the source matches this spot.";
     no_source_file = "No source file at this location";
     label_unnumbered = "Compile to number it";
