@@ -16,7 +16,7 @@ use crate::release;
 use crate::service::Service;
 use crate::tex::executable;
 
-const RELEASE: &str = "https://api.github.com/repos/jgm/pandoc/releases/latest";
+const REPOSITORY: &str = "https://github.com/jgm/pandoc";
 const UNFINISHED: &str = ".texlocal-pandoc-";
 const PROBE: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -97,8 +97,11 @@ pub(crate) async fn install(service: &Service) -> Result<PandocStatus, CoreError
     let ending = ending(std::env::consts::OS, std::env::consts::ARCH)
         .ok_or_else(|| CoreError::internal(messages::no_download("Pandoc")))?;
     let (processes, path_env) = (&service.processes, service.tool_paths().0);
-    let named = ("pandoc-", ending);
-    release::unpack(processes, "Pandoc", RELEASE, named, temp.path(), &path_env).await?;
+    let version = release::latest_tag(processes, "Pandoc", REPOSITORY, &path_env).await?;
+    let archive = temp.path().join("download");
+    let url = download(&version, ending);
+    release::fetch(processes, "Pandoc", &url, &archive, &path_env).await?;
+    release::extract(processes, "Pandoc", &archive, temp.path(), &path_env).await?;
     place(temp.path(), &target)?;
     found(service).await
 }
@@ -112,6 +115,11 @@ fn ending(os: &str, arch: &str) -> Option<&'static str> {
         ("linux", "x86_64") => Some("-linux-amd64.tar.gz"),
         _ => None,
     }
+}
+
+/// Where a release's download is. Pandoc's tags are its versions, which its downloads are named after.
+fn download(version: &str, ending: &str) -> String {
+    format!("{REPOSITORY}/releases/download/{version}/pandoc-{version}{ending}")
 }
 
 /// Moves the folder a release unpacked to, the one with `bin/pandoc`, into place, so only a whole one is used.
@@ -136,14 +144,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_download_for_each_system_and_processor_is_chosen_from_the_release() {
-        let asset = |name: &str| {
-            serde_json::json!({
-                "name": name,
-                "browser_download_url": format!("https://github.com/jgm/pandoc/releases/download/3.8.3/{name}"),
-                "digest": format!("sha256:{}", name.len()),
-            })
-        };
+    fn the_download_for_each_system_and_processor_is_named_from_the_version() {
+        // The downloads of the release tagged 3.8.3.
         let names = [
             "pandoc-3.8.3-1-amd64.deb",
             "pandoc-3.8.3-arm64-macOS.pkg",
@@ -154,16 +156,16 @@ mod tests {
             "pandoc-3.8.3-x86_64-macOS.pkg",
             "pandoc-3.8.3-x86_64-macOS.zip",
         ];
-        let assets: Vec<_> = names.iter().map(|name| asset(name)).collect();
-        let release = serde_json::from_value(serde_json::json!({ "assets": assets })).unwrap();
         let chosen = |os, arch| {
-            let (url, _) = release::download(&release, ("pandoc-", ending(os, arch)?))?;
-            Some(url.rsplit('/').next()?.to_owned())
+            let url = download("3.8.3", ending(os, arch)?);
+            let name =
+                url.strip_prefix("https://github.com/jgm/pandoc/releases/download/3.8.3/")?;
+            names.iter().position(|known| *known == name)
         };
-        assert_eq!(chosen("macos", "aarch64").unwrap(), names[2]);
-        assert_eq!(chosen("macos", "x86_64").unwrap(), names[7]);
-        assert_eq!(chosen("linux", "x86_64").unwrap(), names[3]);
-        assert_eq!(chosen("linux", "aarch64").unwrap(), names[4]);
+        assert_eq!(chosen("macos", "aarch64"), Some(2));
+        assert_eq!(chosen("macos", "x86_64"), Some(7));
+        assert_eq!(chosen("linux", "x86_64"), Some(3));
+        assert_eq!(chosen("linux", "aarch64"), Some(4));
         assert_eq!(chosen("windows", "x86_64"), None);
     }
 
