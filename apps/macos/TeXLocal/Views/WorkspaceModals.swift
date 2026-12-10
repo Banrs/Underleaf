@@ -6,6 +6,9 @@ struct WorkspaceModals: ViewModifier {
     @Environment(WorkspaceViews.self) private var views
     @Bindable var project: ProjectModel
 
+    /// An agent asking to use this window's project.
+    private var asking: AgentInfo? { window.app.agents?.connected.first { $0.asks(about: project.root) } }
+
     func body(content: Content) -> some View {
         @Bindable var window = window
         content
@@ -54,6 +57,13 @@ struct WorkspaceModals: ViewModifier {
             } message: { asked in
                 Text(asked.conflict == .gone ? "Another app moved or deleted “\(asked.path)”, which has unsaved changes here."
                      : "Another app changed “\(asked.path)” while it has unsaved changes here.")
+            }
+            .alert("Allow “\(asking?.program ?? "")” to Use “\(project.name)”?", item: Binding(get: { asking }, set: { _ in })) { agent in
+                Button("Always Allow") { window.app.answerAgent(agent.id, .alwaysAllow) }
+                Button("Allow for 24 Hours") { window.app.answerAgent(agent.id, .allowForADay) }
+                Button("Don’t Allow", role: .cancel) { window.app.answerAgent(agent.id, .dontAllow) }
+            } message: { agent in
+                Text("“\(agent.program)” is asking to read this project as you edit it, and to compile it. You can change who may use TeXLocal in Settings › Agents.")
             }
             .alert("Close “\(project.name)” Without Saving?", item: Binding(get: { project.askingToDiscard }, set: { _ in })) { _ in
                 Button("Close Without Saving", role: .destructive) { project.answerDiscard(true) }

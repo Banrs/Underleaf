@@ -77,6 +77,7 @@ final class AppModel {
     var projects: [ProjectInfo] { core.library.projects }
     private(set) var projectsLoaded = false
     var tex: TexStatus? { core.library.tex }
+    var agents: AgentsState? { core.library.agents }
     private(set) var settingTeX = false
     private(set) var installingTeX = false
     private(set) var libraryProblem: AppAlert?
@@ -199,6 +200,16 @@ final class AppModel {
     }
 
     func refreshTeXStatus() async { _ = try? await core.call(CheckTex()) }
+
+    /// The helper agents' MCP clients start, quoted for a shell.
+    static let agentHelperShell = "'" + Core.helpersFolder.appending(path: "texlocal-mcp").path(percentEncoded: false)
+        .replacing("'", with: "'\\''") + "'"
+
+    func setAgentAccess(_ access: AgentAccess) { Task { _ = try? await core.call(SetAgentAccess(access: access)) } }
+
+    func answerAgent(_ id: UInt64, _ answer: AgentAnswer) { Task { _ = try? await core.call(AnswerAgent(id: id, answer: answer)) } }
+
+    func forgetAgentGrants() { Task { _ = try? await core.call(ForgetAgentGrants()) } }
 
     func setTeXFolder(_ path: String?, texpresso: Bool) async throws {
         if texpresso { try await setTeX(SetTexpressoDir(dir: path)) } else { try await setTeX(SetTexDir(dir: path)) }

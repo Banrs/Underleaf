@@ -5,6 +5,31 @@ nonisolated extension ProjectInfo: Identifiable {
     var folder: URL { URL(filePath: path, directoryHint: .isDirectory) }
 }
 
+nonisolated extension AgentInfo: Identifiable {
+    /// The program, the project it works on and whether TeXLocal is asking about it.
+    var title: String {
+        guard let project else { return program }
+        return asking ? "\(program) – asking to use “\(project)”" : "\(program) – \(project)"
+    }
+
+    /// Whether the agent is asking about the project in this folder.
+    func asks(about root: URL?) -> Bool {
+        guard asking, let folder, let root else { return false }
+        return URL(filePath: folder).resolvingSymlinksInPath().standardizedFileURL
+            == root.resolvingSymlinksInPath().standardizedFileURL
+    }
+}
+
+nonisolated extension AgentGrant {
+    /// The project folder it is for, and until when.
+    var detail: String {
+        let name = URL(filePath: folder).lastPathComponent
+        guard let until else { return name }
+        let end = Date(timeIntervalSince1970: Double(until) / 1000)
+        return "\(name), until \(end.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
 nonisolated extension ProjectTemplate: Identifiable {
     var id: Self { self }
 }
@@ -195,7 +220,7 @@ nonisolated enum PDFPaper: String, CaseIterable, Identifiable {
     }
 }
 
-enum SettingsPane: String { case general, editor, compiling, pdf, livePreview }
+enum SettingsPane: String { case general, editor, compiling, pdf, livePreview, agents }
 
 nonisolated extension Menus {
     static let shared = Syntax.call(ListMenus()) ?? Menus(templates: Templates(math: [], insert: [], list: [], references: []), symbolGroups: [])

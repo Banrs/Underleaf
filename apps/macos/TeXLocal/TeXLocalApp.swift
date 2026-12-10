@@ -12,6 +12,14 @@ struct TeXLocalApp: App {
             ToolbarCommands()
             SidebarCommands()
         }
+        MenuBarExtra("TeXLocal Agents", systemImage: "point.3.connected.trianglepath.dotted", isInserted: agentsConnected) {
+            AgentMenu().environment(delegate.app)
+        }
+    }
+
+    /// Whether an agent is connected, when the menu bar shows them.
+    private var agentsConnected: Binding<Bool> {
+        Binding(get: { [app = delegate.app] in !(app.agents?.connected.isEmpty ?? true) }, set: { _ in })
     }
 }
 
@@ -19,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) static weak var shared: AppDelegate?
     let app = AppModel(core: .shared)
     private var menuTracking: NotificationCenter.ObservationToken?
+    private var agentAsking: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -37,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .first { $0.items.contains { $0.action == toggleToolbar } }?.hideExtraSeparators()
         }
         NSApp.registerServicesMenuSendTypes([], returnTypes: SourceTextView.imported)
+        // An agent can ask to use a project while TeXLocal is behind other apps, or was opened by the agent.
+        agentAsking = track({ [app] in app.agents?.connected.contains(where: \.asking) ?? false }) { asking in
+            if asking { NSApp.requestUserAttention(.informationalRequest) }
+        }
         guard app.core.isOpen else {
             for window in app.windows { window.controller?.close() }
             app.showHome()
