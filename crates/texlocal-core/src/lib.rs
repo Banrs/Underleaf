@@ -1,10 +1,13 @@
+pub mod agents;
 mod atomic;
+mod citations;
 mod compile;
 mod error;
 mod events;
 mod import;
 pub mod messages;
 mod packages;
+mod pageimage;
 mod paths;
 mod process;
 mod projects;

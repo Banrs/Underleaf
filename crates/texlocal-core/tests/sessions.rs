@@ -765,6 +765,62 @@ async fn a_named_version_is_listed_compared_and_restored() {
     assert_eq!(empty, ErrorKind::Invalid);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_from_outside_keeps_the_files_before_and_after_it_as_versions() {
+    let rig = project().await;
+    let reasons = || {
+        let versions = rig.call("ListVersions", json!({}));
+        let reasons = versions.as_array().unwrap().iter();
+        let reasons = reasons.filter_map(|version| version["reason"].as_str().map(str::to_owned));
+        reasons.collect::<Vec<_>>()
+    };
+    // The session's own saves aren't from outside.
+    let doc = rig.open_document("ch.tex");
+    doc.edit(0, 0, "% typed\n", None, false);
+    rig.call("Save", json!({ "reporting": true }));
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(reasons().is_empty(), "{:?}", reasons());
+    fs::write(rig.root().join("main.tex"), "theirs\n").unwrap();
+    fs::write(rig.root().join("new.tex"), "added\n").unwrap();
+    // The state before it is kept, unless the latest version holds it already.
+    let latest = || rig.call("ListVersions", json!({}))[0]["reason"].clone();
+    wait_until("a version after the change", || latest() == "outside");
+    let versions = rig.call("ListVersions", json!({}));
+    let before = versions[1]["id"].clone();
+    let old = rig.call("CompareVersion", json!({ "id": before, "path": "ch.tex" }));
+    assert!(
+        old.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["type"] == "same"),
+        "{old}"
+    );
+    let changed = names(&versions[0]["changed"], "path");
+    assert_eq!(changed, ["main.tex", "new.tex"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_while_the_project_was_closed_is_kept_as_a_version_on_opening() {
+    let rig = project().await;
+    rig.call("SaveVersion", json!({ "name": "Draft" }));
+    rig.call("CloseProject", json!({}));
+    fs::write(rig.root().join("ch.tex"), "theirs\n").unwrap();
+    rig.call_to(
+        2,
+        "OpenProject",
+        json!({ "id": rig.id, "autoCompile": false }),
+    );
+    let reasons = || {
+        let versions = rig.call_to(2, "ListVersions", json!({}));
+        let reasons = versions.as_array().unwrap().iter();
+        reasons
+            .map(|version| version["reason"].clone())
+            .collect::<Vec<_>>()
+    };
+    wait_until("a version of the change", || reasons().len() >= 2);
+    assert_eq!(reasons()[0], "whileClosed");
+}
+
 fn replace_cat() -> Value {
     json!({ "query": "cat", "replacement": "dog", "matchCase": false, "wholeWord": false })
 }
@@ -2155,6 +2211,35 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
         rig.refuse("AddCitation", json!({ "entry": "<html>" })),
         ErrorKind::Invalid
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_is_refused_without_a_doi_or_arxiv_identifier() {
+    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
+    for id in ["", "hello", "see 1706.03762 here"] {
+        let id = json!({ "id": id });
+        let refused = rig
+            .reply(rig.send(SESSION, "AddReference", id))
+            .unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Invalid);
+    }
+    assert!(!rig.root().join("references.bib").exists());
+}
+
+/// Reaches arxiv.org, so it is run by hand: `cargo test -p texlocal-core -- --ignored a_reference_is_fetched`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the internet"]
+async fn a_reference_is_fetched_by_its_arxiv_identifier_and_added() {
+    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
+    rig.open_document("main.tex");
+    let added = rig.call("AddReference", json!({ "id": "arXiv:1706.03762v5" }));
+    assert_eq!(added["file"], "references.bib");
+    assert!(rig.read("references.bib").contains("1706.03762"));
+    let missing = json!({ "id": "10.9999/no-such-record" });
+    let refused = rig
+        .reply(rig.send(SESSION, "AddReference", missing))
+        .unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::NotFound);
 }
 
 #[tokio::test(flavor = "multi_thread")]

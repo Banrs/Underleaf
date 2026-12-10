@@ -35,6 +35,9 @@ impl CoreError {
     pub fn not_found(message: Message) -> Self {
         Self::new(ErrorKind::NotFound, message)
     }
+    pub fn denied(message: Message) -> Self {
+        Self::new(ErrorKind::Denied, message)
+    }
     pub fn conflict(message: Message) -> Self {
         Self::new(ErrorKind::Conflict, message)
     }

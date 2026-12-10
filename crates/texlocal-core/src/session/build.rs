@@ -10,6 +10,9 @@ use texlocal_latex::message::Message;
 use texlocal_latex::syntax::TextRange;
 
 use super::actor::{Actor, Core, Later};
+use super::agent::{
+    AgentFix, AgentIssue, AgentIssueFrom, AgentIssueKind, AgentIssues, BuildSummary, LastBuild,
+};
 use super::documents::Docs;
 use super::state::SessionSection;
 use super::{Document, Msg, Pending};
@@ -118,6 +121,8 @@ pub(crate) struct Builds {
     marked: BTreeSet<String>,
     cleaners: Vec<Pending<()>>,
     cleaning: bool,
+    /// Agents waiting for the build they asked for, answered once no build is running or queued.
+    pub waiting: Vec<Pending<AgentIssues>>,
 }
 
 impl Builds {
@@ -224,10 +229,7 @@ impl Builds {
     }
 
     pub fn publish(&mut self, cx: &mut Core, docs: &Docs) {
-        let place = |issue: &LogItem| (issue.file.clone(), issue.line);
-        let built: HashSet<_> = self.built().map(place).collect();
-        // A check on a line the build already flagged is left out.
-        let covered = |check: &LogItem| built.contains(&place(check));
+        let covered = self.covered();
         let checks = self.checks.iter().filter(|check| !covered(check));
         let listed: Vec<LogItem> = self.built().chain(checks).cloned().collect();
         let mut first = HashMap::new();
@@ -329,6 +331,46 @@ impl Builds {
         Some(result.is_ok())
     }
 
+    pub fn summary(&self) -> BuildSummary {
+        let last = self.result.as_ref().map(|result| LastBuild {
+            ok: result.ok,
+            stopped: result.stopped,
+            duration_ms: result.duration_ms,
+            errors: result.errors.len(),
+            warnings: result.warnings.len(),
+            bad_boxes: result.bad_boxes.len(),
+        });
+        BuildSummary {
+            compiling: self.compiling,
+            outdated: self.outdated,
+            last,
+        }
+    }
+
+    /// Whether a check is on a line the build already flagged, where it is left out.
+    fn covered(&self) -> impl Fn(&LogItem) -> bool + use<> {
+        let built: HashSet<_> = self.built().map(place).collect();
+        move |check| built.contains(&place(check))
+    }
+
+    /// The last build's errors, warnings and bad boxes, then the checks on lines the build didn't flag, as `publish`
+    /// shows them.
+    pub fn issues(&self) -> AgentIssues {
+        let covered = self.covered();
+        let built = self
+            .built()
+            .map(|item| issue(item, severity(item), AgentIssueFrom::Build));
+        let bad_boxes = (self.bad_boxes().iter())
+            .map(|item| issue(item, AgentIssueKind::BadBox, AgentIssueFrom::Build));
+        let checks = (self.checks.iter())
+            .filter(|check| !covered(check))
+            .map(|item| issue(item, severity(item), AgentIssueFrom::Check));
+        AgentIssues {
+            build: self.summary(),
+            issues: built.chain(bad_boxes).chain(checks).collect(),
+        }
+    }
+
     pub fn checks_done(&mut self, cx: &mut Core, docs: &Docs, checks: Vec<LogItem>, edits: u64) {
         (self.checked, self.checks) = (edits, checks);
         self.publish(cx, docs);
@@ -416,4 +458,26 @@ pub(super) fn issue_lines<'a>(
         }
     };
     lines.into_iter().map(line).collect()
+}
+
+fn place(item: &LogItem) -> (Option<String>, Option<u32>) {
+    (item.file.clone(), item.line)
+}
+
+fn severity(item: &LogItem) -> AgentIssueKind {
+    match item.kind {
+        Severity::Error => AgentIssueKind::Error,
+        Severity::Warning => AgentIssueKind::Warning,
+    }
+}
+
+fn issue(item: &LogItem, kind: AgentIssueKind, from: AgentIssueFrom) -> AgentIssue {
+    AgentIssue {
+        kind,
+        from,
+        file: item.file.clone(),
+        line: item.line,
+        message: item.message.text.clone(),
+        fix: item.fix.as_ref().map(AgentFix::from),
+    }
 }

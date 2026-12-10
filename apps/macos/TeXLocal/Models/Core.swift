@@ -63,6 +63,8 @@ final class Core {
     private var handle: OpaquePointer? = Core.open()
     var isOpen: Bool { handle != nil }
     let library = LibraryStore()
+    /// Set by the app to open a project’s window when an agent asks for one.
+    var agentOpened: (String) -> Void = { _ in }
 
     static let libraryPath = shown(libraryFolder)
     private static var unavailable: AppFailure { AppFailure("TeXLocal can’t open its folders. \(advice())") }
@@ -84,6 +86,7 @@ final class Core {
                 case .said(.event(let event)): observers[event.session]?(event.event)
                 case .said(.library(let section)): library.apply(section)
                 case .said(.log(let log)): Self.log.log(level: log.level.type, "\(log.text, privacy: .public)")
+                case .said(.agentOpen(let open)): agentOpened(open.id)
                 case .said(.reply): break
                 }
             }

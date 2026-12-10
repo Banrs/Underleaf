@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::ErrorKind;
@@ -10,12 +11,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::files::{Planned, inside, write_all};
-use super::tree::visit_files;
+use super::tree::{shown, walk};
 use super::{MAX_FILES, read_capped, skip_unreadable};
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
 use crate::messages;
-use crate::paths::{Project, safe_write_path};
+use crate::paths::{Project, safe_write_path, within};
 use crate::stamp::Kept;
 
 const MINUTE: i64 = 60_000;
@@ -34,6 +35,9 @@ pub(crate) enum Taken {
     Named(String),
 }
 
+/// The files a project holds, each by the hash of its content.
+type Files = BTreeMap<String, String>;
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Reason {
@@ -47,6 +51,24 @@ pub enum Reason {
     Restore,
     #[schemars(title = "Before Adding a Citation")]
     AddCitation,
+    #[schemars(title = "Before an Agent’s Edits")]
+    Agent,
+    #[schemars(title = "Before Changes from Outside TeXLocal")]
+    BeforeOutside,
+    #[schemars(title = "Changed Outside TeXLocal")]
+    Outside,
+    #[schemars(title = "Changed While TeXLocal Was Closed")]
+    WhileClosed,
+}
+
+impl Reason {
+    /// Its title, as the schema gives it and History shows it.
+    fn title(&self) -> Option<String> {
+        let value = serde_json::to_value(self).ok()?;
+        let schema = schemars::schema_for!(Reason);
+        let titled = (schema.get("oneOf")?.as_array()?.iter()).find(|one| one["const"] == value)?;
+        titled["title"].as_str().map(str::to_owned)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,11 +79,13 @@ struct Version {
 }
 
 #[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     id: String,
     time: i64,
     name: Option<String>,
     reason: Option<Reason>,
+    reason_title: Option<String>,
     changed: Vec<ChangedFile>,
 }
 
@@ -81,16 +105,19 @@ pub enum ChangeKind {
 
 pub(crate) struct History {
     dir: PathBuf,
+    // Whether changes from outside TeXLocal have begun and not yet settled into a version.
+    outside: Cell<bool>,
 }
+
+/// Holds two of the largest projects, as one snapshot past capacity would hash every file again.
+static HASHES: Kept<Option<String>> = Kept::holding(2 * MAX_FILES);
 
 pub(crate) type Job = Box<dyn FnOnce(&History) + Send>;
 
 impl History {
     pub fn queue(project: &Project) -> mpsc::Sender<Job> {
         let (queue, jobs) = mpsc::channel::<Job>();
-        let history = Self {
-            dir: project.history.clone(),
-        };
+        let history = Self::at(project.history.clone());
         std::thread::Builder::new()
             .name("texlocal-history".into())
             .spawn(move || {
@@ -100,6 +127,13 @@ impl History {
             })
             .expect("the history's thread starts");
         queue
+    }
+
+    fn at(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            outside: Cell::new(false),
+        }
     }
 
     fn objects(&self) -> PathBuf {
@@ -139,18 +173,25 @@ impl History {
         Ok(())
     }
 
-    fn files_now(&self, project: &Project) -> Result<BTreeMap<String, String>, CoreError> {
-        // Holds two of the largest projects, as one snapshot past capacity would hash every file again.
-        static HASHES: Kept<Option<String>> = Kept::holding(2 * MAX_FILES);
+    /// The project's files, or only those at or under the paths in `scope`.
+    fn files_now(&self, project: &Project, scope: Option<&[String]>) -> Result<Files, CoreError> {
         let objects = self.objects();
         let mut files = BTreeMap::new();
-        visit_files(project, &mut |abs, rel| {
-            let kept = HASHES.get(abs, |abs| store(&objects, abs))?;
+        let near = |rel: &str| {
+            scope.is_none_or(|paths| paths.iter().any(|p| within(rel, p) || within(p, rel)))
+        };
+        let keep = |rel: &str| shown(project, rel) && near(rel);
+        walk(&project.root, &keep, false, &mut |entry| {
+            let wanted = scope.is_none_or(|paths| paths.iter().any(|p| within(&entry.rel, p)));
+            if entry.dir || !wanted {
+                return Ok(true);
+            }
+            let kept = HASHES.get(&entry.path, |abs| store(&objects, abs))?;
             let hash = match kept.as_deref() {
-                Some(hash) if !objects.join(hash).exists() => store(&objects, abs)?,
+                Some(hash) if !objects.join(hash).exists() => store(&objects, &entry.path)?,
                 hash => hash.map(str::to_owned),
             };
-            files.extend(hash.map(|hash| (rel.to_owned(), hash)));
+            files.extend(hash.map(|hash| (entry.rel.clone(), hash)));
             Ok(true)
         })?;
         Ok(files)
@@ -164,7 +205,7 @@ impl History {
         if matches!(taken, Taken::Auto) && latest.as_ref().is_some_and(recent) {
             return Ok(None);
         }
-        let files = self.files_now(project)?;
+        let files = self.files_now(project, None)?;
         let next = ids.first().map_or(now, |id| now.max(id + 1));
         let unchanged = latest.filter(|(_, last)| last.files == files);
         let (id, snapshot) = match (taken, unchanged) {
@@ -195,6 +236,106 @@ impl History {
         Ok(Some(id))
     }
 
+    /// Keeps `files` as a version, unless the latest version holds them already.
+    fn keep(&self, files: Files, reason: Reason) -> Result<(), CoreError> {
+        let ids = self.ids()?;
+        if ids
+            .iter()
+            .find_map(|&id| self.read(id).ok())
+            .is_some_and(|latest| latest.files == files)
+        {
+            return Ok(());
+        }
+        let id = ids.first().map_or(now(), |id| now().max(id + 1));
+        self.write(
+            id,
+            &Version {
+                name: None,
+                reason: Some(reason),
+                files,
+            },
+        )
+    }
+
+    // The working record: the project's files as TeXLocal last wrote or read them. It isn't listed; its objects are
+    // stored, so the state before a change from outside can still be kept as a version once the disk has moved on.
+
+    fn working_path(&self) -> PathBuf {
+        self.dir.join("working.json")
+    }
+
+    fn working(&self) -> Option<Files> {
+        let bytes = fs::read(self.working_path()).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn set_working(&self, files: &Files) -> Result<(), CoreError> {
+        fs::create_dir_all(&self.dir)?;
+        let bytes = serde_json::to_vec(files);
+        let bytes = bytes.map_err(|err| CoreError::internal(messages::unexpected(err)))?;
+        // Losing it costs at most a version of a change that wasn't from outside.
+        atomic::write(&self.working_path(), &bytes, Flush::Ordered)?;
+        Ok(())
+    }
+
+    /// The record with the files in `scope` as they are now, and whether they differ from it.
+    fn updated(
+        &self,
+        project: &Project,
+        scope: Option<&[String]>,
+    ) -> Result<(Files, Files, bool), CoreError> {
+        let now = self.files_now(project, scope)?;
+        let Some(working) = self.working() else {
+            return Ok((now.clone(), now, false));
+        };
+        let mut updated = working.clone();
+        if let Some(paths) = scope {
+            updated.retain(|rel, _| !paths.iter().any(|p| within(rel, p)));
+            updated.extend(now);
+        } else {
+            updated = now;
+        }
+        let changed = updated != working;
+        Ok((working, updated, changed))
+    }
+
+    /// Notes what TeXLocal itself wrote, at or under `paths`, so that it isn't taken for a change from outside.
+    pub fn note(&self, project: &Project, paths: &[String]) -> Result<(), CoreError> {
+        let (_, updated, _) = self.updated(project, Some(paths))?;
+        self.set_working(&updated)
+    }
+
+    /// Looks for changes from outside TeXLocal at or under `scope`, or anywhere. The first of a burst keeps the files
+    /// as they were before it as a version. Says whether anything changed.
+    pub fn outside(&self, project: &Project, scope: Option<&[String]>) -> Result<bool, CoreError> {
+        let (working, updated, changed) = self.updated(project, scope)?;
+        if changed && !self.outside.replace(true) {
+            self.keep(working, Reason::BeforeOutside)?;
+        }
+        self.set_working(&updated)?;
+        Ok(changed)
+    }
+
+    /// Once changes from outside have been quiet a while, keeps the files as they are now as a version.
+    pub fn settled(&self, project: &Project) -> Result<(), CoreError> {
+        if self.outside.get() {
+            self.outside(project, None)?;
+            self.outside.set(false);
+            self.keep(self.working().unwrap_or_default(), Reason::Outside)?;
+            self.prune(now());
+        }
+        Ok(())
+    }
+
+    /// On opening, keeps a version of what changed while the project was closed.
+    pub fn opened(&self, project: &Project) -> Result<(), CoreError> {
+        if self.outside(project, None)? {
+            self.keep(self.working().unwrap_or_default(), Reason::WhileClosed)?;
+        }
+        self.outside.set(false);
+        Ok(())
+    }
+
     fn prune(&self, now: i64) {
         let Ok(ids) = self.ids() else {
             return;
@@ -217,6 +358,7 @@ impl History {
         if unread {
             return;
         }
+        used.extend(self.working().unwrap_or_default().into_values());
         let Ok(objects) = fs::read_dir(self.objects()) else {
             return;
         };
@@ -238,6 +380,7 @@ impl History {
                 id: id.to_string(),
                 time: id,
                 name: snapshot.name,
+                reason_title: snapshot.reason.as_ref().and_then(Reason::title),
                 reason: snapshot.reason,
                 changed: changes(&before, &snapshot.files),
             });
@@ -325,11 +468,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reason_has_the_title_its_schema_gives() {
+        assert_eq!(Reason::Agent.title().unwrap(), "Before an Agent’s Edits");
+        assert_eq!(
+            Reason::WhileClosed.title().unwrap(),
+            "Changed While TeXLocal Was Closed"
+        );
+    }
+
+    #[test]
     fn pruning_keeps_named_and_recent_versions_then_one_an_hour_then_one_a_day() {
         let dir = tempfile::tempdir().unwrap();
-        let history = History {
-            dir: dir.path().into(),
-        };
+        let history = History::at(dir.path().into());
         let now = 1000 * DAY;
         let versions = [
             ("recent", now - HOUR, None),

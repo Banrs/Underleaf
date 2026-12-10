@@ -23,6 +23,13 @@ pub(crate) enum Said {
     Event(SessionEvent),
     Library(#[schemars(with = "LibrarySection")] Box<RawValue>),
     Log(Log),
+    AgentOpen(AgentOpen),
+}
+
+// An agent asks the app to open a project of the library in its window, without coming forward.
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct AgentOpen {
+    pub id: String,
 }
 
 #[derive(Serialize, JsonSchema)]

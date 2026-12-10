@@ -82,6 +82,8 @@ pub(crate) struct Docs {
     shared: Shared,
     opened: u64,
     pub open: Option<String>,
+    /// Where the editor's caret is: a file and a UTF-16 offset in it.
+    pub caret: Option<(String, usize)>,
     pub opens: Arc<AtomicU64>,
 }
 
@@ -236,7 +238,7 @@ impl Docs {
         if reloaded == Some(true) {
             doc.saved = version;
             cx.after(Timer::Symbols);
-            return self.check_disk(cx, path);
+            return self.check_disk(cx, path, false);
         }
         if reloaded == Some(false) && conflict.is_none() {
             self.ask(cx, path, DiskConflict::Changed);
@@ -257,6 +259,13 @@ impl Docs {
     pub fn within(&self, dir: &str) -> Vec<String> {
         let docs = self.docs.keys();
         docs.filter(|p| within(p, dir)).cloned().collect()
+    }
+
+    /// Whether the document at `path` waits for the editor to take the disk's text, which is then the newer.
+    pub fn reloading(&self, path: &str) -> bool {
+        self.docs
+            .get(path)
+            .is_some_and(|doc| doc.reloading.is_some())
     }
 
     pub fn dirty_paths(&self) -> Vec<String> {
@@ -305,13 +314,16 @@ impl Docs {
             });
             let result = match written {
                 Ok(None) => {
-                    self.check_disk(cx, path);
+                    self.check_disk(cx, path, false);
                     continue;
                 }
                 Ok(Some(stamp)) => {
                     (doc.disk_text, doc.disk_stamp) = (Some(text), Some(stamp));
                     (doc.saved, doc.force, doc.error) = (version, false, None);
                     cx.after(Timer::Symbols);
+                    cx.wrote(vec![path.to_owned()]);
+                    // The person's edits are saved, so an agent's next edit gets a version before it.
+                    cx.agent_edited = None;
                     cx.snapshot_soon();
                     Ok(true)
                 }
@@ -434,7 +446,7 @@ impl Docs {
             Resolution::Save => self.save_edits(cx, true).map(|_| false),
             Resolution::Revert => Ok(match self.docs[path].disk_text.clone() {
                 Some(text) if self.open.as_deref() == Some(path) => {
-                    self.reload(cx, path, &text);
+                    self.reload(cx, path, &text, false);
                     false
                 }
                 _ => self.close(cx, path, false),
@@ -444,7 +456,7 @@ impl Docs {
     }
 
     /// Asks the main thread, the text's one writer, to take the disk's text, which an edit made first refuses.
-    fn reload(&mut self, cx: &mut Core, path: &str, text: &str) {
+    fn reload(&mut self, cx: &mut Core, path: &str, text: &str, agent: bool) {
         let Some(doc) = self.docs.get_mut(path) else {
             return;
         };
@@ -464,10 +476,12 @@ impl Docs {
             path: path.to_owned(),
             version,
             edits: vec![asked],
+            agent: agent.then_some(true),
         }));
     }
 
-    pub fn check_disk(&mut self, cx: &mut Core, path: &str) -> bool {
+    /// Takes a change on disk to an open document; `agent` when an agent's write made it.
+    pub fn check_disk(&mut self, cx: &mut Core, path: &str, agent: bool) -> bool {
         let abs = cx.project.root.join(path);
         if fs::metadata(&abs).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
             return self.file_gone(cx, path);
@@ -511,7 +525,7 @@ impl Docs {
         match (doc.disk_text.clone(), doc.dirty()) {
             (_, true) if doc.conflict.is_some() => {}
             (Some(text), false) if self.open.as_deref() == Some(path) => {
-                self.reload(cx, path, &text);
+                self.reload(cx, path, &text, agent);
             }
             (_, false) if self.close(cx, path, true) => return true,
             _ => self.ask(cx, path, DiskConflict::Changed),
@@ -678,12 +692,12 @@ mod tests {
         let original = doc.snapshot().0;
         let path = actor.core.project.root.join("main.tex");
         fs::write(&path, "external\n").unwrap();
-        actor.docs.check_disk(&mut actor.core, "main.tex");
+        actor.docs.check_disk(&mut actor.core, "main.tex", false);
         assert!(actor.docs["main.tex"].reloading.is_some());
 
         doc.edit(0, 0, "mine ", None, false).unwrap();
         fs::remove_file(&path).unwrap();
-        actor.docs.check_disk(&mut actor.core, "main.tex");
+        actor.docs.check_disk(&mut actor.core, "main.tex", false);
         assert_eq!(actor.docs["main.tex"].conflict, Some(DiskConflict::Gone));
 
         let Msg::Edited { doc, version, edit } = rx.try_recv().unwrap() else {

@@ -9,6 +9,7 @@ use texlocal_latex::message::Message;
 use texlocal_latex::templates::ProjectTemplate;
 use tokio::sync::oneshot;
 
+use crate::agents::{AgentAccess, AgentAnswer, Agents, AgentsState};
 use crate::events::{Log, LogLevel, Said, Sent};
 use crate::messages;
 use crate::paths::Project;
@@ -32,6 +33,7 @@ pub struct Service {
     histories: Mutex<HashMap<PathBuf, Weak<mpsc::Sender<Job>>>>,
     pub(crate) hub: OnceLock<mpsc::Sender<Said>>,
     sent: Mutex<Sent<LibrarySection>>,
+    pub(crate) agents: Agents,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -39,6 +41,7 @@ pub struct Service {
 pub(crate) enum LibrarySection {
     Projects(Vec<ProjectInfo>),
     Tex(TexStatus),
+    Agents(AgentsState),
 }
 
 pub(crate) struct InSession {
@@ -94,6 +97,9 @@ requests! {
             if defer_relist == Some(true) { opening } else { service.relisted(opening) }
         },
         ForgetFolder { id: String } -> () = service.relisted(projects::forget_folder(service, &id)),
+        SetAgentAccess { access: AgentAccess } -> () = service.set_agent_access(access),
+        AnswerAgent { id: u64, answer: AgentAnswer } -> () = service.answer_agent(id, answer),
+        ForgetAgentGrants {} -> () = service.forget_agent_grants(),
     }
 }
 
@@ -101,6 +107,7 @@ impl Service {
     pub fn new(data_dir: PathBuf, state_dir: PathBuf, helpers: Option<PathBuf>) -> Self {
         let processes = Arc::new(Processes::default());
         let cache = state_dir.join(".texpresso");
+        let agents = Agents::new(&AppSettings::read(&state_dir));
         Self {
             data_dir,
             state_dir,
@@ -113,6 +120,7 @@ impl Service {
             histories: Mutex::default(),
             hub: OnceLock::new(),
             sent: Mutex::default(),
+            agents,
         }
     }
 
@@ -126,6 +134,10 @@ impl Service {
             self.publish(&mut sent, LibrarySection::Projects(self.projects()?));
         }
         Ok(())
+    }
+
+    pub(crate) fn publish_section(&self, section: LibrarySection) {
+        self.publish(&mut lock(&self.sent), section);
     }
 
     fn publish(&self, sent: &mut Sent<LibrarySection>, section: LibrarySection) {

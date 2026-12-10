@@ -14,7 +14,12 @@ use crate::projects::{is_litter, real_path, walk};
 use crate::settings::{Engine, granted, read_settings};
 use crate::{SETTINGS_FILE, atomic, sys};
 
-pub(crate) fn export_zip(project: &Project, dest: &Path, for_arxiv: bool) -> Result<(), CoreError> {
+pub(crate) fn export_zip(
+    project: &Project,
+    dest: &Path,
+    for_arxiv: bool,
+    replace: bool,
+) -> Result<(), CoreError> {
     let added = match for_arxiv {
         true => arxiv_files(project)?,
         false => Vec::new(),
@@ -48,8 +53,16 @@ pub(crate) fn export_zip(project: &Project, dest: &Path, for_arxiv: bool) -> Res
         writer.write_all(bytes)?;
     }
     writer.finish()?;
-    temp.persist(dest)
-        .map_err(|err| CoreError::at(dest)(err.error))?;
+    let persisted = match replace {
+        true => temp.persist(dest),
+        false => temp.persist_noclobber(dest),
+    };
+    persisted.map_err(|err| match err.error.kind() {
+        io::ErrorKind::AlreadyExists => {
+            CoreError::conflict(messages::exists_already(dest.display()))
+        }
+        _ => CoreError::at(dest)(err.error),
+    })?;
     Ok(())
 }
 
