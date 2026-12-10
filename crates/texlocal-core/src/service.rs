@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 use crate::agents::{AgentAccess, AgentAnswer, Agents, AgentsState};
 use crate::events::{Log, LogLevel, Said, Sent};
 use crate::messages;
+use crate::pandoc::{self, PandocStatus};
 use crate::paths::Project;
 use crate::process::Processes;
 use crate::projects::{self, History, Job, Opening, ProjectInfo, RestorationProject};
@@ -71,6 +72,8 @@ requests! {
             let status = service.status().await;
             installed.map(|()| status)
         },
+        CheckPandoc {} -> Option<PandocStatus> = Ok(pandoc::found(service).await.ok()),
+        InstallPandoc {} -> PandocStatus = pandoc::install(service).await,
         ReloadProjects {} -> () = service.publish_projects(),
         FindRestorationProject { id: String } -> Option<RestorationProject>
             = projects::restoration_project(service, &id),

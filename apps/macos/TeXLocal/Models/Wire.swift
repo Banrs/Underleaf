@@ -311,6 +311,11 @@ nonisolated struct ChangedFile: Decodable, Hashable, Sendable {
     var change: ChangeKind
 }
 
+nonisolated struct CheckPandoc: LibraryRequest {
+    typealias Reply = PandocStatus?
+    static let command = "CheckPandoc"
+}
+
 nonisolated struct CheckTex: LibraryRequest {
     typealias Reply = TexStatus
     static let command = "CheckTex"
@@ -790,6 +795,11 @@ nonisolated struct Insertion: Decodable, Hashable, Sendable {
     var fields: [SnippetField]
 }
 
+nonisolated struct InstallPandoc: LibraryRequest {
+    typealias Reply = PandocStatus
+    static let command = "InstallPandoc"
+}
+
 nonisolated struct InstallTex: LibraryRequest {
     typealias Reply = TexStatus
     static let command = "InstallTex"
@@ -1208,13 +1218,15 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noTlmgr = "no_tlmgr"
     case noHome = "no_home"
     case tinytexThere = "tinytex_there"
-    case noTinytexBundle = "no_tinytex_bundle"
-    case tinytexMismatch = "tinytex_mismatch"
-    case tinytexUnpackFailed = "tinytex_unpack_failed"
+    case noDownload = "no_download"
+    case downloadMismatch = "download_mismatch"
+    case unpackFailed = "unpack_failed"
     case githubUnreachable = "github_unreachable"
-    case tinytexStalled = "tinytex_stalled"
-    case tinytexDownloadFailed = "tinytex_download_failed"
+    case downloadStalled = "download_stalled"
+    case downloadFailed = "download_failed"
     case noTinytexTlmgr = "no_tinytex_tlmgr"
+    case noPandoc = "no_pandoc"
+    case oldPandocInstalled = "old_pandoc_installed"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"
@@ -1309,6 +1321,11 @@ nonisolated struct PageSpan: Decodable, Hashable, Sendable {
     var file: String
     var from: Int
     var to: Int
+}
+
+nonisolated struct PandocStatus: Decodable, Hashable, Sendable {
+    var path: String
+    var version: String
 }
 
 nonisolated struct Partner: SourceRequest {

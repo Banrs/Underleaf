@@ -144,13 +144,15 @@ texlocal_latex::messages! {
     no_tlmgr = "TeX Live's package manager, tlmgr, wasn't found with TeX.";
     no_home = "The user's folder isn't known.";
     tinytex_there(path) = "“{path}” is there already, and was left as it is.";
-    no_tinytex_bundle = "TinyTeX's latest release has no bundle for this computer.";
-    tinytex_mismatch = "TinyTeX's download wasn't what GitHub says it is. Try again.";
-    tinytex_unpack_failed(output) = "TinyTeX couldn't be unpacked:\n{output}";
-    github_unreachable = "GitHub, where TinyTeX comes from, can't be reached. Check the internet connection, then try again.";
-    tinytex_stalled = "TinyTeX's download stalled, and was stopped. Try again later.";
-    tinytex_download_failed(output) = "TinyTeX couldn't be downloaded:\n{output}";
+    no_download(program) = "{program}'s latest release has no download for this computer.";
+    download_mismatch(program) = "{program}'s download wasn't what GitHub says it is. Try again.";
+    unpack_failed(program, output) = "{program} couldn't be unpacked:\n{output}";
+    github_unreachable(program) = "GitHub, where {program} comes from, can't be reached. Check the internet connection, then try again.";
+    download_stalled(program) = "{program}'s download stalled, and was stopped. Try again later.";
+    download_failed(program, output) = "{program} couldn't be downloaded:\n{output}";
     no_tinytex_tlmgr = "TinyTeX's package manager, tlmgr, wasn't found.";
+    no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, which isn't installed. TeXLocal can install it.";
+    old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";
 
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";
