@@ -2,9 +2,24 @@
 //! writer.
 
 pub mod html;
+pub mod pandoc;
 pub mod write;
 
 use std::mem::{discriminant, take};
+
+use crate::message::Message;
+
+/// A whole document: its body, what its metadata gives, and the kinds of thing in it the model has no place for, each
+/// with how many were left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Document {
+    pub title: Vec<Inline>,
+    pub authors: Vec<Vec<Inline>>,
+    pub date: Vec<Inline>,
+    pub r#abstract: Vec<Block>,
+    pub blocks: Vec<Block>,
+    pub left_out: Vec<(Message, usize)>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
@@ -26,6 +41,8 @@ pub enum Block {
         path: String,
         caption: Vec<Inline>,
     },
+    /// LaTeX, written as it is.
+    Raw(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,15 +61,20 @@ pub enum Inline {
     Footnote(Vec<Block>),
     /// Inline maths, as TeX.
     Math(String),
+    /// Display maths inside a paragraph, as TeX.
+    DisplayMath(String),
     LineBreak,
     /// Citation keys.
     Cite(Vec<String>),
+    /// LaTeX, written as it is.
+    Raw(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub rows: Vec<Vec<Vec<Inline>>>,
     pub header: bool,
+    pub caption: Vec<Inline>,
 }
 
 impl Inline {
@@ -97,13 +119,18 @@ fn block(block: Block) -> Option<Block> {
             }
         }
         Block::Quote(blocks) => Block::Quote(normalised(blocks)),
-        Block::Table(Table { rows, header }) => {
+        Block::Table(Table {
+            rows,
+            header,
+            caption,
+        }) => {
             let rows = rows
                 .into_iter()
                 .map(|row| row.into_iter().map(trimmed).collect());
             Block::Table(Table {
                 rows: rows.collect(),
                 header,
+                caption: trimmed(caption),
             })
         }
         Block::Image { path, caption } => Block::Image {
@@ -116,7 +143,7 @@ fn block(block: Block) -> Option<Block> {
         Block::Heading { inlines, .. } | Block::Paragraph(inlines) => inlines.is_empty(),
         Block::List { items, .. } => items.is_empty(),
         Block::Quote(blocks) => blocks.is_empty(),
-        Block::Code(text) | Block::Math(text) => text.trim().is_empty(),
+        Block::Code(text) | Block::Math(text) | Block::Raw(text) => text.trim().is_empty(),
         Block::Table(table) => table.rows.iter().flatten().all(Vec::is_empty),
         Block::Image { .. } => false,
     };
@@ -184,6 +211,10 @@ fn push(merged: &mut Vec<Inline>, mut inline: Inline) {
 fn push_leaf(merged: &mut Vec<Inline>, inline: Inline) {
     match (merged.last_mut(), inline) {
         (_, Inline::Text(text) | Inline::Code(text)) if text.is_empty() => {}
+        // Something left out between two spaces leaves one.
+        (Some(Inline::Text(last)), Inline::Text(text)) if last.ends_with(' ') => {
+            last.push_str(text.strip_prefix(' ').unwrap_or(&text));
+        }
         (Some(Inline::Text(last)), Inline::Text(text)) => last.push_str(&text),
         (Some(Inline::Code(last)), Inline::Code(text)) => last.push_str(&text),
         (_, Inline::Footnote(blocks)) => {
@@ -192,14 +223,20 @@ fn push_leaf(merged: &mut Vec<Inline>, inline: Inline) {
                 merged.push(Inline::Footnote(blocks));
             }
         }
-        (last, Inline::LineBreak) => {
+        (last, inline @ (Inline::LineBreak | Inline::DisplayMath(_))) => {
             if let Some(Inline::Text(text)) = last {
                 text.truncate(text.trim_end().len());
                 if text.is_empty() {
                     merged.pop();
                 }
             }
-            merged.push(Inline::LineBreak);
+            merged.push(inline);
+        }
+        (Some(Inline::LineBreak | Inline::DisplayMath(_)), Inline::Text(text)) => {
+            let text = text.trim_start();
+            if !text.is_empty() {
+                merged.push(Inline::Text(text.to_owned()));
+            }
         }
         (_, inline) => merged.push(inline),
     }

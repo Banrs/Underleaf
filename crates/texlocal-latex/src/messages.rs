@@ -46,4 +46,12 @@ crate::messages! {
     no_label(name) = "No label “{name}” is defined.";
     no_citation(name) = "No citation “{name}” is defined.";
     no_file(name) = "No file “{name}” is in the project.";
+
+    unreadable_tree(error) = "Pandoc’s reading of the document couldn’t be understood: {error}";
+    old_pandoc(version) = "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version {version}.";
+    raw(format) = "Raw {format}";
+    merged_cells = "Merged table cells";
+    citation_notes = "Page numbers and notes in citations";
+    unstored_images = "Images not stored in the document";
+    unknown_content(name) = "Content Pandoc calls {name}";
 }

@@ -606,6 +606,7 @@ fn table(element: &Element, style: Style) -> Block {
     Block::Table(Table {
         rows: rows.iter().map(cells).collect(),
         header,
+        caption: Vec::new(),
     })
 }
 

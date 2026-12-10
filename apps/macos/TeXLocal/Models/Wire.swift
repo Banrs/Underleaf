@@ -1063,6 +1063,13 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noLabel = "no_label"
     case noCitation = "no_citation"
     case noFile = "no_file"
+    case unreadableTree = "unreadable_tree"
+    case oldPandoc = "old_pandoc"
+    case raw
+    case mergedCells = "merged_cells"
+    case citationNotes = "citation_notes"
+    case unstoredImages = "unstored_images"
+    case unknownContent = "unknown_content"
     case ioError = "io_error"
     case unexpected
     case atPath = "at_path"
