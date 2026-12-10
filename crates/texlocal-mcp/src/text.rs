@@ -155,18 +155,24 @@ fn build(build: &Value) -> String {
     )
 }
 
-pub(crate) fn summary(summary: &Value) -> String {
-    let settings = &summary["settings"];
+fn settings(settings: &Value) -> String {
     let yes_no = |value: &Value| if value == true { "on" } else { "off" };
-    let mut text = format!("“{}” at {}\n", str(&summary["name"]), str(&summary["root"]));
-    let _ = writeln!(
-        text,
+    format!(
         "Main file {}, built with {}; shell escape {}; stopping at the first error {}.",
         str(&settings["mainFile"]),
         engine(&settings["engine"]),
         yes_no(&settings["shellEscape"]),
         yes_no(&settings["stopOnFirstError"]),
-    );
+    )
+}
+
+pub(crate) fn settings_changed(now: &Value) -> String {
+    format!("Changed. {}", settings(now))
+}
+
+pub(crate) fn summary(summary: &Value) -> String {
+    let mut text = format!("“{}” at {}\n", str(&summary["name"]), str(&summary["root"]));
+    let _ = writeln!(text, "{}", settings(&summary["settings"]));
     match summary["pdf"].as_str() {
         Some(pdf) => _ = writeln!(text, "PDF: {pdf}"),
         None => text.push_str("No PDF yet.\n"),
@@ -437,6 +443,246 @@ pub(crate) fn page_lines(page: u32, spans: &Value) -> String {
     }
 }
 
+/// Said when a move or a trash finds edits the editor couldn't save first.
+pub(crate) const UNSAVED: &str = "The editor has edits it couldn’t save, so nothing was done. Ask the person using \
+TeXLocal to look at the open documents, then try again.";
+
+pub(crate) const STOPPED: &str = "Stopped the build, if one was going.";
+
+pub(crate) const CLEANED: &str =
+    "Removed the build output and the PDF; the next build starts from nothing.";
+
+/// What an agent's change was, for its answer.
+pub(crate) enum Change {
+    Write,
+    Edit,
+    Rename(Kind, String, String),
+    Replace(String, String),
+    Restore(String),
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The files a change wrote, each with how many places changed in it when they were counted.
+fn files_written(written: &[Value]) -> String {
+    let files: Vec<String> = (written.iter())
+        .map(|w| match w["count"].as_u64().unwrap_or_default() {
+            0 => str(&w["file"]).to_owned(),
+            count => format!("{} ({})", str(&w["file"]), plural(count, "place", "places")),
+        })
+        .collect();
+    and(&files)
+}
+
+pub(crate) fn changed(what: &Change, change: &Value) -> String {
+    let written = items(&change["written"]);
+    let places: u64 = written.iter().filter_map(|w| w["count"].as_u64()).sum();
+    let first = written.first().map(|w| str(&w["file"])).unwrap_or_default();
+    let done = match what {
+        Change::Write => format!("Wrote {first}."),
+        Change::Edit => format!("Replaced {} in {first}.", plural(places, "place", "places")),
+        Change::Rename(kind, from, to) => {
+            let kind = match kind {
+                Kind::Label => "label",
+                Kind::Citation => "citation key",
+            };
+            format!(
+                "Renamed the {kind} “{from}” to “{to}” in {}.",
+                files_written(written)
+            )
+        }
+        Change::Replace(query, _) if written.is_empty() => {
+            return format!("Nothing matches “{query}”, so nothing changed.");
+        }
+        Change::Replace(query, replacement) => format!(
+            "Replaced {} of “{query}” with “{replacement}”, in {}.",
+            plural(places, "match", "matches"),
+            files_written(written)
+        ),
+        Change::Restore(id) if written.is_empty() => {
+            return format!("The files are already as version {id} has them, so nothing changed.");
+        }
+        Change::Restore(id) => {
+            let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();
+            format!("Put back {} as version {id} has them.", and(&files))
+        }
+    };
+    let before = match change["version"].as_str() {
+        Some(id) => format!("Version {id} holds the files as they were; restore_version undoes this."),
+        None => "It follows closely on this agent's earlier edits, so the version saved before the first of them \
+                 holds the files as they were then; restore_version with it undoes them all."
+            .into(),
+    };
+    format!("{done}\n{before}")
+}
+
+pub(crate) fn reference(added: &Value) -> String {
+    let (key, file) = (str(&added["key"]), str(&added["file"]));
+    if added["had"] == true {
+        format!("{file} has this reference already, as “{key}”: cite it with \\cite{{{key}}}.")
+    } else {
+        format!("Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.")
+    }
+}
+
+pub(crate) fn moved(renamed: &Value) -> String {
+    format!(
+        "Moved {} to {}. Sources that name it aren't changed: edit any \\input, \\include or \\includegraphics of it.",
+        str(&renamed["from"]),
+        str(&renamed["to"])
+    )
+}
+
+pub(crate) fn folder_made(asked: &str, made: &str) -> String {
+    if asked == made {
+        format!("Made the folder {made}.")
+    } else {
+        format!("{asked} is taken, so the folder made is {made}.")
+    }
+}
+
+pub(crate) fn trashed(path: &str) -> String {
+    format!("Moved {path} to the Trash. It can be put back from the Trash in Finder.")
+}
+
+pub(crate) fn shown(path: &Value) -> String {
+    match path.as_str() {
+        Some(path) => format!("TeXLocal shows {path}."),
+        None => "TeXLocal was asked to show another file meanwhile, and shows that.".into(),
+    }
+}
+
+/// A time in milliseconds since 1970 as a UTC date and time, to the minute.
+fn utc(ms: i64) -> String {
+    let (days, minute) = (
+        ms.div_euclid(86_400_000),
+        ms.rem_euclid(86_400_000) / 60_000,
+    );
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year}-{month:02}-{day:02} {:02}:{:02} UTC",
+        minute / 60,
+        minute % 60
+    )
+}
+
+fn why_saved(version: &Value) -> String {
+    if let Some(name) = version["name"].as_str() {
+        return format!("“{name}”");
+    }
+    let reason = match str(&version["reason"]) {
+        "replaceAll" => "before Replace All",
+        "rename" => "before a rename",
+        "addPackage" => "before adding a package",
+        "restore" => "before a restore",
+        "addCitation" => "before adding a citation",
+        "agent" => "before an agent’s edits",
+        "beforeOutside" => "before changes from outside TeXLocal",
+        "outside" => "after changes from outside TeXLocal",
+        "whileClosed" => "after changes while TeXLocal was closed",
+        _ => "saved automatically",
+    };
+    reason.to_owned()
+}
+
+/// The most files a version's line names.
+const FILES_NAMED: usize = 10;
+
+pub(crate) fn versions(list: Value, page: Paged) -> (String, Value) {
+    let heading = |total| match total {
+        0 => "History has no versions of this project yet.".to_owned(),
+        _ => format!(
+            "{}, newest first:",
+            plural(total as u64, "version", "versions")
+        ),
+    };
+    let line = |version: &Value| {
+        let changed = items(&version["changed"]);
+        let mut files: Vec<String> = (changed.iter().take(FILES_NAMED))
+            .map(|file| {
+                let how = match str(&file["change"]) {
+                    "added" => "added",
+                    "deleted" => "deleted",
+                    _ => "changed",
+                };
+                format!("{how} {}", str(&file["path"]))
+            })
+            .collect();
+        if changed.len() > FILES_NAMED {
+            files.push(format!("{} more", changed.len() - FILES_NAMED));
+        }
+        let files = match files.as_slice() {
+            [] => "no files changed".to_owned(),
+            _ => files.join(", "),
+        };
+        let time = utc(version["time"].as_i64().unwrap_or_default());
+        format!(
+            "{}: {time}, {}; {files}",
+            str(&version["id"]),
+            why_saved(version)
+        )
+    };
+    paged(page, owned_items(list), "versions", heading, line)
+}
+
+pub(crate) fn saved_version(saved: &Value) -> String {
+    match saved["id"].as_str() {
+        Some(id) => format!("Saved version {id}, {}.", why_saved(saved)),
+        None => "Saved.".into(),
+    }
+}
+
+/// The most lines a comparison shows.
+const COMPARED_MAX: usize = 1000;
+
+pub(crate) fn compared(id: &str, path: &str, lines: &Value) -> String {
+    let lines = items(lines);
+    let same = |line: &&Value| matches!(str(&line["type"]), "same" | "skipped");
+    if lines.iter().all(|line| same(&line)) {
+        return format!("{path} is as version {id} has it.");
+    }
+    let mut text = format!(
+        "{path} from version {id} to now, with - for lines taken out and + for lines put in:"
+    );
+    for line in lines.iter().take(COMPARED_MAX) {
+        let value = &line["value"];
+        let _ = match str(&line["type"]) {
+            "removed" => write!(text, "\n- {}", str(value)),
+            "added" => write!(text, "\n+ {}", str(value)),
+            "skipped" => {
+                let count = value.as_u64().unwrap_or_default();
+                write!(text, "\n  … {} the same", plural(count, "line", "lines"))
+            }
+            _ => write!(text, "\n  {}", str(value)),
+        };
+    }
+    if lines.len() > COMPARED_MAX {
+        let rest = lines.len() - COMPARED_MAX;
+        let _ = write!(
+            text,
+            "\n{} more of the comparison are left out.",
+            plural(rest as u64, "line", "lines")
+        );
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,6 +711,44 @@ mod tests {
         assert_eq!(
             file(&read),
             "a.tex, lines 9–10 of 12, with edits not yet saved:\n 9\tx\n10\ty\nLines 11–12 follow: read on from line 11."
+        );
+    }
+
+    #[test]
+    fn a_version_reads_with_its_time_in_utc_its_reason_and_its_files() {
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(951_782_400_000 + 61_000), "2000-02-29 00:01 UTC");
+        let list = json!([
+            { "id": "2", "time": 1_796_900_000_000_i64, "name": "Draft", "changed": [] },
+            { "id": "1", "time": 1_796_896_195_600_i64, "reason": "agent", "changed": [
+                { "path": "a.tex", "change": "changed" },
+                { "path": "b.tex", "change": "added" },
+            ] },
+        ]);
+        assert_eq!(
+            versions(list, Paged::FIRST).0,
+            "2 versions, newest first:\n2: 2026-12-10 10:53 UTC, “Draft”; no files changed\n1: 2026-12-10 09:49 UTC, \
+             before an agent’s edits; changed a.tex, added b.tex"
+        );
+    }
+
+    #[test]
+    fn a_comparison_marks_lines_taken_out_and_put_in() {
+        let lines = json!([
+            { "type": "skipped", "value": 4 },
+            { "type": "same", "value": "a" },
+            { "type": "removed", "value": "b" },
+            { "type": "added", "value": "c" },
+        ]);
+        assert_eq!(
+            compared("1", "x.tex", &lines),
+            "x.tex from version 1 to now, with - for lines taken out and + for lines put in:\n  … 4 lines the \
+             same\n  a\n- b\n+ c"
+        );
+        let same = json!([{ "type": "same", "value": "a" }]);
+        assert_eq!(
+            compared("1", "x.tex", &same),
+            "x.tex is as version 1 has it."
         );
     }
 }

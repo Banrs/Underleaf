@@ -20,13 +20,14 @@ use texlocal_core::session::{ProjectOpen, Sessions};
 
 use crate::text;
 
-const INSTRUCTIONS: &str = "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved \
+const INSTRUCTIONS: &str = "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved \
 edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the \
 project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may \
-ask its user to let this agent in the first time it works on a project. Apart from `compile`, which saves the open \
-documents and builds the PDF, the tools only read: edit the files as usual, and TeXLocal sees the change. \
-`diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they \
-change.";
+ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the \
+project: their edits go through TeXLocal, so a file open in the editor takes them, and History saves a version before \
+an agent's edits, which `restore_version` puts back. Editing the files on disk directly also works, and TeXLocal \
+keeps versions of changes made outside it. Read a file before editing it. `diagnostics` gives the last build's \
+errors and warnings and TeXLocal's own checks, which follow the sources as they change.";
 
 /// What the helper says about the agent that started it.
 #[derive(Debug, Default, Deserialize)]
@@ -169,19 +170,147 @@ on_project! {
         /// The PDF page, from 1.
         page: u32,
     }
+    WriteFile {
+        /// The file, relative to the project's folder, such as `chapters/intro.tex`.
+        path: String,
+        /// The whole of the file's new text.
+        text: String,
+    }
+    EditFile {
+        /// The file, relative to the project's folder.
+        path: String,
+        /// The text to replace, exactly as the file has it, with its spaces and line breaks.
+        old_text: String,
+        /// The text to put in its place.
+        new_text: String,
+        /// Whether to replace every place the text is, rather than the one place. Defaults to false.
+        replace_all: Option<bool>,
+    }
+    RenameSymbol {
+        /// What to rename.
+        kind: SymbolArg,
+        /// The name it has now.
+        from: String,
+        /// The new name, without spaces, braces, commas, `%` or `\`.
+        to: String,
+    }
+    ReplaceAll {
+        /// The text to find, taken literally.
+        query: String,
+        /// The text to put in place of each match.
+        replacement: String,
+        /// Whether upper and lower case must match. Defaults to false.
+        match_case: Option<bool>,
+        /// Whether to match whole words only. Defaults to false.
+        whole_word: Option<bool>,
+    }
+    AddReference {
+        /// A DOI, such as `10.1145/3290605.3300857`, or an arXiv identifier, such as `2101.00001`; a doi.org or
+        /// arxiv.org link works too.
+        id: String,
+    }
+    Move {
+        /// The file or folder, relative to the project's folder.
+        from: String,
+        /// Its new path, relative to the project's folder, such as `chapters/intro.tex`. Folders it needs are made.
+        to: String,
+    }
+    OnPath {
+        /// The file or folder, relative to the project's folder.
+        path: String,
+    }
+    SaveVersion {
+        /// A name for the version, such as `Before restructuring`.
+        name: String,
+    }
+    CompareVersion {
+        /// The version's id, from `versions`.
+        id: String,
+        /// The file, relative to the project's folder.
+        path: String,
+    }
+    RestoreVersion {
+        /// The version's id, from `versions`.
+        id: String,
+        /// The files to put back, relative to the project's folder. Leave it out for every file the version has.
+        paths: Option<Vec<String>>,
+    }
+    Settings {
+        /// The file the PDF is built from, relative to the project's folder.
+        main_file: Option<String>,
+        /// The TeX engine to build with.
+        engine: Option<EngineArg>,
+        /// Whether a build stops at its first error rather than carrying on.
+        stop_on_first_error: Option<bool>,
+    }
 }
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+enum SymbolArg {
+    /// A `\label`, referred to by `\ref` and the like.
+    Label,
+    /// A bibliography key, cited by `\cite` and the like.
+    Citation,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+enum EngineArg {
+    Pdflatex,
+    Xelatex,
+    Lualatex,
+}
+
+impl EngineArg {
+    /// As the project's settings name it.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Pdflatex => "pdflatex",
+            Self::Xelatex => "xelatex",
+            Self::Lualatex => "lualatex",
+        }
+    }
+}
+
+/// What a tool does to the project, which its annotations tell the client.
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Reads,
+    /// Changes the project, adding to it or changing what can be changed back without loss.
+    Adds,
+    /// Overwrites or removes what is there.
+    Overwrites,
+}
+
+/// The tools that change nothing more when called again with the same arguments.
+const IDEMPOTENT: [&str; 7] = [
+    "write_file",
+    "add_reference",
+    "restore_version",
+    "settings",
+    "stop_compile",
+    "clean",
+    "show",
+];
 
 fn tool<T: JsonSchema + 'static>(
     name: &'static str,
     title: &str,
+    does: Does,
     description: &'static str,
 ) -> Tool {
-    // A build saves the open documents and runs the project's TeX, which can run programs with shell escape.
-    let mut annotations = ToolAnnotations::with_title(title).read_only(name != "compile");
-    if name == "compile" {
-        annotations.destructive_hint = Some(false);
+    let mut annotations = ToolAnnotations::with_title(title).read_only(does == Does::Reads);
+    if does != Does::Reads {
+        annotations.destructive_hint = Some(does == Does::Overwrites);
+        if IDEMPOTENT.contains(&name) {
+            annotations.idempotent_hint = Some(true);
+        }
     }
-    annotations.open_world_hint = Some(false);
+    // Only a reference is fetched from outside, from doi.org or arxiv.org.
+    annotations.open_world_hint = Some(name == "add_reference");
     let tool = Tool::new(name, description, Arc::new(JsonObject::new())).with_input_schema::<T>();
     tool.with_annotations(annotations)
 }
@@ -192,71 +321,205 @@ pub(crate) fn list() -> Vec<Tool> {
         tool::<NoArgs>(
             "projects",
             "Open projects",
+            Does::Reads,
             "Lists the projects open in TeXLocal, with their folders, and which one the tools use when no project is \
              named.",
         ),
         tool::<OnProject>(
             "project",
             "Project",
+            Does::Reads,
             "Describes a project: its main file, engine and settings, its files, its PDF, how its last build went, \
              and which files are open in the editor with unsaved edits.",
         ),
         tool::<ReadFile>(
             "read_file",
             "Read a file",
+            Does::Reads,
             "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its \
              lines. Gives 400 lines unless asked for more, and at most 2000.",
         ),
+        // A build saves the open documents and runs the project's TeX, which can run programs with shell escape.
         tool::<Compile>(
             "compile",
             "Compile",
+            Does::Adds,
             "Saves the project's open documents, builds its PDF as TeXLocal does, waits for the build, and gives \
              its errors, warnings and bad boxes. If a build is going already, builds again once it ends.",
         ),
         tool::<Page>(
             "diagnostics",
             "Diagnostics",
+            Does::Reads,
             "Gives the errors, warnings and bad boxes of the project's last build, with TeXLocal's own checks, such \
              as undefined references and citations, which follow the sources as they change.",
         ),
         tool::<Search>(
             "search",
             "Search",
+            Does::Reads,
             "Finds text in the project's text files, unsaved edits included, as TeXLocal's Find in Project does.",
         ),
         tool::<Labels>(
             "labels",
             "Labels",
+            Does::Reads,
             "Lists the project's labels with where each is defined and where it is referred to, including \
              references to labels never defined.",
         ),
         tool::<Citations>(
             "citations",
             "Citations",
+            Does::Reads,
             "Lists the project's bibliography keys with each entry's authors, year and title, where it is defined \
              and where it is cited, including citations of keys no bibliography defines.",
         ),
         tool::<OnProject>(
             "outline",
             "Outline",
+            Does::Reads,
             "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
         ),
         tool::<PdfLocation>(
             "pdf_location",
             "Find in PDF",
+            Does::Reads,
             "Finds where a source line is typeset in the PDF, through SyncTeX: its page and its place there in \
              points from the page's top-left corner. Needs a build.",
         ),
         tool::<SourceLocation>(
             "source_location",
             "Find in source",
+            Does::Reads,
             "Finds the source line typeset at a place on a PDF page, through SyncTeX, in points from the page's \
              top-left corner. Needs a build.",
         ),
         tool::<PageLines>(
             "page_lines",
             "Lines on a page",
+            Does::Reads,
             "Gives the source lines a PDF page is typeset from, by file, through SyncTeX. Needs a build.",
+        ),
+        tool::<WriteFile>(
+            "write_file",
+            "Write a file",
+            Does::Overwrites,
+            "Writes a whole text file of a project: makes it, with any folders it needs, or replaces all it holds. A \
+             file open in the editor takes the new text as an edit that can be undone. To change part of a file, use \
+             `edit_file`.",
+        ),
+        tool::<EditFile>(
+            "edit_file",
+            "Edit a file",
+            Does::Overwrites,
+            "Replaces text in a text file of a project: `old_text`, exactly as the file has it with unsaved edits, \
+             becomes `new_text`. Read the file first. Refused when `old_text` isn't there, or is there more than once \
+             and `replace_all` isn't set: then give more of the text around it, so that it is found once. A file open \
+             in the editor takes the change as an edit that can be undone.",
+        ),
+        tool::<RenameSymbol>(
+            "rename_symbol",
+            "Rename a label or citation key",
+            Does::Overwrites,
+            "Renames a label or a citation key everywhere: where it is defined, by `\\label` or in the bibliography, \
+             and every `\\ref`, `\\cite` and the like that uses it, in all the project's sources. Refused when nothing \
+             defines the old name, or something defines the new one already.",
+        ),
+        tool::<ReplaceAll>(
+            "replace_all",
+            "Replace all",
+            Does::Overwrites,
+            "Replaces every match of some text in the project's text files, unsaved edits included, as TeXLocal's \
+             Replace All does. `search` with the same query shows what it will change.",
+        ),
+        tool::<AddReference>(
+            "add_reference",
+            "Add a reference",
+            Does::Adds,
+            "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its \
+             BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography \
+             has the reference already, gives the key it has. Never write a bibliography entry from memory: look the \
+             reference up with this.",
+        ),
+        tool::<Move>(
+            "move",
+            "Move or rename",
+            Does::Overwrites,
+            "Moves or renames a file or folder of the project. `to` is its whole new path: `figures/plot.pdf` to \
+             `figures/old/plot.pdf` moves it into a folder, and to `figures/graph.pdf` renames it. Refused when \
+             something is at `to` already. If it is or holds the main file, the settings follow it. Sources that name \
+             it, in `\\input`, `\\includegraphics` and the like, aren't changed: edit them after.",
+        ),
+        tool::<OnPath>(
+            "create_folder",
+            "New folder",
+            Does::Adds,
+            "Makes a folder in the project, with any folders it is in. If the name is taken, the new folder gets a \
+             number, as `figures-2`, and the answer gives its path.",
+        ),
+        tool::<OnPath>(
+            "trash",
+            "Move to Trash",
+            Does::Overwrites,
+            "Moves a file or folder of the project to the Trash, saving the open documents first. The person can \
+             put it back from the Trash in Finder. The main file can't be moved to the Trash.",
+        ),
+        tool::<Page>(
+            "versions",
+            "Versions",
+            Does::Reads,
+            "Lists the versions of the project that History keeps, newest first: each one's id, when it was saved, \
+             its name or why it was saved, such as before an agent's edits, and the files changed since the version \
+             before it.",
+        ),
+        tool::<CompareVersion>(
+            "compare_version",
+            "Compare with a version",
+            Does::Reads,
+            "Compares a file as a version has it with the file as the editor has it now, unsaved edits included, \
+             line by line.",
+        ),
+        tool::<SaveVersion>(
+            "save_version",
+            "Save a version",
+            Does::Adds,
+            "Saves the open documents, then the project's files as a version in History under a name. A version is \
+             saved before an agent's edits anyway; save one to mark a point to come back to.",
+        ),
+        tool::<RestoreVersion>(
+            "restore_version",
+            "Restore a version",
+            Does::Overwrites,
+            "Puts back the files as a version has them: every file it has, or the ones named, as History's Restore \
+             does. Files made since the version are kept. A version is saved first, so this can be undone in turn.",
+        ),
+        tool::<Settings>(
+            "settings",
+            "Project settings",
+            Does::Adds,
+            "Changes the project's settings: its main file, its engine, and whether a build stops at its first \
+             error. Give only what changes. Shell escape, which lets TeX run programs, is for the person to turn on \
+             in TeXLocal, not for an agent.",
+        ),
+        tool::<OnProject>(
+            "stop_compile",
+            "Stop compiling",
+            Does::Adds,
+            "Stops the project's build, if one is going.",
+        ),
+        tool::<OnProject>(
+            "clean",
+            "Clean build output",
+            Does::Overwrites,
+            "Removes the project's build output, the PDF with it, so that the next build starts from nothing. Stops \
+             a build that is going.",
+        ),
+        tool::<OnPath>(
+            "show",
+            "Show in TeXLocal",
+            Does::Adds,
+            "Shows a file of the project in TeXLocal, in the editor or, when it isn't text, the viewer, so that the \
+             person sees it.",
         ),
     ]
 }
@@ -462,6 +725,156 @@ impl Tools {
                 };
                 ask(a.project, "PageLines", json!({ "page": page }), show)
             }
+            "write_file" => {
+                let a: WriteFile = args(request)?;
+                let input = json!({ "path": a.path, "text": a.text });
+                ask(a.project, "WriteText", input, |v| {
+                    (text::changed(&text::Change::Write, &v), v)
+                })
+            }
+            "edit_file" => {
+                let a: EditFile = args(request)?;
+                let input = json!({
+                    "path": a.path,
+                    "old": a.old_text,
+                    "new": a.new_text,
+                    "all": a.replace_all.unwrap_or(false),
+                });
+                ask(a.project, "EditText", input, |v| {
+                    (text::changed(&text::Change::Edit, &v), v)
+                })
+            }
+            "rename_symbol" => {
+                let a: RenameSymbol = args(request)?;
+                let (name, kind) = match a.kind {
+                    SymbolArg::Label => ("label", text::Kind::Label),
+                    SymbolArg::Citation => ("citation", text::Kind::Citation),
+                };
+                let input = json!({ "kind": name, "from": a.from, "to": a.to });
+                let change = text::Change::Rename(kind, a.from, a.to);
+                ask(a.project, "AgentRename", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "replace_all" => {
+                let a: ReplaceAll = args(request)?;
+                let input = json!({
+                    "query": a.query,
+                    "replacement": a.replacement,
+                    "matchCase": a.match_case.unwrap_or(false),
+                    "wholeWord": a.whole_word.unwrap_or(false),
+                });
+                let change = text::Change::Replace(a.query, a.replacement);
+                ask(a.project, "AgentReplace", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "add_reference" => {
+                let a: AddReference = args(request)?;
+                ask(a.project, "AgentAddReference", json!({ "id": a.id }), |v| {
+                    (text::reference(&v), v)
+                })
+            }
+            "move" => {
+                let a: Move = args(request)?;
+                let input = json!({ "from": a.from, "to": a.to });
+                (
+                    a.project,
+                    Ask::Unless("Rename", input, Box::new(|v| (text::moved(&v), v))),
+                )
+            }
+            "create_folder" => {
+                let a: OnPath = args(request)?;
+                let path = a.path.trim_matches('/').to_owned();
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
+                let input = json!({ "folder": folder, "name": name, "dir": true });
+                let show = move |v: Value| {
+                    let made = v.as_str().unwrap_or_default();
+                    (text::folder_made(&path, made), json!({ "path": made }))
+                };
+                ask(a.project, "CreateEntry", input, show)
+            }
+            "trash" => {
+                let a: OnPath = args(request)?;
+                let input = json!({ "path": a.path });
+                let show = move |v: Value| {
+                    (
+                        text::trashed(&a.path),
+                        json!({ "path": a.path, "trashed": v }),
+                    )
+                };
+                (a.project, Ask::Unless("Trash", input, Box::new(show)))
+            }
+            "versions" => {
+                let a: Page = args(request)?;
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "ListVersions", json!({}), move |v| {
+                    text::versions(v, paged)
+                })
+            }
+            "compare_version" => {
+                let a: CompareVersion = args(request)?;
+                let input = json!({ "id": a.id, "path": a.path });
+                let show = move |v: Value| {
+                    let text = text::compared(&a.id, &a.path, &v);
+                    (text, json!({ "id": a.id, "path": a.path, "lines": v }))
+                };
+                ask(a.project, "CompareVersion", input, show)
+            }
+            "save_version" => {
+                let a: SaveVersion = args(request)?;
+                ask(a.project, "SaveVersion", json!({ "name": a.name }), |v| {
+                    (text::saved_version(&v), v)
+                })
+            }
+            "restore_version" => {
+                let a: RestoreVersion = args(request)?;
+                let input = json!({ "id": a.id, "paths": a.paths });
+                let change = text::Change::Restore(a.id);
+                ask(a.project, "AgentRestore", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "settings" => {
+                if let Some(refused) = unsafe_setting(request) {
+                    return Err(refused.into());
+                }
+                let a: Settings = args(request)?;
+                let mut patch = serde_json::Map::new();
+                if let Some(main_file) = a.main_file {
+                    patch.insert("mainFile".into(), main_file.into());
+                }
+                if let Some(engine) = a.engine {
+                    patch.insert("engine".into(), engine.name().into());
+                }
+                if let Some(stop) = a.stop_on_first_error {
+                    patch.insert("stopOnFirstError".into(), stop.into());
+                }
+                if patch.is_empty() {
+                    let nothing =
+                        "Nothing to change: give `main_file`, `engine` or `stop_on_first_error`.";
+                    return Err(nothing.to_owned().into());
+                }
+                (a.project, Ask::Settings(Value::Object(patch)))
+            }
+            "stop_compile" => {
+                let a: OnProject = args(request)?;
+                ask(a.project, "StopCompile", json!({}), |_| {
+                    (text::STOPPED.into(), json!({}))
+                })
+            }
+            "clean" => {
+                let a: OnProject = args(request)?;
+                ask(a.project, "Clean", json!({}), |_| {
+                    (text::CLEANED.into(), json!({}))
+                })
+            }
+            "show" => {
+                let a: OnPath = args(request)?;
+                ask(a.project, "Open", json!({ "path": a.path }), |v| {
+                    (text::shown(&v), json!({ "shown": v }))
+                })
+            }
             name => {
                 let unknown = McpError::invalid_params(format!("There's no tool “{name}”."), None);
                 return Err(unknown.into());
@@ -470,7 +883,18 @@ impl Tools {
         let (session, note) = self.on(project).await?;
         let (text, value) = match ask {
             Ask::Session(command, input, show) => show(self.ask(session, command, input).await?),
+            Ask::Unless(command, input, show) => match self.ask(session, command, input).await? {
+                Value::Null => return Err(text::UNSAVED.to_owned().into()),
+                answer => show(answer),
+            },
             Ask::Compile(wait) => self.compile(session, wait, context).await?,
+            Ask::Settings(patch) => {
+                self.ask(session, "SetSettings", json!({ "patch": patch }))
+                    .await?;
+                let mut summary = self.ask(session, "ProjectSummary", json!({})).await?;
+                let settings = summary["settings"].take();
+                (text::settings_changed(&settings), settings)
+            }
         };
         Ok(match note {
             Some(note) => (format!("{note}\n\n{text}"), value),
@@ -518,7 +942,26 @@ type Show = Box<dyn FnOnce(Value) -> (String, Value) + Send>;
 /// What a call asks its project's session, once the agent is let in, and how the answer reads.
 enum Ask {
     Session(&'static str, Value, Show),
+    /// A request that answers nothing when the editor has edits it couldn't save first, which refuses the call.
+    Unless(&'static str, Value, Show),
     Compile(Duration),
+    /// Changes the settings, then gives them as they are now.
+    Settings(Value),
+}
+
+/// A refusal of any setting but the ones an agent may change, shell escape above all: it lets TeX run programs, so
+/// only the person turns it on.
+fn unsafe_setting(request: &CallToolRequestParams) -> Option<String> {
+    let given = request.arguments.as_ref()?;
+    let shell = given.keys().any(|key| {
+        let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+        key.contains("shell") || key.contains("escape")
+    });
+    shell.then(|| {
+        "An agent can’t turn shell escape on or off: it lets TeX run programs, so only the person using TeXLocal \
+         chooses it, in the project’s settings. Ask them if the project needs it."
+            .to_owned()
+    })
 }
 
 fn ask(

@@ -277,7 +277,13 @@ impl Sessions {
                 reply.send(Err(CoreError::bad_request(messages::not_for_agents())));
             }
             Ok(request) => match lock(&self.open).get(&session) {
-                Some(open) => drop(open.tx.send(Msg::Command(request, reply))),
+                Some(open) => {
+                    // Counted as the app's are, so the session shows the last file asked for.
+                    if matches!(request, Session::Open(..)) {
+                        open.opens.fetch_add(1, Ordering::Relaxed);
+                    }
+                    drop(open.tx.send(Msg::Command(request, reply)));
+                }
                 None => reply.send(Err(gone())),
             },
             Err(err) => reply.send(Err(err)),

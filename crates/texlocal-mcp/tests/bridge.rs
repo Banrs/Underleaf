@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use rmcp::RoleClient;
@@ -40,18 +40,42 @@ fn wait_until(why: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Applies a change on disk to an open document as the app's editor does, taking the edit the session asks for.
+fn reload(sessions: &Weak<Sessions>, said: &Value) {
+    let event = &said["value"]["event"];
+    if said["type"] != "event" || event["type"] != "reload" {
+        return;
+    }
+    let Some(sessions) = sessions.upgrade() else {
+        return;
+    };
+    let reload = &event["value"];
+    let path = reload["path"].as_str().unwrap();
+    let Some(doc) = sessions.document(SESSION, path) else {
+        return;
+    };
+    for edit in reload["edits"].as_array().unwrap().iter().rev() {
+        let at = |key: &str| edit[key].as_u64().unwrap() as u32;
+        let text = edit["text"].as_str().unwrap();
+        doc.edit(at("start"), at("length"), text, None, false);
+    }
+}
+
 /// Answers each question the app asks about an agent as the person at the Mac would, or leaves it unanswered given no
-/// answer, keeping the agents the app last published.
+/// answer, keeping the agents the app last published. Takes the edits the session asks the editor to make, as the app
+/// does.
 fn answer_agents(
     service: Arc<Service>,
     said: Receiver<String>,
     answer: Option<&'static str>,
     agents: Arc<Mutex<Value>>,
+    sessions: Weak<Sessions>,
 ) {
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         for said in said {
             let said: Value = serde_json::from_str(&said).unwrap();
+            reload(&sessions, &said);
             if said["type"] != "library" || said["value"]["type"] != "agents" {
                 continue;
             }
@@ -86,7 +110,14 @@ impl App {
         let listener = Box::new(move |said: String| drop(tx.lock().unwrap().send(said)));
         let sessions = Arc::new(Sessions::new(Arc::clone(&service), listener));
         let agents = Arc::default();
-        answer_agents(Arc::clone(&service), said, answer, Arc::clone(&agents));
+        let editor = Arc::downgrade(&sessions);
+        answer_agents(
+            Arc::clone(&service),
+            said,
+            answer,
+            Arc::clone(&agents),
+            editor,
+        );
         let opening = json!({ "id": id, "autoCompile": false });
         sessions.send_to(1, SESSION, "OpenProject", opening);
         wait_until("the project opens", || !sessions.open_projects().is_empty());
@@ -168,7 +199,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 12] = [
+const TOOLS: [&str; 28] = [
     "projects",
     "project",
     "read_file",
@@ -181,6 +212,22 @@ const TOOLS: [&str; 12] = [
     "pdf_location",
     "source_location",
     "page_lines",
+    "write_file",
+    "edit_file",
+    "rename_symbol",
+    "replace_all",
+    "add_reference",
+    "move",
+    "create_folder",
+    "trash",
+    "versions",
+    "compare_version",
+    "save_version",
+    "restore_version",
+    "settings",
+    "stop_compile",
+    "clean",
+    "show",
 ];
 
 async fn reads_the_project(modern: bool) {
@@ -267,6 +314,141 @@ async fn an_agent_reads_the_open_project_through_the_helper() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_on_the_stateless_protocol_reads_it_too() {
     reads_the_project(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_changes_the_project_through_the_helper_with_a_version_before() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let annotated = |name: &str| {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        tool.annotations.clone().unwrap()
+    };
+    assert_eq!(annotated("versions").read_only_hint, Some(true));
+    let write = annotated("write_file");
+    assert_eq!(
+        (
+            write.read_only_hint,
+            write.destructive_hint,
+            write.idempotent_hint
+        ),
+        (Some(false), Some(true), Some(true))
+    );
+    assert_eq!(annotated("add_reference").open_world_hint, Some(true));
+    assert_eq!(annotated("create_folder").destructive_hint, Some(false));
+
+    let written = call(
+        &client,
+        "write_file",
+        json!({ "path": "notes/todo.tex", "text": "first\nsecond\n" }),
+    )
+    .await;
+    let said = ok(&written);
+    assert!(
+        said.starts_with("Wrote notes/todo.tex.\nVersion "),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(" holds the files as they were; restore_version undoes this."),
+        "{said}"
+    );
+    let version = written.structured_content.unwrap()["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call(&client, "read_file", json!({ "path": "notes/todo.tex" })).await;
+    assert_eq!(
+        ok(&read),
+        "notes/todo.tex, lines 1–2 of 2:\n1\tfirst\n2\tsecond"
+    );
+
+    let project = ok(&call(&client, "project", json!({})).await);
+    assert!(project.contains("Shown: main.tex"), "{project}");
+    let edit =
+        |old: &str, new: &str| json!({ "path": "main.tex", "old_text": old, "new_text": new });
+    let edited = ok(&call(&client, "edit_file", edit("{Intro}", "{Introduction}")).await);
+    assert!(
+        edited.starts_with("Replaced 1 place in main.tex.\nIt follows closely"),
+        "{edited}"
+    );
+    let on_disk = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    assert!(on_disk.contains("\\section{Introduction}"), "{on_disk}");
+    let read = call(
+        &client,
+        "read_file",
+        json!({ "path": "main.tex", "from": 3, "to": 3 }),
+    )
+    .await;
+    assert!(ok(&read).contains("\\section{Introduction}"));
+    let ambiguous = refused(&call(&client, "edit_file", edit("intro", "start")).await);
+    assert_eq!(
+        ambiguous,
+        "The text to replace is in “main.tex” 2 times. Give more of the text around it, or replace them all."
+    );
+
+    let compared = call(
+        &client,
+        "compare_version",
+        json!({ "id": version, "path": "main.tex" }),
+    )
+    .await;
+    let compared = ok(&compared);
+    assert!(
+        compared.contains(
+            "\n- \\section{Intro}\\label{intro}\n+ \\section{Introduction}\\label{intro}"
+        ),
+        "{compared}"
+    );
+    let versions = ok(&call(&client, "versions", json!({})).await);
+    assert!(
+        versions.contains(&format!("{version}: ")) && versions.contains("before an agent’s edits"),
+        "{versions}"
+    );
+    let restored = call(
+        &client,
+        "restore_version",
+        json!({ "id": version, "paths": ["main.tex"] }),
+    )
+    .await;
+    let restored = ok(&restored);
+    assert!(
+        restored.starts_with(&format!(
+            "Put back main.tex as version {version} has them.\nVersion "
+        )),
+        "{restored}"
+    );
+    wait_until("main.tex is as it was", || {
+        std::fs::read_to_string(app.root.join("main.tex")).unwrap() == MAIN
+    });
+
+    let shell = json!({ "engine": "xelatex", "shell_escape": true });
+    let shell = refused(&call(&client, "settings", shell).await);
+    assert!(
+        shell.starts_with("An agent can’t turn shell escape"),
+        "{shell}"
+    );
+    let engine = ok(&call(&client, "settings", json!({ "engine": "xelatex" })).await);
+    assert_eq!(
+        engine,
+        "Changed. Main file main.tex, built with XeLaTeX; shell escape off; stopping at the first error off."
+    );
+
+    let shown = ok(&call(&client, "show", json!({ "path": "refs.bib" })).await);
+    assert_eq!(shown, "TeXLocal shows refs.bib.");
+    let project = ok(&call(&client, "project", json!({})).await);
+    assert!(project.contains("Shown: refs.bib"), "{project}");
+    let made = ok(&call(&client, "create_folder", json!({ "path": "figures" })).await);
+    assert_eq!(made, "Made the folder figures.");
+    let moved = call(
+        &client,
+        "move",
+        json!({ "from": "notes/todo.tex", "to": "figures/todo.tex" }),
+    )
+    .await;
+    assert!(ok(&moved).starts_with("Moved notes/todo.tex to figures/todo.tex."));
+    assert!(app.root.join("figures/todo.tex").is_file());
+    client.cancel().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
