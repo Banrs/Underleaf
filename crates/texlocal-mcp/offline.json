@@ -9,7 +9,7 @@
       "title": "TeXLocal",
       "version": "0.2.0"
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs."
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs."
   },
   "discover": {
     "resultType": "complete",
@@ -23,7 +23,7 @@
     "capabilities": {
       "tools": {}
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.",
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.",
     "ttlMs": 0,
     "cacheScope": "private",
     "_meta": {
@@ -142,6 +142,30 @@
         },
         "annotations": {
           "title": "New project",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "import_document",
+        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "path": {
+              "description": "The full path of the document on this computer, such as a `.docx`, `.odt`, `.md` or `.html` file.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Import a document",
           "readOnlyHint": false,
           "destructiveHint": false,
           "openWorldHint": false
@@ -1455,6 +1479,37 @@
         },
         "annotations": {
           "title": "Export as zip",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "export_docx",
+        "description": "Saves the open documents, then converts the project to a new Word file through Pandoc, with its citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the Word file to make, ending in `.docx`. Nothing may be there yet.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Export as Word",
           "readOnlyHint": false,
           "destructiveHint": false,
           "openWorldHint": false

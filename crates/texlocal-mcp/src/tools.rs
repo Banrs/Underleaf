@@ -30,8 +30,9 @@ project: their edits go through TeXLocal, so a file open in the editor takes the
 undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and \
 folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files \
 on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. \
-`projects` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent \
-can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.";
+`projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its \
+window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a \
+build can run programs.";
 
 /// What the helper says about the agent that started it.
 #[derive(Debug, Default, Deserialize)]
@@ -59,7 +60,7 @@ pub(crate) struct Tools {
 /// reopens the projects open when it quit.
 const RESTORING: Duration = Duration::from_secs(15);
 
-/// How long `open_project` and `new_project` wait for the project's window to open.
+/// How long `open_project`, `new_project` and `import_document` wait for the project's window to open.
 const OPENING: Duration = Duration::from_secs(20);
 
 /// A side of a page's region that an agent left out, which reaches the page's edge.
@@ -301,6 +302,10 @@ on_project! {
         /// glossary files the build made. Defaults to false.
         for_arxiv: Option<bool>,
     }
+    ExportDocx {
+        /// The full path of the Word file to make, ending in `.docx`. Nothing may be there yet.
+        path: String,
+    }
     LookUp {
         /// The file, relative to the project's folder.
         path: String,
@@ -328,6 +333,13 @@ struct NewProject {
     template: Option<TemplateArg>,
     /// The TeX engine to build with; pdfLaTeX if left out.
     engine: Option<EngineArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImportDocument {
+    /// The full path of the document on this computer, such as a `.docx`, `.odt`, `.md` or `.html` file.
+    path: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -438,6 +450,17 @@ pub(crate) fn list() -> Vec<Tool> {
             "New project",
             Does::Adds,
             "Makes a project in TeXLocal's library from a template and opens it.",
+        ),
+        tool::<ImportDocument>(
+            "import_document",
+            "Import a document",
+            Does::Adds,
+            "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), \
+             OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes \
+             `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to \
+             `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; \
+             read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using \
+             TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         ),
         tool::<OnProject>(
             "project",
@@ -670,6 +693,15 @@ pub(crate) fn list() -> Vec<Tool> {
             "Saves the open documents, then writes the project's files, without its build output, to a new zip \
              file, as TeXLocal's Export does.",
         ),
+        tool::<ExportDocx>(
+            "export_docx",
+            "Export as Word",
+            Does::Adds,
+            "Saves the open documents, then converts the project to a new Word file through Pandoc, with its \
+             citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom \
+             macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs \
+             Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        ),
     ]
 }
 
@@ -795,6 +827,10 @@ impl Tools {
             "new_project" => {
                 let a: NewProject = args(request)?;
                 return Ok(self.new_project(a).await?.into());
+            }
+            "import_document" => {
+                let a: ImportDocument = args(request)?;
+                return Ok(self.import_document(&a.path).await?.into());
             }
             "project" => {
                 let a: OnProject = args(request)?;
@@ -1078,6 +1114,21 @@ impl Tools {
                     )
                 })
             }
+            "export_docx" => {
+                let a: ExportDocx = args(request)?;
+                ask(
+                    a.project,
+                    "AgentExportDocx",
+                    json!({ "to": a.path }),
+                    move |v| {
+                        let warnings = &v["warnings"];
+                        (
+                            text::exported_docx(&a.path, warnings),
+                            json!({ "path": a.path, "warnings": warnings }),
+                        )
+                    },
+                )
+            }
             name => {
                 let unknown = McpError::invalid_params(format!("There's no tool “{name}”."), None);
                 return Err(unknown.into());
@@ -1171,6 +1222,25 @@ impl Tools {
         let input = json!({ "name": asked.name, "template": template, "engine": asked.engine });
         let made = self.sessions.service().call("CreateProject", input).await?;
         self.show_project(&str_of(&made["id"]), true).await
+    }
+
+    /// Makes a project of a document through Pandoc and opens it, answering with what the conversion left out.
+    async fn import_document(&self, path: &str) -> Answer {
+        if !Path::new(path).is_absolute() {
+            return Err(CoreError::bad_request(messages::not_absolute(path)).into());
+        }
+        let service = self.sessions.service();
+        let imported = service
+            .call("ImportDocument", json!({ "path": path }))
+            .await?;
+        let id = str_of(&imported["project"]["id"]);
+        let (opened, mut value) = self.show_project(&id, true).await?;
+        let left_out: Vec<Value> = (imported["leftOut"].as_array().into_iter().flatten())
+            .map(|left| json!({ "what": left["what"]["text"], "count": left["count"] }))
+            .collect();
+        let said = format!("{opened}\n\n{}", text::left_out(&left_out));
+        value["leftOut"] = json!(left_out);
+        Ok((said, value))
     }
 
     /// Asks the app to open a project's window, unless it is open, and waits for it to open.

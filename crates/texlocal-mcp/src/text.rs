@@ -772,6 +772,44 @@ pub(crate) fn exported(dest: &str, for_arxiv: bool) -> String {
     format!("Wrote the project to {dest}{arxiv}.")
 }
 
+pub(crate) fn exported_docx(path: &str, warnings: &Value) -> String {
+    let wrote = format!("Wrote the project to {path} as a Word file.");
+    let warnings = warnings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let listed: Vec<String> = warnings.map(|warning| format!("\n- {warning}")).collect();
+    match listed.is_empty() {
+        true => wrote,
+        false => format!(
+            "{wrote} What Pandoc said didn't convert:{}",
+            listed.concat()
+        ),
+    }
+}
+
+/// What an import left out, each with how many times.
+pub(crate) fn left_out(left_out: &[Value]) -> String {
+    let check = "Read `main.tex` and compile to check the rest.";
+    if left_out.is_empty() {
+        return format!("Nothing was left out of the conversion. {check}");
+    }
+    let listed: Vec<String> = (left_out.iter())
+        .map(|left| {
+            format!(
+                "- {} ({})",
+                left["what"].as_str().unwrap_or_default(),
+                left["count"]
+            )
+        })
+        .collect();
+    format!(
+        "Left out of the conversion:\n{}\n{check}",
+        listed.join("\n")
+    )
+}
+
 /// A time in milliseconds since 1970 as a UTC date and time, to the minute.
 fn utc(ms: i64) -> String {
     let (days, minute) = (

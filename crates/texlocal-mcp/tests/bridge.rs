@@ -223,10 +223,11 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 36] = [
+const TOOLS: [&str; 38] = [
     "projects",
     "open_project",
     "new_project",
+    "import_document",
     "project",
     "read_file",
     "compile",
@@ -260,6 +261,7 @@ const TOOLS: [&str; 36] = [
     "import_files",
     "put_back",
     "export_zip",
+    "export_docx",
 ];
 
 async fn reads_the_project(modern: bool) {
@@ -713,6 +715,62 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
 
     let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
     assert_eq!(unbuilt, "No compiled PDF yet");
+    client.cancel().await.unwrap();
+}
+
+/// Whether Pandoc 3 or later is installed for the tests that run it; they pass without it.
+fn pandoc() -> bool {
+    let said = std::process::Command::new("pandoc")
+        .arg("--version")
+        .output();
+    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+    let found = said.is_ok_and(|said| said.starts_with("pandoc 3"));
+    if !found {
+        eprintln!("Pandoc 3 isn't installed, so this test checks nothing.");
+    }
+    found
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_imports_a_document_as_a_project_and_exports_one_to_word() {
+    if !pandoc() {
+        return;
+    }
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("Notes.html");
+    let html =
+        "<h1>Notes</h1><p>Some <em>text</em> and <img src=\"elsewhere.png\" alt=\"a plot\">.</p>";
+    std::fs::write(&notes, html).unwrap();
+    let relative =
+        refused(&call(&client, "import_document", json!({ "path": "Notes.html" })).await);
+    assert_eq!(relative, "“Notes.html” isn’t a full path.");
+    let imported = call(&client, "import_document", json!({ "path": notes })).await;
+    let said = ok(&imported);
+    assert!(
+        said.starts_with("Made and opened “Notes” at ")
+            && said.ends_with(
+                "Left out of the conversion:\n- Images not stored in the document (1)\nRead `main.tex` and \
+                 compile to check the rest."
+            ),
+        "{said}"
+    );
+    let left_out = &imported.structured_content.unwrap()["leftOut"];
+    let expected = json!([{ "what": "Images not stored in the document", "count": 1 }]);
+    assert_eq!(left_out, &expected);
+    assert_eq!(app.sessions.open_projects().len(), 2);
+
+    let to = folder.path().join("P.docx");
+    let export = json!({ "project": "P", "path": to });
+    let exported = ok(&call(&client, "export_docx", export.clone()).await);
+    assert_eq!(
+        exported,
+        format!("Wrote the project to {} as a Word file.", to.display())
+    );
+    assert!(std::fs::read(&to).unwrap().starts_with(b"PK"));
+    let again = refused(&call(&client, "export_docx", export).await);
+    assert!(again.ends_with("already exists"), "{again}");
     client.cancel().await.unwrap();
 }
 
