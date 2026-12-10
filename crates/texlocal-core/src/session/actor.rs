@@ -31,6 +31,7 @@ use super::state::{Lifecycle, Stopped};
 use super::watch::Tree;
 use super::{Compiler, Msg, OnActor, Pending, Preview, Reply, SessionSection, Sessions};
 use crate::CoreError;
+use crate::changes::ChangesMade;
 use crate::convert::ExportedDocument;
 use crate::events::{Event, Said, Sent, SessionEvent};
 use crate::import::{ImportConflict, Imported};
@@ -85,6 +86,7 @@ requests! {
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
         RestoreVersion { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
             => actor.history_restore(id, paths, false, pending),
+        ChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.changes_pdf(from, to, true, pending),
         Rename { from: RelPath, to: String } -> Option<RenameResult> = actor.rename(&from.0, &to),
         CreateEntry { folder: String, name: String, dir: bool } -> String = actor.create_entry(&folder, &name, dir),
         SetSettings { patch: SettingsPatch } -> () = actor.set_settings(&patch, true),
@@ -144,6 +146,7 @@ requests! {
         AgentPutBack { path: RelPath, trashed: PathBuf } -> () = actor.agent_put_back(&path.0, &trashed),
         AgentExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.agent_export(dest, for_arxiv, pending),
         AgentExportDocx { to: PathBuf } -> ExportedDocument => actor.agent_export_docx(to, pending),
+        AgentChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.agent_changes_pdf(from, to, pending),
         AgentLookUp { path: RelPath, line: u32, column: u32 } -> Option<QuickHelp>
             => actor.agent_look_up(path.0, line, column, pending),
         PageImage { page: u32, region: Option<Region>, scale: Option<f64> } -> RenderedPage

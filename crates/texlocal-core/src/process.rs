@@ -143,7 +143,10 @@ pub(crate) fn tool(program: &Path, path_env: &str) -> Command {
     cmd
 }
 
-async fn read_capped(mut reader: impl AsyncRead + Unpin, kept: &mut Vec<u8>) {
+async fn read_capped(reader: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
+    let Some(mut reader) = reader else {
+        return;
+    };
     let read = (&mut reader).take(MAX_OUTPUT).read_to_end(kept).await;
     if read.is_ok() {
         let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
@@ -165,8 +168,7 @@ pub(crate) async fn drive(
     tree: &Tree,
     timeout: Option<Duration>,
 ) -> (i32, String, bool) {
-    let stdout = child.stdout.take().expect("stdout piped");
-    let stderr = child.stderr.take().expect("stderr piped");
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (status, timed_out) = {
         let readers = async {

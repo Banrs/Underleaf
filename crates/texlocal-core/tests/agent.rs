@@ -834,6 +834,24 @@ async fn an_agent_exports_a_zip_only_to_a_new_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agents_pdf_of_what_changed_goes_only_to_a_new_pdf_from_a_version_there_is() {
+    let rig = project().await;
+    let changes = |from: &str, to: &std::path::Path| json!({ "from": from, "to": to });
+    let refusals = [
+        changes("1", &rig.library.path("changes.zip")),
+        changes("1", "changes.pdf".as_ref()),
+        changes("not a version", &rig.library.path("changes.pdf")),
+    ];
+    for refusal in refusals {
+        assert_eq!(
+            refused(&rig, "AgentChangesPdf", refusal.clone()).await,
+            ErrorKind::Invalid,
+            "{refusal}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_looks_up_a_place_in_a_file_open_or_not() {
     let rig = project().await;
     rig.section("outline", |outline| !outline.is_null());

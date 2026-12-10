@@ -93,3 +93,8 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
     user name, changeable in Settings, with today's local date.
   - A list of the project's comments, by file, from the `comments` section; choosing one shows its line.
   - Switching a thread to `todonotes`, with a word that the document needs `\usepackage{todonotes}`.
+- A PDF of what changed (roadmap step 6, core built): File › Export › Changes Since a Version…, choosing the version
+  from History's list, then a save panel for a `.pdf`, sending `ChangesPdf` (`from`, the version's id, and `to`). When
+  `written` is false, show the `issues`: the first says in words why, and one with a fix (`latexdiff` missing offers
+  `install:latexdiff.pl`) gets an Install button that sends `ApplyFix` and then tries again. Try it on a real revision,
+  with a changed table and equation.

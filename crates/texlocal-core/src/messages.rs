@@ -182,6 +182,11 @@ texlocal_latex::messages! {
     library_too_large(name) = "“{name}” is over 50 MB, more than a library of references holds.";
     no_references(name) = "“{name}” holds no references TeXLocal could read.";
     string_defined_otherwise(name) = "The library’s references use @string “{name}”, which the bibliography defines otherwise, so none were added. Rename one of them, then import again.";
+    no_latexdiff = "A PDF of what changed is made with latexdiff, which isn’t installed. It is TeX Live’s latexdiff package: install it, or run tlmgr install latexdiff.";
+    version_without_main(path) = "That version has no “{path}”, the main file.";
+    latexdiff_timed_out = "latexdiff took over five minutes, and was stopped.";
+    latexdiff_failed(output) = "latexdiff couldn’t compare the versions:\n{output}";
+    changes_not_compiled = "The copy with the changes marked didn’t compile. If the project itself compiles, the cause is usually a change inside a table, an equation or a command’s argument, which latexdiff can’t always mark.";
 
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";

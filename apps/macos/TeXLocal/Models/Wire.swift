@@ -98,6 +98,14 @@ nonisolated struct AgentApplyTidyFix: SessionRequest {
     var fix: TidyFix
 }
 
+nonisolated struct AgentChangesPdf: SessionRequest {
+    typealias Reply = ChangesMade
+    static let command = "AgentChangesPdf"
+
+    var from: String
+    var to: String
+}
+
 nonisolated struct AgentCreateFolder: SessionRequest {
     typealias Reply = String
     static let command = "AgentCreateFolder"
@@ -380,6 +388,19 @@ nonisolated enum ChangeKind: String, Decodable, CaseIterable, Hashable, Sendable
 nonisolated struct ChangedFile: Decodable, Hashable, Sendable {
     var path: String
     var change: ChangeKind
+}
+
+nonisolated struct ChangesMade: Decodable, Hashable, Sendable {
+    var written: Bool
+    var issues: [LogItem]
+}
+
+nonisolated struct ChangesPdf: SessionRequest {
+    typealias Reply = ChangesMade
+    static let command = "ChangesPdf"
+
+    var from: String
+    var to: String
 }
 
 nonisolated struct CheckPandoc: LibraryRequest {
@@ -1468,6 +1489,11 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case libraryTooLarge = "library_too_large"
     case noReferences = "no_references"
     case stringDefinedOtherwise = "string_defined_otherwise"
+    case noLatexdiff = "no_latexdiff"
+    case versionWithoutMain = "version_without_main"
+    case latexdiffTimedOut = "latexdiff_timed_out"
+    case latexdiffFailed = "latexdiff_failed"
+    case changesNotCompiled = "changes_not_compiled"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"

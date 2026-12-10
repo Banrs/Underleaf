@@ -126,9 +126,11 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 
 ## 6. Revising and submitting
 
-- A PDF of what changed since a named version or a commit, made with `latexdiff`, installed like any missing package.
-  Journals often ask for a marked-up copy with a revision. `latexdiff` needs both versions to compile and struggles
-  with complex tables and some macros, so the files are flattened first and a failure says which part didn't compile.
+- A PDF of what changed since a version of History (core built; the app's part is in `docs/mac-round.md`), made with
+  `latexdiff`, installed like any missing package. Journals often ask for a marked-up copy with a revision. The files
+  are flattened by `latexdiff`, and the marked-up copy is built as the project is. It struggles with changes inside
+  tables, equations and some macros' arguments: when it doesn't compile, TeX's errors come with that likely cause,
+  and no PDF is written. Starting from a Git commit waits for the Git panel.
 - Submitting to a journal: a flattened copy without comments, with the `.bbl` included, and a check for what gives an
   anonymous submission away: names, affiliations, acknowledgements and the PDF's author field. This extends the arXiv
   export.

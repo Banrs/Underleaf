@@ -19,6 +19,7 @@ use super::Pending;
 use super::actor::{Actor, Timer};
 use super::edits::ProjectEdits;
 use super::history::Then;
+use crate::changes::ChangesMade;
 use crate::convert::ExportedDocument;
 use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
@@ -385,6 +386,14 @@ impl Actor {
     pub fn agent_export_docx(&mut self, to: PathBuf, reply: Pending<ExportedDocument>) {
         match self.agent_destination(&to, "docx") {
             Ok(()) => self.export_docx(to, false, reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    /// Makes a PDF of what changed since a version, by the zip export's rules for where it goes.
+    pub fn agent_changes_pdf(&mut self, from: String, to: PathBuf, reply: Pending<ChangesMade>) {
+        match self.agent_destination(&to, "pdf") {
+            Ok(()) => self.changes_pdf(from, to, false, reply),
             Err(err) => reply.send(Err(err)),
         }
     }
