@@ -17,7 +17,10 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
 
 - Settings › Agents: the pane, its text, the access picker, the setup commands, the allowed agents list.
 - The question in the project's window ("Allow “claude” to Use “P”?") and the Dock bounce when TeXLocal is behind.
-- The menu bar extra while an agent is connected (its symbol, the list, Agent Settings…).
+- The menu bar extra while an agent is connected, beside Xcode's: the sigma's size and centring as a template in light,
+  dark and tinted menu bars; the badge while an agent holds a project, in light and dark, with blue and another accent
+  colour; the bold TeXLocal header (if the menu ignores `.bold()`, use `Section("TeXLocal")`); Connected Projects; the two-line agent rows (Compiling during `compile`, Working
+  during other calls, Asking for Access, none when idle); Agent Settings…. VoiceOver reads the icon's state.
 - With `claude mcp add texlocal -- '/Applications/TeXLocal Dev.app/Contents/Helpers/texlocal-mcp'` and a project open:
   read, compile, `edit_file` on the shown file (the edit lands as one undo step named Reload), `write_file`, `move`,
   `restore_version`. History lists "Before an Agent’s Edits".
@@ -41,6 +44,13 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   serialise a version's title instead.
 - `replace_all` with nothing to replace still saves a version.
 - The `json!` blocks in `tools.rs` could be argument structs that serialise to the core's requests.
+- `library`, `open_project` and `new_project` run without the project question, so an agent the person never allowed
+  can list the library, add a folder to it or make a project. The question is shown in a project's window, so asking
+  first needs an app-level question; decide whether these should wait for one.
+- `open_project` takes any absolute path, as `OpenPath` does: a `.tex` file opens its folder, a zip is imported. Its
+  description says "folder".
+- `library` and `projects` overlap; one tool could list both.
+- `export_zip` checks the destination doesn't exist, then writes it: a file made in between is overwritten.
 - To decide (roadmap): starting the user's own Claude Code or Codex from inside TeXLocal, pointed at the project.
 
 ## 3. The rest of the roadmap

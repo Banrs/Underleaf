@@ -49,8 +49,12 @@ before an agent first works on a project, and the menu bar shows the agents conn
   forgetting one, or its 24 hours ending, applies at the next call.
 - These answers are consent, not security: any process of the same user can claim any program name. The socket's
   user check is the boundary.
-- While an agent is connected the menu bar shows an icon whose menu lists the agents, the project each works on, and
-  Agent Settings…; it goes when the last one disconnects.
+- While an agent is connected the menu bar shows an extra modelled on Xcode 27's: TeXLocal's sigma as a template
+  image, drawn in white on a badge of the accent colour while an agent holds a project. Its menu has TeXLocal as a
+  header, Connected Projects, Agent Activity (each agent with what it is doing as a subtitle: Compiling while a
+  `compile` it called runs, Working during any other call, Asking for Access) and Agent Settings…. The core keeps
+  each agent's `activity` from its calls in flight, and publishes the agents only when it changes. The extra goes when
+  the last agent disconnects.
 - A project that isn't open is refused, naming the open ones. An agent can open and create projects, not close or
   remove one: `open_project` and `new_project` send the app an `agentOpen` message, and the app opens the project's
   window behind the one the person is using, without making TeXLocal active. The first call about that project asks,
