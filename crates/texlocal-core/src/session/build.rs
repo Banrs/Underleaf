@@ -229,10 +229,7 @@ impl Builds {
     }
 
     pub fn publish(&mut self, cx: &mut Core, docs: &Docs) {
-        let place = |issue: &LogItem| (issue.file.clone(), issue.line);
-        let built: HashSet<_> = self.built().map(place).collect();
-        // A check on a line the build already flagged is left out.
-        let covered = |check: &LogItem| built.contains(&place(check));
+        let covered = self.covered();
         let checks = self.checks.iter().filter(|check| !covered(check));
         let listed: Vec<LogItem> = self.built().chain(checks).cloned().collect();
         let mut first = HashMap::new();
@@ -350,41 +347,27 @@ impl Builds {
         }
     }
 
+    /// Whether a check is on a line the build already flagged, where it is left out.
+    fn covered(&self) -> impl Fn(&LogItem) -> bool + use<> {
+        let built: HashSet<_> = self.built().map(place).collect();
+        move |check| built.contains(&place(check))
+    }
+
     /// The last build's errors, warnings and bad boxes, then the checks on lines the build didn't flag, as `publish`
     /// shows them.
     pub fn issues(&self) -> AgentIssues {
-        let place = |issue: &LogItem| (issue.file.clone(), issue.line);
-        let built: HashSet<_> = self.built().map(place).collect();
-        let issue = |from: fn(&LogItem) -> AgentIssueKind, came: fn() -> AgentIssueFrom| {
-            move |item: &LogItem| AgentIssue {
-                kind: from(item),
-                from: came(),
-                file: item.file.clone(),
-                line: item.line,
-                message: item.message.text.clone(),
-            }
-        };
-        let severity = |item: &LogItem| match item.kind {
-            Severity::Error => AgentIssueKind::Error,
-            Severity::Warning => AgentIssueKind::Warning,
-        };
-        let mut issues: Vec<AgentIssue> = self
+        let covered = self.covered();
+        let built = self
             .built()
-            .map(issue(severity, || AgentIssueFrom::Build))
-            .collect();
-        issues.extend(
-            self.bad_boxes()
-                .iter()
-                .map(issue(|_| AgentIssueKind::BadBox, || AgentIssueFrom::Build)),
-        );
-        let checks = self
-            .checks
-            .iter()
-            .filter(|check| !built.contains(&place(check)));
-        issues.extend(checks.map(issue(severity, || AgentIssueFrom::Check)));
+            .map(|item| issue(item, severity(item), AgentIssueFrom::Build));
+        let bad_boxes = (self.bad_boxes().iter())
+            .map(|item| issue(item, AgentIssueKind::BadBox, AgentIssueFrom::Build));
+        let checks = (self.checks.iter())
+            .filter(|check| !covered(check))
+            .map(|item| issue(item, severity(item), AgentIssueFrom::Check));
         AgentIssues {
             build: self.summary(),
-            issues,
+            issues: built.chain(bad_boxes).chain(checks).collect(),
         }
     }
 
@@ -475,4 +458,25 @@ pub(super) fn issue_lines<'a>(
         }
     };
     lines.into_iter().map(line).collect()
+}
+
+fn place(item: &LogItem) -> (Option<String>, Option<u32>) {
+    (item.file.clone(), item.line)
+}
+
+fn severity(item: &LogItem) -> AgentIssueKind {
+    match item.kind {
+        Severity::Error => AgentIssueKind::Error,
+        Severity::Warning => AgentIssueKind::Warning,
+    }
+}
+
+fn issue(item: &LogItem, kind: AgentIssueKind, from: AgentIssueFrom) -> AgentIssue {
+    AgentIssue {
+        kind,
+        from,
+        file: item.file.clone(),
+        line: item.line,
+        message: item.message.text.clone(),
+    }
 }

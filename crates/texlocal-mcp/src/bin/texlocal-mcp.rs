@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// What the app answers that the helper answers for it, kept in step with the app by a test.
 const OFFLINE: &str = include_str!("../../offline.json");
@@ -167,7 +167,7 @@ fn id_key(message: &Value) -> Option<String> {
 }
 
 impl Bridge {
-    fn send_client(&self, message: &Value) {
+    fn send_client(&self, message: impl std::fmt::Display) {
         let mut out = io::stdout().lock();
         let _ = writeln!(out, "{message}");
         let _ = out.flush();
@@ -233,7 +233,7 @@ impl Bridge {
     fn client_said(&mut self, line: String) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             let error = json!({ "code": -32700, "message": "Parse error" });
-            return self.send_client(&json!({ "jsonrpc": "2.0", "id": null, "error": error }));
+            return self.send_client(json!({ "jsonrpc": "2.0", "id": null, "error": error }));
         };
         let method = message.get("method").and_then(Value::as_str);
         let request = method.is_some() && message.get("id").is_some();
@@ -289,9 +289,7 @@ impl Bridge {
                 self.pending.remove(&key);
             }
         }
-        let mut out = io::stdout().lock();
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        self.send_client(line);
     }
 
     fn app_ended(&mut self, number: u64) {
@@ -302,7 +300,7 @@ impl Bridge {
         for key in std::mem::take(&mut self.pending) {
             let id: Value = serde_json::from_str(&key).unwrap_or(Value::Null);
             let error = json!({ "code": -32603, "message": "TeXLocal closed before it answered." });
-            self.send_client(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+            self.send_client(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
         }
     }
 
@@ -312,13 +310,16 @@ impl Bridge {
         let offline = &self.offline;
         let result = match request["method"].as_str().unwrap_or_default() {
             "initialize" => {
+                // Any version the server knows that still begins with `initialize`, which ended with the latest
+                // `initialize` gives; versions are dates.
                 let mut result = offline["initialize"].clone();
-                let asked = request["params"]["protocolVersion"]
-                    .as_str()
-                    .unwrap_or_default();
-                let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-                if known.contains(&asked) {
-                    result["protocolVersion"] = json!(asked);
+                let asked = &request["params"]["protocolVersion"];
+                let latest = result["protocolVersion"].as_str().unwrap_or_default();
+                let known = offline["discover"]["supportedVersions"].as_array();
+                if known.is_some_and(|known| known.contains(asked))
+                    && asked.as_str().is_some_and(|asked| asked <= latest)
+                {
+                    result["protocolVersion"] = asked.clone();
                 }
                 Some(result)
             }
@@ -335,7 +336,7 @@ impl Bridge {
                 json!({ "jsonrpc": "2.0", "id": id, "error": error })
             }
         };
-        self.send_client(&reply);
+        self.send_client(reply);
     }
 
     /// A result as the protocol the client chose has it: one begun with `initialize` doesn't say its type.
@@ -344,14 +345,9 @@ impl Bridge {
         if self.legacy
             && let Some(fields) = result.as_object_mut()
         {
-            let keep =
-                |key: &String| !matches!(key.as_str(), "resultType" | "ttlMs" | "cacheScope");
-            let kept: Map<String, Value> = fields
-                .iter()
-                .filter(|(key, _)| keep(key))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            *fields = kept;
+            for key in ["resultType", "ttlMs", "cacheScope"] {
+                fields.remove(key);
+            }
         }
         result
     }

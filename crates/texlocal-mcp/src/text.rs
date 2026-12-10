@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy)]
 pub(crate) struct Paged {
     pub offset: usize,
     pub limit: usize,
@@ -18,7 +19,7 @@ impl Paged {
     };
 
     /// The page of a list, with a line saying where it is in the whole and how to read on.
-    fn take(&self, all: Vec<Value>) -> (Vec<Value>, Option<String>) {
+    fn take(self, all: Vec<Value>) -> (Vec<Value>, Option<String>) {
         let total = all.len();
         let page: Vec<Value> = all.into_iter().skip(self.offset).take(self.limit).collect();
         let end = self.offset + page.len();
@@ -46,6 +47,41 @@ impl Paged {
 
 fn str(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
+}
+
+fn items(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn owned_items(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+/// A page of a list: a heading saying how many there are, a line for each shown, and where the page is in the whole;
+/// in JSON the page is under `key`.
+fn paged(
+    page: Paged,
+    all: Vec<Value>,
+    key: &str,
+    heading: impl FnOnce(usize) -> String,
+    line: impl Fn(&Value) -> String,
+) -> (String, Value) {
+    let total = all.len();
+    let (shown, note) = page.take(all);
+    let mut text = heading(total);
+    for item in &shown {
+        let _ = write!(text, "\n{}", line(item));
+    }
+    if let Some(note) = note {
+        let _ = write!(text, "\n{note}");
+    }
+    (
+        text,
+        json!({ "total": total, "offset": page.offset, key: shown }),
+    )
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {
@@ -136,7 +172,7 @@ pub(crate) fn summary(summary: &Value) -> String {
         None => text.push_str("No PDF yet.\n"),
     }
     let _ = writeln!(text, "{}", build(&summary["build"]));
-    let documents = summary["documents"].as_array().cloned().unwrap_or_default();
+    let documents = items(&summary["documents"]);
     if !documents.is_empty() {
         let open: Vec<String> = (documents.iter())
             .map(|doc| match doc["unsaved"] == true {
@@ -153,7 +189,7 @@ pub(crate) fn summary(summary: &Value) -> String {
             .unwrap_or_default();
         let _ = writeln!(text, "Shown: {}{line}.", str(&shown["path"]));
     }
-    let files = summary["files"].as_array().cloned().unwrap_or_default();
+    let files = items(&summary["files"]);
     let listed: Vec<&str> = files.iter().take(300).map(str).collect();
     let _ = write!(
         text,
@@ -215,29 +251,21 @@ fn issue(issue: &Value) -> String {
     format!("{}: {kind}{from}: {}", at(issue), str(&issue["message"]))
 }
 
-pub(crate) fn issues(list: Value, page: Paged) -> (String, Value) {
-    let mut text = build(&list["build"]);
-    let all = list["issues"].as_array().cloned().unwrap_or_default();
-    let total = all.len();
-    let (shown, note) = page.take(all);
-    if total == 0 {
-        text.push_str("\nNo problems.");
-    } else {
-        let _ = write!(text, "\n{}:", plural(total as u64, "problem", "problems"));
-        for found in &shown {
-            let _ = write!(text, "\n{}", issue(found));
-        }
-    }
-    if let Some(note) = note {
-        let _ = write!(text, "\n{note}");
-    }
-    let value =
-        json!({ "build": list["build"], "total": total, "offset": page.offset, "issues": shown });
+pub(crate) fn issues(mut list: Value, page: Paged) -> (String, Value) {
+    let build = build(&list["build"]);
+    let heading = |total| match total {
+        0 => format!("{build}\nNo problems."),
+        _ => format!("{build}\n{}:", plural(total as u64, "problem", "problems")),
+    };
+    let (text, mut value) = paged(
+        page,
+        owned_items(list["issues"].take()),
+        "issues",
+        heading,
+        issue,
+    );
+    value["build"] = list["build"].take();
     (text, value)
-}
-
-pub(crate) fn built(list: Value) -> (String, Value) {
-    issues(list, Paged::FIRST)
 }
 
 pub(crate) fn still_building(wait: Duration, list: Value) -> (String, Value) {
@@ -254,22 +282,22 @@ pub(crate) fn still_building(wait: Duration, list: Value) -> (String, Value) {
 const SEARCH_CAP: usize = 100;
 
 pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value) {
-    let hits: Vec<Value> = (groups.as_array().into_iter().flatten())
-        .flat_map(|group| group["hits"].as_array().cloned().unwrap_or_default())
-        .collect();
-    let total = hits.len();
-    let (shown, note) = page.take(hits);
-    let mut text = match total {
+    let hits = owned_items(groups)
+        .into_iter()
+        .flat_map(|mut group| owned_items(group["hits"].take()));
+    let heading = |total| match total {
         0 => format!("Nothing matches “{query}”."),
-        SEARCH_CAP.. => format!(
-            "The first {total} matches for “{query}”; a search stops there, so narrow it for the rest:"
-        ),
+        SEARCH_CAP.. => {
+            format!(
+                "The first {total} matches for “{query}”; a search stops there, so narrow it for the rest:"
+            )
+        }
         _ => format!(
             "{} for “{query}”:",
             plural(total as u64, "match", "matches")
         ),
     };
-    for hit in &shown {
+    let line = |hit: &Value| {
         let line = format!(
             "{}{}{}",
             str(&hit["before"]),
@@ -277,15 +305,9 @@ pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value)
             str(&hit["after"])
         );
         let column = hit["column"].as_u64().unwrap_or_default() + 1;
-        let _ = write!(text, "\n{}:{column}: {}", at(hit), line.trim());
-    }
-    if let Some(note) = note {
-        let _ = write!(text, "\n{note}");
-    }
-    (
-        text,
-        json!({ "total": total, "offset": page.offset, "matches": shown }),
-    )
+        format!("{}:{column}: {}", at(hit), line.trim())
+    };
+    paged(page, hits.collect(), "matches", heading, line)
 }
 
 pub(crate) enum Kind {
@@ -293,55 +315,38 @@ pub(crate) enum Kind {
     Citation,
 }
 
-fn places(list: &Value) -> Vec<String> {
-    list.as_array().into_iter().flatten().map(at).collect()
-}
-
 pub(crate) fn indexed(kind: Kind, list: Value, page: Paged) -> (String, Value) {
-    let (one, many, used) = match kind {
-        Kind::Label => ("label", "labels", "referred to"),
-        Kind::Citation => ("citation key", "citation keys", "cited"),
+    let (one, many, used, key) = match kind {
+        Kind::Label => ("label", "labels", "referred to", "labels"),
+        Kind::Citation => ("citation key", "citation keys", "cited", "keys"),
     };
-    let all = list.as_array().cloned().unwrap_or_default();
-    let total = all.len();
-    let (shown, note) = page.take(all);
-    let mut text = match total {
+    let heading = |total| match total {
         0 => format!("No {many}."),
         _ => format!("{}:", plural(total as u64, one, many)),
     };
-    for entry in &shown {
+    let line = |entry: &Value| {
         let detail = entry["detail"]
             .as_str()
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
-        let defined = places(&entry["defined"]);
+        let defined: Vec<String> = items(&entry["defined"]).iter().map(at).collect();
         let defined = match defined.as_slice() {
             [] => "never defined".to_owned(),
-            [_] => format!("defined at {}", defined[0]),
+            [one] => format!("defined at {one}"),
             _ => format!("defined {} times, at {}", defined.len(), defined.join(", ")),
         };
-        let uses = places(&entry["used"]);
+        let uses: Vec<String> = items(&entry["used"]).iter().map(at).collect();
         let uses = match uses.as_slice() {
             [] => format!("never {used}"),
             _ => format!("{used} at {}", uses.join(", ")),
         };
-        let _ = write!(text, "\n{}{detail}: {defined}; {uses}", str(&entry["name"]));
-    }
-    if let Some(note) = note {
-        let _ = write!(text, "\n{note}");
-    }
-    let key = match kind {
-        Kind::Label => "labels",
-        Kind::Citation => "keys",
+        format!("{}{detail}: {defined}; {uses}", str(&entry["name"]))
     };
-    (
-        text,
-        json!({ "total": total, "offset": page.offset, key: shown }),
-    )
+    paged(page, owned_items(list), key, heading, line)
 }
 
 pub(crate) fn outline(outline: &Value) -> String {
-    let headings = outline["headings"].as_array().cloned().unwrap_or_default();
+    let headings = items(&outline["headings"]);
     let words = outline["words"].as_u64().unwrap_or_default();
     let mut text = format!("{}.", plural(words, "word", "words"));
     if headings.is_empty() {
@@ -351,7 +356,7 @@ pub(crate) fn outline(outline: &Value) -> String {
         .filter_map(|h| h["depth"].as_u64())
         .min()
         .unwrap_or(0);
-    for heading in &headings {
+    for heading in headings {
         let depth = heading["depth"].as_u64().unwrap_or(top).saturating_sub(top) as usize;
         let _ = write!(
             text,
@@ -394,7 +399,7 @@ pub(crate) fn pdf_location(file: &str, line: u32, found: &Value) -> String {
         "{file} line {line} is typeset on {}, in points from the page's top-left corner.",
         place(found)
     );
-    let all = found["matches"].as_array().cloned().unwrap_or_default();
+    let all = items(&found["matches"]);
     if all.len() > 1 {
         let all: Vec<String> = all.iter().map(place).collect();
         let _ = write!(text, "\nEvery place it is typeset: {}.", all.join("; "));
@@ -415,7 +420,7 @@ pub(crate) fn source_location(found: &Value) -> String {
 }
 
 pub(crate) fn page_lines(page: u32, spans: &Value) -> String {
-    let spans: Vec<String> = (spans.as_array().into_iter().flatten())
+    let spans: Vec<String> = (items(spans).iter())
         .map(|span| match (span["from"].as_u64(), span["to"].as_u64()) {
             (Some(from), Some(to)) if from == to => format!("{} line {from}", str(&span["file"])),
             (from, to) => format!(

@@ -11,7 +11,6 @@ use texlocal_latex::syntax::SymbolKind;
 
 use super::Pending;
 use super::actor::Actor;
-use super::scans::texts;
 use super::watch::Tree;
 use crate::settings::{self, ProjectSettings};
 use crate::{CoreError, lf, lossy_string, messages, paths, projects};
@@ -172,8 +171,8 @@ impl Actor {
         let unsaved = self.docs.dirty_paths().contains(&path);
         let (root, docs) = (self.core.project.root.clone(), self.docs.handles());
         reply.spawn(move || {
-            let text = match texts(&docs).remove(&path) {
-                Some(text) => text,
+            let text = match docs.get(&path) {
+                Some(doc) => doc.snapshot().0,
                 None => {
                     let abs = paths::safe_path(&root, &path)?;
                     // A link may lead out of the project, where an agent may not have been let read.

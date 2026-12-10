@@ -89,121 +89,86 @@ fn real(path: &Path) -> PathBuf {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct OnProject {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
+/// Structs of a tool's arguments, each with `project` first.
+macro_rules! on_project {
+    ($($name:ident { $($(#[doc = $doc:literal])* $field:ident: $ty:ty,)* })*) => {$(
+        #[derive(Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
+            project: Option<String>,
+            $($(#[doc = $doc])* $field: $ty,)*
+        }
+    )*};
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ReadFile {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// The file, relative to the project's folder, such as `chapters/intro.tex`.
-    path: String,
-    /// The first line to read, from 1. Defaults to 1.
-    from: Option<u32>,
-    /// The last line to read. Defaults to 400 lines on from `from`.
-    to: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Compile {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// How many seconds to wait for the build, from 1 to 600; 50 if left out. A build still going then carries on,
-    /// and `diagnostics` shows how it ended.
-    wait_seconds: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Page {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// Which of the results to start from, counting from 0.
-    offset: Option<usize>,
-    /// How many results to give, up to 500; 100 if left out.
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Search {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// The text to find, taken literally.
-    query: String,
-    /// Whether upper and lower case must match. Defaults to false.
-    match_case: Option<bool>,
-    /// Whether to match whole words only. Defaults to false.
-    whole_word: Option<bool>,
-    /// Which of the matches to start from, counting from 0.
-    offset: Option<usize>,
-    /// How many matches to give, up to 100, the most a search finds; 100 if left out.
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Labels {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// One label to look up. Leave it out for every label.
-    name: Option<String>,
-    /// Which of the labels to start from, counting from 0.
-    offset: Option<usize>,
-    /// How many labels to give, up to 500; 100 if left out.
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Citations {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// One citation key to look up. Leave it out for every key.
-    key: Option<String>,
-    /// Which of the keys to start from, counting from 0.
-    offset: Option<usize>,
-    /// How many keys to give, up to 500; 100 if left out.
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PdfLocation {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// The source file, relative to the project's folder.
-    file: String,
-    /// The line in it, from 1.
-    line: u32,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SourceLocation {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// The PDF page, from 1.
-    page: u32,
-    /// Points from the page's left edge.
-    x: f64,
-    /// Points from the page's top edge.
-    y: f64,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PageLines {
-    /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-    project: Option<String>,
-    /// The PDF page, from 1.
-    page: u32,
+on_project! {
+    OnProject {}
+    ReadFile {
+        /// The file, relative to the project's folder, such as `chapters/intro.tex`.
+        path: String,
+        /// The first line to read, from 1. Defaults to 1.
+        from: Option<u32>,
+        /// The last line to read. Defaults to 400 lines on from `from`.
+        to: Option<u32>,
+    }
+    Compile {
+        /// How many seconds to wait for the build, from 1 to 600; 50 if left out. A build still going then carries on,
+        /// and `diagnostics` shows how it ended.
+        wait_seconds: Option<u32>,
+    }
+    Page {
+        /// Which of the results to start from, counting from 0.
+        offset: Option<usize>,
+        /// How many results to give, up to 500; 100 if left out.
+        limit: Option<usize>,
+    }
+    Search {
+        /// The text to find, taken literally.
+        query: String,
+        /// Whether upper and lower case must match. Defaults to false.
+        match_case: Option<bool>,
+        /// Whether to match whole words only. Defaults to false.
+        whole_word: Option<bool>,
+        /// Which of the matches to start from, counting from 0.
+        offset: Option<usize>,
+        /// How many matches to give, up to 100, the most a search finds; 100 if left out.
+        limit: Option<usize>,
+    }
+    Labels {
+        /// One label to look up. Leave it out for every label.
+        name: Option<String>,
+        /// Which of the labels to start from, counting from 0.
+        offset: Option<usize>,
+        /// How many labels to give, up to 500; 100 if left out.
+        limit: Option<usize>,
+    }
+    Citations {
+        /// One citation key to look up. Leave it out for every key.
+        key: Option<String>,
+        /// Which of the keys to start from, counting from 0.
+        offset: Option<usize>,
+        /// How many keys to give, up to 500; 100 if left out.
+        limit: Option<usize>,
+    }
+    PdfLocation {
+        /// The source file, relative to the project's folder.
+        file: String,
+        /// The line in it, from 1.
+        line: u32,
+    }
+    SourceLocation {
+        /// The PDF page, from 1.
+        page: u32,
+        /// Points from the page's left edge.
+        x: f64,
+        /// Points from the page's top edge.
+        y: f64,
+    }
+    PageLines {
+        /// The PDF page, from 1.
+        page: u32,
+    }
 }
 
 fn tool<T: JsonSchema + 'static>(
@@ -335,24 +300,6 @@ fn page(offset: Option<usize>, limit: Option<usize>) -> text::Paged {
     }
 }
 
-/// An open project a call is about, once the agent is let in to it.
-struct On<'a> {
-    tools: &'a Tools,
-    project: ProjectOpen,
-    // Said first when the project is the only one open rather than the agent's own.
-    note: Option<String>,
-}
-
-impl On<'_> {
-    async fn ask(&self, command: &str, args: Value) -> Result<Value, Failed> {
-        Ok(self
-            .tools
-            .sessions
-            .ask(self.project.session, command, args)
-            .await?)
-    }
-}
-
 impl Tools {
     /// The open project a call is about: the one named, else the one the agent's folder is in, else the only one.
     fn project(&self, named: Option<&str>) -> Result<(ProjectOpen, Option<String>), String> {
@@ -402,8 +349,9 @@ impl Tools {
         }
     }
 
-    /// Finds the project and waits until the agent is let in to it.
-    async fn on(&self, named: Option<String>) -> Result<On<'_>, Failed> {
+    /// Finds the project and waits until the agent is let in to it. Gives its session, and a note to say first when
+    /// it is the only one open rather than the agent's own.
+    async fn on(&self, named: Option<String>) -> Result<(u64, Option<String>), Failed> {
         while self.sessions.open_projects().is_empty() && self.started.elapsed() < RESTORING {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -411,11 +359,11 @@ impl Tools {
         self.agent
             .allowed(project.session, &project.name, &real(&project.root))
             .await?;
-        Ok(On {
-            tools: self,
-            project,
-            note,
-        })
+        Ok((project.session, note))
+    }
+
+    async fn ask(&self, session: u64, command: &str, input: Value) -> Result<Value, Failed> {
+        Ok(self.sessions.ask(session, command, input).await?)
     }
 
     fn projects(&self) -> (String, Value) {
@@ -432,177 +380,154 @@ impl Tools {
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Answer {
-        let (on, (text, value)) = match request.name.as_ref() {
+        let (project, ask) = match request.name.as_ref() {
             "projects" => {
                 args::<NoArgs>(request)?;
                 return Ok(self.projects());
             }
             "project" => {
-                let OnProject { project } = args(request)?;
-                let on = self.on(project).await?;
-                let summary = on.ask("ProjectSummary", json!({})).await?;
-                (on, (text::summary(&summary), summary))
+                let a: OnProject = args(request)?;
+                ask(a.project, "ProjectSummary", json!({}), |v| {
+                    (text::summary(&v), v)
+                })
             }
             "read_file" => {
-                let ReadFile {
-                    project,
-                    path,
-                    from,
-                    to,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let from = from.unwrap_or(1).max(1);
-                let to = to
-                    .unwrap_or(from.saturating_add(399))
-                    .min(from.saturating_add(1999));
-                let read = on
-                    .ask("ReadText", json!({ "path": path, "from": from, "to": to }))
-                    .await?;
-                (on, (text::file(&read), read))
+                let a: ReadFile = args(request)?;
+                let from = a.from.unwrap_or(1).max(1);
+                let to = (a.to.unwrap_or(from.saturating_add(399))).min(from.saturating_add(1999));
+                let input = json!({ "path": a.path, "from": from, "to": to });
+                ask(a.project, "ReadText", input, |v| (text::file(&v), v))
             }
             "compile" => {
-                let Compile {
-                    project,
-                    wait_seconds,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let wait = Duration::from_secs(wait_seconds.unwrap_or(50).clamp(1, 600).into());
-                let built = compile(&on, wait, context).await?;
-                (on, built)
+                let a: Compile = args(request)?;
+                let wait = a.wait_seconds.unwrap_or(50).clamp(1, 600);
+                (a.project, Ask::Compile(Duration::from_secs(wait.into())))
             }
             "diagnostics" => {
-                let Page {
-                    project,
-                    offset,
-                    limit,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let issues = on.ask("Issues", json!({})).await?;
-                (on, text::issues(issues, page(offset, limit)))
+                let a: Page = args(request)?;
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "Issues", json!({}), move |v| {
+                    text::issues(v, paged)
+                })
             }
             "search" => {
-                let Search {
-                    project,
-                    query,
-                    match_case,
-                    whole_word,
-                    offset,
-                    limit,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let args = json!({
-                    "query": query,
-                    "matchCase": match_case.unwrap_or(false),
-                    "wholeWord": whole_word.unwrap_or(false),
+                let a: Search = args(request)?;
+                let input = json!({
+                    "query": a.query,
+                    "matchCase": a.match_case.unwrap_or(false),
+                    "wholeWord": a.whole_word.unwrap_or(false),
                 });
-                let found = on.ask("Search", args).await?;
-                (on, text::search(&query, found, page(offset, limit)))
+                let paged = page(a.offset, a.limit);
+                ask(a.project, "Search", input, move |v| {
+                    text::search(&a.query, v, paged)
+                })
             }
             "labels" => {
-                let Labels {
-                    project,
-                    name,
-                    offset,
-                    limit,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let labels = on.ask("LabelIndex", json!({ "name": name })).await?;
-                (
-                    on,
-                    text::indexed(text::Kind::Label, labels, page(offset, limit)),
-                )
+                let a: Labels = args(request)?;
+                let paged = page(a.offset, a.limit);
+                let show = move |v| text::indexed(text::Kind::Label, v, paged);
+                ask(a.project, "LabelIndex", json!({ "name": a.name }), show)
             }
             "citations" => {
-                let Citations {
-                    project,
-                    key,
-                    offset,
-                    limit,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let keys = on.ask("CitationIndex", json!({ "key": key })).await?;
-                (
-                    on,
-                    text::indexed(text::Kind::Citation, keys, page(offset, limit)),
-                )
+                let a: Citations = args(request)?;
+                let paged = page(a.offset, a.limit);
+                let show = move |v| text::indexed(text::Kind::Citation, v, paged);
+                ask(a.project, "CitationIndex", json!({ "key": a.key }), show)
             }
             "outline" => {
-                let OnProject { project } = args(request)?;
-                let on = self.on(project).await?;
-                let headings = on.ask("Headings", json!({})).await?;
-                (on, (text::outline(&headings), headings))
+                let a: OnProject = args(request)?;
+                ask(a.project, "Headings", json!({}), |v| (text::outline(&v), v))
             }
             "pdf_location" => {
-                let PdfLocation {
-                    project,
-                    file,
-                    line,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let found = on
-                    .ask("SynctexForward", json!({ "file": file, "line": line }))
-                    .await?;
-                (on, (text::pdf_location(&file, line, &found), found))
+                let a: PdfLocation = args(request)?;
+                let input = json!({ "file": a.file, "line": a.line });
+                let show = move |v| (text::pdf_location(&a.file, a.line, &v), v);
+                ask(a.project, "SynctexForward", input, show)
             }
             "source_location" => {
-                let SourceLocation {
-                    project,
-                    page,
-                    x,
-                    y,
-                } = args(request)?;
-                let on = self.on(project).await?;
-                let at = json!({ "page": page, "x": x, "y": y, "click": null });
-                let found = on.ask("SynctexInverse", at).await?;
-                (on, (text::source_location(&found), found))
+                let a: SourceLocation = args(request)?;
+                let input = json!({ "page": a.page, "x": a.x, "y": a.y, "click": null });
+                ask(a.project, "SynctexInverse", input, |v| {
+                    (text::source_location(&v), v)
+                })
             }
             "page_lines" => {
-                let PageLines { project, page } = args(request)?;
-                let on = self.on(project).await?;
-                let lines = on.ask("PageLines", json!({ "page": page })).await?;
-                let text = text::page_lines(page, &lines);
-                (on, (text, json!({ "page": page, "files": lines })))
+                let a: PageLines = args(request)?;
+                let page = a.page;
+                let show = move |v| {
+                    (
+                        text::page_lines(page, &v),
+                        json!({ "page": page, "files": v }),
+                    )
+                };
+                ask(a.project, "PageLines", json!({ "page": page }), show)
             }
             name => {
-                return Err(
-                    McpError::invalid_params(format!("There's no tool “{name}”."), None).into(),
-                );
+                let unknown = McpError::invalid_params(format!("There's no tool “{name}”."), None);
+                return Err(unknown.into());
             }
         };
-        Ok(match on.note {
+        let (session, note) = self.on(project).await?;
+        let (text, value) = match ask {
+            Ask::Session(command, input, show) => show(self.ask(session, command, input).await?),
+            Ask::Compile(wait) => self.compile(session, wait, context).await?,
+        };
+        Ok(match note {
             Some(note) => (format!("{note}\n\n{text}"), value),
             None => (text, value),
         })
     }
-}
 
-/// Builds and waits, telling the client every few seconds that the build is still going, so that a client that gives
-/// up on a quiet call waits on.
-async fn compile(on: &On<'_>, wait: Duration, context: &RequestContext<RoleServer>) -> Answer {
-    let build = on.ask("BuildAndWait", json!({}));
-    tokio::pin!(build);
-    let deadline = tokio::time::sleep(wait);
-    tokio::pin!(deadline);
-    let mut ticks = tokio::time::interval(Duration::from_secs(5));
-    ticks.tick().await;
-    let token = context.meta.get_progress_token();
-    let mut ticked = 0;
-    loop {
-        tokio::select! {
-            built = &mut build => return Ok(text::built(built?)),
-            () = &mut deadline => {
-                let issues = on.ask("Issues", json!({})).await?;
-                return Ok(text::still_building(wait, issues));
-            }
-            _ = ticks.tick() => {
-                let Some(token) = token.clone() else { continue };
-                ticked += 5;
-                let note = ProgressNotificationParam::new(token, f64::from(ticked))
-                    .with_message(format!("Building, {ticked} s so far"));
-                let _ = context.peer.notify_progress(note).await;
+    /// Builds and waits, telling the client every few seconds that the build is still going, so that a client that
+    /// gives up on a quiet call waits on.
+    async fn compile(
+        &self,
+        session: u64,
+        wait: Duration,
+        context: &RequestContext<RoleServer>,
+    ) -> Answer {
+        let build = self.ask(session, "BuildAndWait", json!({}));
+        tokio::pin!(build);
+        let deadline = tokio::time::sleep(wait);
+        tokio::pin!(deadline);
+        let mut ticks = tokio::time::interval(Duration::from_secs(5));
+        ticks.tick().await;
+        let token = context.meta.get_progress_token();
+        let mut ticked = 0;
+        loop {
+            tokio::select! {
+                built = &mut build => return Ok(text::issues(built?, text::Paged::FIRST)),
+                () = &mut deadline => {
+                    let issues = self.ask(session, "Issues", json!({})).await?;
+                    return Ok(text::still_building(wait, issues));
+                }
+                _ = ticks.tick() => {
+                    let Some(token) = token.clone() else { continue };
+                    ticked += 5;
+                    let note = ProgressNotificationParam::new(token, f64::from(ticked))
+                        .with_message(format!("Building, {ticked} s so far"));
+                    let _ = context.peer.notify_progress(note).await;
+                }
             }
         }
     }
+}
+
+type Show = Box<dyn FnOnce(Value) -> (String, Value) + Send>;
+
+/// What a call asks its project's session, once the agent is let in, and how the answer reads.
+enum Ask {
+    Session(&'static str, Value, Show),
+    Compile(Duration),
+}
+
+fn ask(
+    project: Option<String>,
+    command: &'static str,
+    input: Value,
+    show: impl FnOnce(Value) -> (String, Value) + Send + 'static,
+) -> (Option<String>, Ask) {
+    (project, Ask::Session(command, input, Box::new(show)))
 }
 
 impl ServerHandler for Tools {

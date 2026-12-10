@@ -13,7 +13,6 @@ use texlocal_core::agents::AgentAccess;
 use texlocal_core::session::Sessions;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
 
 use crate::tools::{Hello, Tools};
 
@@ -99,13 +98,14 @@ async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
     let started = Instant::now();
     let mut access = sessions.service().agent_access();
     let path = dir.join(SOCKET_FILE);
+    let mut bound: Option<Bound> = None;
     loop {
         let now = *access.borrow_and_update();
-        let bound = if now == AgentAccess::Never {
-            let _ = fs::remove_file(&path);
-            None
-        } else {
-            match private_folder(&dir).and_then(|()| bind(&path)) {
+        if now == AgentAccess::Never {
+            // Only this app's own socket: another instance's is its own business.
+            bound = None;
+        } else if bound.is_none() {
+            bound = match private_folder(&dir).and_then(|()| bind(&path)) {
                 Ok(listener) => Some(Bound {
                     listener,
                     path: path.clone(),
@@ -114,37 +114,26 @@ async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
                     eprintln!("texlocal: agents can't connect: {err}");
                     None
                 }
-            }
-        };
+            };
+        }
         if dir.is_dir() {
             set_always(&dir, now == AgentAccess::Always);
         }
-        let Some(bound) = bound else {
-            if access.changed().await.is_err() {
-                return;
+        let accept = async {
+            match &bound {
+                Some(bound) => bound.listener.accept().await,
+                None => std::future::pending().await,
             }
-            continue;
         };
-        loop {
-            tokio::select! {
-                accepted = bound.listener.accept() => {
-                    match accepted {
-                        Ok((stream, _)) => drop(tokio::spawn(connect(Arc::clone(&sessions), stream, started))),
-                        // Out of file descriptors, say: wait rather than spin.
-                        Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-                    }
-                }
-                changed = access.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let now = *access.borrow();
-                    if now == AgentAccess::Never {
-                        break;
-                    }
-                    set_always(&dir, now == AgentAccess::Always);
-                }
-            }
+        tokio::select! {
+            accepted = accept => match accepted {
+                Ok((stream, _)) => drop(tokio::spawn(connect(Arc::clone(&sessions), stream, started))),
+                // Out of file descriptors, say: wait rather than spin.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            },
+            changed = access.changed() => if changed.is_err() {
+                return;
+            },
         }
     }
 }
@@ -168,27 +157,15 @@ async fn connect(sessions: Arc<Sessions>, stream: UnixStream, started: Instant) 
     let mut access = service.agent_access();
     let agent = service.connect_agent(&hello.program);
     let tools = Tools::new(Arc::clone(&sessions), agent, hello, started);
-    let refused = |access: &watch::Receiver<AgentAccess>| *access.borrow() == AgentAccess::Never;
-    let never = async {
-        while !refused(&access) {
-            if access.changed().await.is_err() {
-                return;
-            }
+    let serve = async {
+        if let Ok(running) = tools.serve((read, write)).await {
+            let _ = running.waiting().await;
         }
     };
+    // Turning agents off ends the connection, as does the app ending.
     tokio::select! {
-        () = serve(tools, read, write) => {}
-        () = never => {}
-    }
-}
-
-async fn serve(
-    tools: Tools,
-    read: BufReader<tokio::net::unix::OwnedReadHalf>,
-    write: tokio::net::unix::OwnedWriteHalf,
-) {
-    if let Ok(running) = tools.serve((read, write)).await {
-        let _ = running.waiting().await;
+        () = serve => {}
+        _ = access.wait_for(|access| *access == AgentAccess::Never) => {}
     }
 }
 

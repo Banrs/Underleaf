@@ -4,7 +4,7 @@
 //! As in Xcode 27, the question is about one program and one project folder, and its answer can last: always, for a
 //! day, or not at all. Lasting answers are kept in the app's settings.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -98,7 +98,7 @@ struct Held {
 
 struct Asking {
     folder: PathBuf,
-    answers: Vec<oneshot::Sender<bool>>,
+    answer: oneshot::Sender<bool>,
 }
 
 fn now() -> u64 {
@@ -106,12 +106,6 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     since.as_millis() as u64
-}
-
-fn send(answers: Vec<oneshot::Sender<bool>>, allow: bool) {
-    for answer in answers {
-        let _ = answer.send(allow);
-    }
 }
 
 impl Agents {
@@ -138,7 +132,7 @@ impl Agents {
                 if let Some(agent) = held.connected.get_mut(&id) {
                     agent.asking = false;
                 }
-                send(asking.answers, false);
+                let _ = asking.answer.send(false);
             }
         }
     }
@@ -153,7 +147,7 @@ impl Agents {
         agent.asking = false;
         let program = agent.program.clone();
         let allow = answer != AgentAnswer::DontAllow;
-        send(asking.answers, allow);
+        let _ = asking.answer.send(allow);
         if !allow {
             return Ok(None);
         }
@@ -177,7 +171,7 @@ impl Agents {
                 agent.asking = false;
             }
             if let Some(asking) = held.asking.remove(&id) {
-                send(asking.answers, true);
+                let _ = asking.answer.send(true);
             }
         }
         let now = now();
@@ -210,7 +204,7 @@ pub struct Agent {
     id: u64,
     program: String,
     // The folders this connection was refused, so it isn't asked about one again.
-    answered: Mutex<HashMap<PathBuf, bool>>,
+    refused: Mutex<HashSet<PathBuf>>,
     // Held while the connection is asked about a folder, so it is asked about one at a time and an answer is for the
     // folder shown.
     asking: tokio::sync::Mutex<()>,
@@ -250,7 +244,7 @@ impl Service {
             service: Arc::clone(self),
             id,
             program: program.to_owned(),
-            answered: Mutex::default(),
+            refused: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
         }
     }
@@ -291,62 +285,42 @@ impl Agent {
         project: &str,
         folder: &Path,
     ) -> Result<(), CoreError> {
-        let refused = || Err(CoreError::denied(messages::agent_refused(project)));
         let agents = &self.service.agents;
-        let answered = || lock(&self.answered).get(folder).copied();
-        if *agents.access.borrow() == AgentAccess::Never {
-            return refused();
-        }
-        if let Some(allowed) = answered() {
-            return if allowed { Ok(()) } else { refused() };
-        }
+        let refusal = || Err(CoreError::denied(messages::agent_refused(project)));
         let _asking = self.asking.lock().await;
-        if *agents.access.borrow() == AgentAccess::Never {
-            return refused();
-        }
-        if let Some(allowed) = answered() {
-            return if allowed { Ok(()) } else { refused() };
+        if *agents.access.borrow() == AgentAccess::Never || lock(&self.refused).contains(folder) {
+            return refusal();
         }
         let answer = {
             let mut held = lock(&agents.held);
             let now = now();
+            let granted =
+                (held.grants.iter()).any(|grant| grant.covers(&self.program, folder, now));
+            let (answer, asked) = oneshot::channel();
+            if !granted {
+                let folder = folder.to_owned();
+                held.asking.insert(self.id, Asking { folder, answer });
+            }
             if let Some(agent) = held.connected.get_mut(&self.id) {
                 agent.project = Some(project.to_owned());
                 agent.session = Some(session);
                 agent.folder = Some(folder.to_string_lossy().into_owned());
+                agent.asking = !granted;
             }
-            let granted = held.grants.iter();
-            if granted
-                .into_iter()
-                .any(|grant| grant.covers(&self.program, folder, now))
-            {
-                None
-            } else {
-                let (tx, rx) = oneshot::channel();
-                let asking = held.asking.entry(self.id).or_insert_with(|| Asking {
-                    folder: folder.to_owned(),
-                    answers: Vec::new(),
-                });
-                asking.answers.push(tx);
-                if let Some(agent) = held.connected.get_mut(&self.id) {
-                    agent.asking = true;
-                }
-                Some(rx)
-            }
+            (!granted).then_some(asked)
         };
         self.service.publish_agents();
         let allowed = match answer {
             None => true,
-            Some(answer) => answer.await.unwrap_or(false),
+            Some(asked) => asked.await.unwrap_or(false),
         };
         if allowed {
-            Ok(())
-        } else {
-            // A refusal holds for the connection; an allowance is a grant, looked up again each time, so forgetting
-            // it or its day ending applies at once.
-            lock(&self.answered).insert(folder.to_owned(), false);
-            refused()
+            return Ok(());
         }
+        // A refusal holds for the connection; an allowance is a grant, looked up again each time, so forgetting it
+        // or its day ending applies at once.
+        lock(&self.refused).insert(folder.to_owned());
+        refusal()
     }
 }
 
