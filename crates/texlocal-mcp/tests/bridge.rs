@@ -454,10 +454,10 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
     let out = json!({ "from": "figures/todo.tex", "to": "away/todo.tex" });
     assert_eq!(
         refused(&call(&client, "move", out).await),
-        "Path escapes project"
+        "“away/todo.tex” leads out of the project through a link, so an agent can’t change it."
     );
     let made = call(&client, "create_folder", json!({ "path": "away/new" })).await;
-    assert_eq!(refused(&made), "Path escapes project");
+    assert!(refused(&made).contains("leads out of the project through a link"));
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     // Nor anything hidden.
     let hidden = json!({ "path": ".git/config", "text": "[core]\n" });

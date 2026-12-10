@@ -1013,6 +1013,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notWritable = "not_writable"
     case changedMeanwhile = "changed_meanwhile"
     case nothingToReplace = "nothing_to_replace"
+    case leadsOut = "leads_out"
     case textNotFound = "text_not_found"
     case textFoundOften = "text_found_often"
     case projectOpen = "project_open"

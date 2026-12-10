@@ -70,7 +70,7 @@ impl Actor {
         }
         let abs = paths::safe_write_path(project, &key)?;
         if !projects::inside(&project.root.canonicalize()?, &abs) {
-            return Err(CoreError::bad_request(messages::path_escapes()));
+            return Err(CoreError::bad_request(messages::leads_out(rel)));
         }
         Ok(abs)
     }
