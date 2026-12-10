@@ -140,6 +140,8 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `put_back` | Puts a trashed file or folder back where it was |
 | `export_zip` | Writes the project, or its arXiv sources, to a new zip file |
 | `export_docx` | Converts the project to a new Word file through Pandoc, listing what didn't convert |
+| `export_submission` | Writes a copy for a journal to a new zip file, listing what gives an anonymous one away |
+| `changes_pdf` | Writes a new PDF of what changed since a version, marked up by latexdiff |
 
 The full descriptions an agent reads are in `crates/texlocal-mcp/src/tools.rs` and `offline.json`.
 
@@ -163,6 +165,9 @@ nothing, until the agent passes `conflict` (`replace`, with a version before it,
 document in its sandbox, never with a filter, so the document can't run code or reach other files. `export_docx`
 follows `export_zip`'s rules for its destination, ending in `.docx`, and saves the open documents first. Both need
 Pandoc 3 or later; when it is missing they say so, and installing it is for the person, from the app.
+`export_submission` and `changes_pdf` follow the same rules, ending in `.zip` and `.pdf`. `changes_pdf` builds the
+marked-up copy as the project is built, with shell escape only if the person turned it on; when latexdiff is missing
+its answer offers the install fix for `apply_fix`.
 
 If the person has turned shell escape on for a project, an agent's `compile` can run programs, as any build of it can.
 An agent can't turn it on: `Sessions::ask` refuses `SetSettings` naming shell escape, `ApplyFix` (the app's own fix

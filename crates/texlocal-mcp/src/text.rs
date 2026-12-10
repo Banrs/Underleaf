@@ -968,6 +968,56 @@ pub(crate) fn exported_docx(path: &str, warnings: &Value) -> String {
     }
 }
 
+pub(crate) fn exported_submission(path: &str, anonymous: bool, exported: &Value) -> String {
+    let files: Vec<String> = items(&exported["files"])
+        .iter()
+        .map(|f| str(f).to_owned())
+        .collect();
+    let mut text = format!(
+        "Wrote a copy for submission to {path}, holding {}.",
+        and(&files)
+    );
+    for warning in items(&exported["warnings"]) {
+        let _ = write!(text, "\n- {}", str(&warning["text"]));
+    }
+    let findings = items(&exported["findings"]);
+    if anonymous && findings.is_empty() {
+        text.push_str("\nNothing found gives the authors away.");
+    } else if anonymous {
+        text.push_str("\nWhat gives the authors away, to change in the project before sending it:");
+        for finding in findings {
+            let _ = write!(
+                text,
+                "\n{}: {}",
+                at(finding),
+                str(&finding["message"]["text"])
+            );
+        }
+    }
+    text
+}
+
+pub(crate) fn changes_pdf(version: &str, path: &str, made: &Value) -> String {
+    if made["written"] == true {
+        return format!(
+            "Wrote what changed since version {version} to {path}, marked up by latexdiff."
+        );
+    }
+    let mut text = "No PDF was written:".to_owned();
+    for issue in items(&made["issues"]) {
+        let fix = &issue["fix"];
+        let fix = match fix["id"].as_str() {
+            Some("shellEscape") => {
+                " [fix: shell escape, which only the person can turn on]".to_owned()
+            }
+            Some(id) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
+            None => String::new(),
+        };
+        let _ = write!(text, "\n- {}{fix}", str(&issue["message"]["text"]));
+    }
+    text
+}
+
 /// What an import left out, each with how many times.
 pub(crate) fn left_out(left_out: &[Value]) -> String {
     let check = "Read `main.tex` and compile to check the rest.";
@@ -1114,6 +1164,37 @@ mod tests {
         assert_eq!(
             page(9, 2).1.unwrap(),
             "There are 5, so nothing is left from offset 9."
+        );
+    }
+
+    #[test]
+    fn a_submission_says_what_it_holds_what_to_see_to_and_what_gives_the_authors_away() {
+        let exported = json!({
+            "files": ["main.tex", "refs.bib"],
+            "warnings": [{ "text": "The last build left no .bbl." }],
+            "findings": [{ "file": "main.tex", "line": 3, "message": { "text": "\\author names the authors." } }],
+        });
+        assert_eq!(
+            exported_submission("/tmp/s.zip", true, &exported),
+            "Wrote a copy for submission to /tmp/s.zip, holding main.tex and refs.bib.\n- The last build left no \
+             .bbl.\nWhat gives the authors away, to change in the project before sending it:\nmain.tex:3: \\author \
+             names the authors."
+        );
+    }
+
+    #[test]
+    fn a_pdf_of_what_changed_that_wasnt_written_gives_why_and_its_fixes() {
+        let made = json!({ "written": false, "issues": [
+            { "message": { "text": "latexdiff isn’t installed." }, "fix": { "id": "install:latexdiff.pl", "title": "Install" } },
+        ] });
+        assert_eq!(
+            changes_pdf("3", "/tmp/c.pdf", &made),
+            "No PDF was written:\n- latexdiff isn’t installed. [fix: apply_fix install:latexdiff.pl, “Install”]"
+        );
+        let made = json!({ "written": true, "issues": [] });
+        assert!(
+            changes_pdf("3", "/tmp/c.pdf", &made)
+                .starts_with("Wrote what changed since version 3 to /tmp/c.pdf")
         );
     }
 

@@ -1877,6 +1877,80 @@
           "destructiveHint": false,
           "openWorldHint": false
         }
+      },
+      {
+        "name": "export_submission",
+        "description": "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main file with what it inputs and includes written into it and its comments taken out, the last build's `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written either way.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the zip to make, ending in `.zip`. Nothing may be there yet.",
+              "type": "string"
+            },
+            "anonymous": {
+              "description": "Whether the submission is anonymous, so that the answer lists what gives the authors away. Defaults to\nfalse.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Export for submission",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "changes_pdf",
+        "description": "Saves the open documents, then makes a PDF of what changed since a version, as journals ask for with a revision: `latexdiff` marks the text added and taken out, and the marked-up copy is built as the project is, in a folder of its own. If that copy doesn't compile, no PDF is written and the answer gives TeX's errors; a change inside a table, an equation or a command's argument is the usual cause. If `latexdiff` isn't installed, the answer gives the fix for `apply_fix` that installs it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "version",
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "description": "The version's id, from `versions`: the changes are those made since it.",
+              "type": "string"
+            },
+            "path": {
+              "description": "The full path of the PDF to make, ending in `.pdf`. Nothing may be there yet.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "PDF of what changed",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
       }
     ]
   },

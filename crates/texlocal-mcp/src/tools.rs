@@ -347,6 +347,19 @@ on_project! {
         /// The full path of the Word file to make, ending in `.docx`. Nothing may be there yet.
         path: String,
     }
+    ExportSubmission {
+        /// The full path of the zip to make, ending in `.zip`. Nothing may be there yet.
+        path: String,
+        /// Whether the submission is anonymous, so that the answer lists what gives the authors away. Defaults to
+        /// false.
+        anonymous: Option<bool>,
+    }
+    ChangesPdf {
+        /// The version's id, from `versions`: the changes are those made since it.
+        version: String,
+        /// The full path of the PDF to make, ending in `.pdf`. Nothing may be there yet.
+        path: String,
+    }
     LookUp {
         /// The file, relative to the project's folder.
         path: String,
@@ -833,6 +846,27 @@ pub(crate) fn list() -> Vec<Tool> {
              citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom \
              macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs \
              Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        ),
+        tool::<ExportSubmission>(
+            "export_submission",
+            "Export for submission",
+            Does::Adds,
+            "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main \
+             file with what it inputs and includes written into it and its comments taken out, the last build's \
+             `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so \
+             that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the \
+             authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written \
+             either way.",
+        ),
+        tool::<ChangesPdf>(
+            "changes_pdf",
+            "PDF of what changed",
+            Does::Adds,
+            "Saves the open documents, then makes a PDF of what changed since a version, as journals ask for with a \
+             revision: `latexdiff` marks the text added and taken out, and the marked-up copy is built as the \
+             project is, in a folder of its own. If that copy doesn't compile, no PDF is written and the answer \
+             gives TeX's errors; a change inside a table, an equation or a command's argument is the usual cause. \
+             If `latexdiff` isn't installed, the answer gives the fix for `apply_fix` that installs it.",
         ),
     ]
 }
@@ -1333,6 +1367,24 @@ impl Tools {
                         )
                     },
                 )
+            }
+            "export_submission" => {
+                let a: ExportSubmission = args(request)?;
+                let anonymous = a.anonymous.unwrap_or(false);
+                let input = json!({ "dest": a.path, "anonymous": anonymous });
+                ask(a.project, "AgentExportSubmission", input, move |mut v| {
+                    v["path"] = json!(a.path);
+                    (text::exported_submission(&a.path, anonymous, &v), v)
+                })
+            }
+            "changes_pdf" => {
+                let a: ChangesPdf = args(request)?;
+                let input = json!({ "from": a.version, "to": a.path });
+                ask(a.project, "AgentChangesPdf", input, move |mut v| {
+                    v["version"] = json!(a.version);
+                    v["path"] = json!(a.path);
+                    (text::changes_pdf(&a.version, &a.path, &v), v)
+                })
             }
             name => {
                 let unknown = McpError::invalid_params(format!("There's no tool “{name}”."), None);

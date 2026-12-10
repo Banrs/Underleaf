@@ -223,7 +223,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 46] = [
+const TOOLS: [&str; 48] = [
     "projects",
     "open_project",
     "new_project",
@@ -270,6 +270,8 @@ const TOOLS: [&str; 46] = [
     "put_back",
     "export_zip",
     "export_docx",
+    "export_submission",
+    "changes_pdf",
 ];
 
 async fn reads_the_project(modern: bool) {
