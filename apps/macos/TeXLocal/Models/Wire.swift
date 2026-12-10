@@ -83,6 +83,11 @@ nonisolated struct BadBoxAreas: SessionRequest {
     static let command = "BadBoxAreas"
 }
 
+nonisolated struct BuildAndWait: SessionRequest {
+    typealias Reply = IssueList
+    static let command = "BuildAndWait"
+}
+
 nonisolated struct BuildFinished: Decodable, Hashable, Sendable {
     var auto: Bool
     var announce: Bool
@@ -95,6 +100,12 @@ nonisolated struct BuildState: Decodable, Hashable, Sendable {
     var result: CompileResult?
     var issues: [LogItem]
     var lines: [String: [IssueLine]]
+}
+
+nonisolated struct BuildSummary: Decodable, Hashable, Sendable {
+    var compiling: Bool
+    var outdated: Bool
+    var last: LastBuild?
 }
 
 nonisolated struct Change: Decodable, Hashable, Sendable {
@@ -118,6 +129,13 @@ nonisolated struct CheckTex: LibraryRequest {
 
 nonisolated enum Checker: String, Encodable, CaseIterable, Hashable, Sendable {
     case spelling, writingTools
+}
+
+nonisolated struct CitationIndex: SessionRequest {
+    typealias Reply = [Indexed]
+    static let command = "CitationIndex"
+
+    var key: String?
 }
 
 nonisolated struct CitationSource: Decodable, Hashable, Sendable {
@@ -373,11 +391,25 @@ nonisolated enum FileKind: String, Decodable, CaseIterable, Hashable, Sendable {
     case tex, bib, image, pdf, text, other
 }
 
+nonisolated struct FileLine: Decodable, Hashable, Sendable {
+    var file: String
+    var line: Int
+}
+
 nonisolated struct FilePlace: Decodable, Hashable, Sendable {
     var file: String
     var line: Int
     var column: Int
     var length: Int
+}
+
+nonisolated struct FileText: Decodable, Hashable, Sendable {
+    var path: String
+    var lines: Int
+    var from: Int
+    var to: Int
+    var text: String
+    var unsaved: Bool
 }
 
 nonisolated struct FindRestorationProject: LibraryRequest {
@@ -447,6 +479,19 @@ nonisolated struct Heading: Decodable, Hashable, Sendable {
     var file: String
 }
 
+nonisolated struct HeadingAt: Decodable, Hashable, Sendable {
+    var depth: Int
+    var level: String
+    var title: String
+    var file: String
+    var line: Int
+}
+
+nonisolated struct HeadingList: Decodable, Hashable, Sendable {
+    var words: Int
+    var headings: [HeadingAt]
+}
+
 nonisolated struct HeadingStyle: Decodable, Hashable, Sendable {
     var title: String
     var command: String
@@ -455,6 +500,11 @@ nonisolated struct HeadingStyle: Decodable, Hashable, Sendable {
 nonisolated struct HeadingStyles: SyntaxRequest {
     typealias Reply = [HeadingStyle]
     static let command = "HeadingStyles"
+}
+
+nonisolated struct Headings: SessionRequest {
+    typealias Reply = HeadingList
+    static let command = "Headings"
 }
 
 nonisolated enum HighlightKind: UInt32, CaseIterable, Hashable, Sendable {
@@ -489,6 +539,13 @@ nonisolated struct IncludeGraphics: SyntaxRequest {
 
     var path: String
     var into: String
+}
+
+nonisolated struct Indexed: Decodable, Hashable, Sendable {
+    var name: String
+    var detail: String?
+    var defined: [FileLine]
+    var used: [FileLine]
 }
 
 nonisolated struct InsertBlock: SourceRequest {
@@ -539,6 +596,22 @@ nonisolated struct InverseLoc: Decodable, Hashable, Sendable {
     var column: Int?
 }
 
+nonisolated struct Issue: Decodable, Hashable, Sendable {
+    var kind: IssueKind
+    var from: IssueFrom
+    var file: String?
+    var line: Int?
+    var message: String
+}
+
+nonisolated enum IssueFrom: String, Decodable, CaseIterable, Hashable, Sendable {
+    case build, check
+}
+
+nonisolated enum IssueKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case error, warning, badBox
+}
+
 nonisolated struct IssueLine: Decodable, Hashable, Sendable {
     var line: Int
     var error: Bool
@@ -548,6 +621,16 @@ nonisolated struct IssueLine: Decodable, Hashable, Sendable {
     var tokens: [TextRange]
     var others: [Message]
     var index: Int?
+}
+
+nonisolated struct IssueList: Decodable, Hashable, Sendable {
+    var build: BuildSummary
+    var issues: [Issue]
+}
+
+nonisolated struct Issues: SessionRequest {
+    typealias Reply = IssueList
+    static let command = "Issues"
 }
 
 nonisolated struct Keystroke: Decodable, Hashable, Sendable {
@@ -560,6 +643,22 @@ nonisolated struct Keystroke: Decodable, Hashable, Sendable {
 nonisolated struct KillAll: LibraryRequest {
     typealias Reply = Done
     static let command = "KillAll"
+}
+
+nonisolated struct LabelIndex: SessionRequest {
+    typealias Reply = [Indexed]
+    static let command = "LabelIndex"
+
+    var name: String?
+}
+
+nonisolated struct LastBuild: Decodable, Hashable, Sendable {
+    var ok: Bool
+    var stopped: Bool
+    var durationMs: UInt64
+    var errors: Int
+    var warnings: Int
+    var badBoxes: Int
 }
 
 nonisolated enum LibrarySection: Decodable, Hashable, Sendable {
@@ -788,6 +887,10 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notEditable = "not_editable"
     case noSuchSession = "no_such_session"
     case sessionOpen = "session_open"
+    case notForAgents = "not_for_agents"
+    case buildNotSaved = "build_not_saved"
+    case notText = "not_text"
+    case tooLarge = "too_large"
     case projectOpen = "project_open"
     case sharesFolder = "shares_folder"
     case sessionStopped = "session_stopped"
@@ -917,6 +1020,11 @@ nonisolated struct Open: SessionRequest {
     var path: String
 }
 
+nonisolated struct OpenDocument: Decodable, Hashable, Sendable {
+    var path: String
+    var unsaved: Bool
+}
+
 nonisolated struct OpenFile: Decodable, Hashable, Sendable {
     var path: String
     var kind: FileKind
@@ -1026,6 +1134,11 @@ nonisolated struct ProjectState: Decodable, Hashable, Sendable {
     var problem: Message?
 }
 
+nonisolated struct ProjectSummary: SessionRequest {
+    typealias Reply = Summary
+    static let command = "ProjectSummary"
+}
+
 nonisolated enum ProjectTemplate: String, Encodable, CaseIterable, Hashable, Sendable {
     case blank, article, report, beamer
 
@@ -1080,6 +1193,15 @@ nonisolated struct QuickOpenItem: Decodable, Hashable, Sendable {
 
 nonisolated enum QuickOpenKind: String, Decodable, CaseIterable, Hashable, Sendable {
     case file, heading, label
+}
+
+nonisolated struct ReadText: SessionRequest {
+    typealias Reply = FileText
+    static let command = "ReadText"
+
+    var path: String
+    var from: Int?
+    var to: Int?
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -1354,6 +1476,11 @@ nonisolated enum Severity: String, Decodable, CaseIterable, Hashable, Sendable {
     case error, warning
 }
 
+nonisolated struct Shown: Decodable, Hashable, Sendable {
+    var path: String
+    var line: Int?
+}
+
 nonisolated struct ShownPdf: Decodable, Hashable, Sendable {
     var path: String?
     var version: UInt64
@@ -1406,6 +1533,17 @@ nonisolated struct StylesAt: SourceRequest {
     static let command = "StylesAt"
 
     var selection: TextRange
+}
+
+nonisolated struct Summary: Decodable, Hashable, Sendable {
+    var name: String
+    var root: String
+    var settings: ProjectSettings
+    var files: [String]
+    var pdf: String?
+    var build: BuildSummary
+    var documents: [OpenDocument]
+    var shown: Shown?
 }
 
 nonisolated struct Symbol: Decodable, Hashable, Sendable {

@@ -9,6 +9,10 @@ texlocal_latex::messages! {
     not_editable = "The document isn’t open for editing";
     no_such_session = "No such session";
     session_open = "That session is open already";
+    not_for_agents = "An agent can’t open or close a project.";
+    build_not_saved = "The build didn’t start, because an open document couldn’t be saved.";
+    not_text(path) = "“{path}” isn’t a text file.";
+    too_large(path) = "“{path}” is too large to read.";
     project_open = "That project is open already.";
     shares_folder(name) = "This folder holds or is inside “{name}”, which is open. Close “{name}” first.";
     session_stopped = "The project stopped after an internal error. Close it and open it again.";

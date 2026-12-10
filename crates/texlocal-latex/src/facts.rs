@@ -32,6 +32,11 @@ pub struct Heading {
 }
 
 impl Heading {
+    /// How deep the heading is: 0 for a part, 1 for a chapter, down to 5 for a paragraph.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
     fn new(depth: usize, title: Option<String>, line: usize) -> Self {
         let (command, level) = headings::LEVELS[depth];
         Self {

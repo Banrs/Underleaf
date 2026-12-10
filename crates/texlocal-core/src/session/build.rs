@@ -10,6 +10,7 @@ use texlocal_latex::message::Message;
 use texlocal_latex::syntax::TextRange;
 
 use super::actor::{Actor, Core, Later};
+use super::agent::{BuildSummary, Issue, IssueFrom, IssueKind, IssueList, LastBuild};
 use super::documents::Docs;
 use super::state::SessionSection;
 use super::{Document, Msg, Pending};
@@ -118,6 +119,8 @@ pub(crate) struct Builds {
     marked: BTreeSet<String>,
     cleaners: Vec<Pending<()>>,
     cleaning: bool,
+    /// Agents waiting for the build they asked for, answered once no build is running or queued.
+    pub waiting: Vec<Pending<IssueList>>,
 }
 
 impl Builds {
@@ -327,6 +330,60 @@ impl Builds {
             reply.send(result.clone());
         }
         Some(result.is_ok())
+    }
+
+    pub fn summary(&self) -> BuildSummary {
+        let last = self.result.as_ref().map(|result| LastBuild {
+            ok: result.ok,
+            stopped: result.stopped,
+            duration_ms: result.duration_ms,
+            errors: result.errors.len(),
+            warnings: result.warnings.len(),
+            bad_boxes: result.bad_boxes.len(),
+        });
+        BuildSummary {
+            compiling: self.compiling,
+            outdated: self.outdated,
+            last,
+        }
+    }
+
+    /// The last build's errors, warnings and bad boxes, then the checks on lines the build didn't flag, as `publish`
+    /// shows them.
+    pub fn issues(&self) -> IssueList {
+        let place = |issue: &LogItem| (issue.file.clone(), issue.line);
+        let built: HashSet<_> = self.built().map(place).collect();
+        let issue = |from: fn(&LogItem) -> IssueKind, came: fn() -> IssueFrom| {
+            move |item: &LogItem| Issue {
+                kind: from(item),
+                from: came(),
+                file: item.file.clone(),
+                line: item.line,
+                message: item.message.text.clone(),
+            }
+        };
+        let severity = |item: &LogItem| match item.kind {
+            Severity::Error => IssueKind::Error,
+            Severity::Warning => IssueKind::Warning,
+        };
+        let mut issues: Vec<Issue> = self
+            .built()
+            .map(issue(severity, || IssueFrom::Build))
+            .collect();
+        issues.extend(
+            self.bad_boxes()
+                .iter()
+                .map(issue(|_| IssueKind::BadBox, || IssueFrom::Build)),
+        );
+        let checks = self
+            .checks
+            .iter()
+            .filter(|check| !built.contains(&place(check)));
+        issues.extend(checks.map(issue(severity, || IssueFrom::Check)));
+        IssueList {
+            build: self.summary(),
+            issues,
+        }
     }
 
     pub fn checks_done(&mut self, cx: &mut Core, docs: &Docs, checks: Vec<LogItem>, edits: u64) {

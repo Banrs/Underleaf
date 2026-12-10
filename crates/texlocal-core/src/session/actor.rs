@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use texlocal_latex::diff::DiffLine;
 use texlocal_latex::logparse::Fix;
+use texlocal_latex::project::Indexed;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::SymbolKind;
 use texlocal_latex::wordmatch::{PdfHit, PdfPage};
 use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
+use super::agent::{FileText, HeadingList, IssueList, Summary};
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, ProjectEdits};
@@ -84,6 +86,15 @@ requests! {
         SynctexMatch { file: RelPath, line: u32, column: usize, pages: Vec<PdfPage> } -> Option<PdfHit>
             => actor.synctex_match(file.0, line, column, pages, pending),
         BadBoxAreas {} -> Vec<BadBoxArea> => actor.bad_box_areas(pending),
+        ProjectSummary {} -> Summary = Ok(actor.summary()),
+        ReadText { path: RelPath, from: Option<u32>, to: Option<u32> } -> FileText
+            => actor.read_text(path.0, from, to, pending),
+        Issues {} -> IssueList = Ok(actor.builds.issues()),
+        BuildAndWait {} -> IssueList => actor.build_and_wait(pending),
+        LabelIndex { name: Option<String> } -> Vec<Indexed> => actor.tree.indexed(SymbolKind::Label, name, pending),
+        CitationIndex { key: Option<String> } -> Vec<Indexed>
+            => actor.tree.indexed(SymbolKind::Citation, key, pending),
+        Headings {} -> HeadingList => actor.tree.headings(pending),
     }
 }
 
@@ -267,6 +278,7 @@ impl Actor {
                     None => {}
                 }
                 self.run_later();
+                self.answer_build_waiters();
                 self.close_hidden();
             }));
             if step.is_err() {
@@ -346,6 +358,7 @@ impl Actor {
             Msg::Edited { doc, version, edit } => self.edited(doc, version, &edit),
             Msg::Selected { doc, caret } => {
                 if let Some(path) = docs.path_of(doc) {
+                    self.docs.caret = Some((path.clone(), caret));
                     self.live.caret(cx, path, caret);
                 }
             }

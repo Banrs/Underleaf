@@ -97,6 +97,12 @@ pub struct Analysis {
     packages: Vec<String>,
 }
 
+impl Analysis {
+    pub fn words(&self) -> usize {
+        self.words
+    }
+}
+
 pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis {
     let mut walk = Walk::from(scan, main.unwrap_or_default());
     if let Some(shown) = shown
@@ -357,4 +363,60 @@ pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
     }));
     items.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     items
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+pub struct FileLine {
+    pub file: String,
+    pub line: u32,
+}
+
+// A label or citation key across the project: where it is defined and where it is used.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Indexed {
+    pub name: String,
+    // For a bibliography entry, its authors, year and title.
+    pub detail: Option<String>,
+    pub defined: Vec<FileLine>,
+    pub used: Vec<FileLine>,
+}
+
+/// Every label or citation key the project's sources define or use, by name. Unlike the checks, this reads every
+/// source file, not only those the main file reaches, so a file not yet included still shows what it holds.
+pub fn index(scan: &Scan, kind: SymbolKind) -> Vec<Indexed> {
+    if !matches!(kind, SymbolKind::Label | SymbolKind::Citation) {
+        return Vec::new();
+    }
+    let mut names: BTreeMap<&str, Indexed> = BTreeMap::new();
+    for (file, facts) in &scan.facts {
+        let at = |named: &Named| FileLine {
+            file: file.clone(),
+            line: named.place.line,
+        };
+        let defined = match kind {
+            SymbolKind::Label => &facts.defined.labels,
+            _ => &facts.defined.citations,
+        };
+        for named in read(facts, defined).filter(|named| literal(&named.name)) {
+            let indexed = indexed(&mut names, &named.name);
+            indexed.defined.push(at(named));
+            if indexed.detail.is_none() {
+                indexed.detail.clone_from(&named.detail);
+            }
+        }
+        let uses = read(facts, &facts.uses).filter(|used| used.kind == kind);
+        for used in uses.filter(|used| literal(&used.name) && used.name != "*") {
+            indexed(&mut names, &used.name).used.push(at(used));
+        }
+    }
+    names.into_values().collect()
+}
+
+fn indexed<'a, 'n>(names: &'a mut BTreeMap<&'n str, Indexed>, name: &'n str) -> &'a mut Indexed {
+    names.entry(name).or_insert_with(|| Indexed {
+        name: name.to_owned(),
+        detail: None,
+        defined: Vec::new(),
+        used: Vec::new(),
+    })
 }

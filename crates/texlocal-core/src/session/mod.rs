@@ -16,6 +16,7 @@
 //!   session is gone.
 
 mod actor;
+mod agent;
 mod build;
 mod document;
 mod documents;
@@ -88,7 +89,13 @@ pub(crate) enum Msg {
 
 pub(crate) type OnActor = Box<dyn FnOnce(&mut actor::Actor) + Send>;
 
-pub(crate) struct Reply(Option<(u64, std::sync::mpsc::Sender<Said>)>);
+pub(crate) struct Reply(Option<Asker>);
+
+/// Who a reply goes to: the app's listener, by the id it asked with, or a caller inside the process waiting on it.
+enum Asker {
+    Listener(u64, std::sync::mpsc::Sender<Said>),
+    Caller(oneshot::Sender<Result<Value, CoreError>>),
+}
 
 impl Reply {
     pub fn send(mut self, answer: Result<Value, CoreError>) {
@@ -96,9 +103,15 @@ impl Reply {
     }
 
     fn answer(&mut self, answer: Result<Value, CoreError>) {
-        if let Some((id, queue)) = self.0.take() {
-            let answer = answer.into();
-            let _ = queue.send(Said::Reply(Replied { id, answer }));
+        match self.0.take() {
+            Some(Asker::Listener(id, queue)) => {
+                let answer = answer.into();
+                let _ = queue.send(Said::Reply(Replied { id, answer }));
+            }
+            Some(Asker::Caller(caller)) => {
+                let _ = caller.send(answer);
+            }
+            None => {}
         }
     }
 }
@@ -232,12 +245,42 @@ impl Sessions {
         }
     }
 
+    /// Sends a request to an open session and answers with its reply, which doesn't reach the app's listener. A
+    /// session's events and sections still do, so the app shows what the request changed.
+    pub fn ask(
+        &self,
+        session: u64,
+        command: &str,
+        args: Value,
+    ) -> impl Future<Output = Result<Value, CoreError>> + Send + use<> {
+        let (caller, answer) = oneshot::channel();
+        let reply = Reply(Some(Asker::Caller(caller)));
+        match Session::parse(command, args) {
+            Ok(Session::OpenProject(_) | Session::CloseProject(_)) => {
+                reply.send(Err(CoreError::bad_request(messages::not_for_agents())));
+            }
+            Ok(request) => match lock(&self.open).get(&session) {
+                Some(open) => drop(open.tx.send(Msg::Command(request, reply))),
+                None => reply.send(Err(gone())),
+            },
+            Err(err) => reply.send(Err(err)),
+        }
+        async move { answer.await.unwrap_or_else(|_| Err(gone())) }
+    }
+
+    /// The sessions open now, by id.
+    pub fn open_sessions(&self) -> Vec<u64> {
+        let mut open: Vec<u64> = lock(&self.open).keys().copied().collect();
+        open.sort_unstable();
+        open
+    }
+
     pub fn refuse(&self, id: u64, error: CoreError) {
         self.reply(id).send(Err(error));
     }
 
     fn reply(&self, id: u64) -> Reply {
-        Reply(Some((id, self.hub.queue.clone())))
+        Reply(Some(Asker::Listener(id, self.hub.queue.clone())))
     }
 
     fn open(
@@ -302,7 +345,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_background_reply_answers_once_even_when_its_work_panics() {
         let (queue, replies) = channel();
-        let reply = |id| Pending::<u32>::new(Reply(Some((id, queue.clone()))));
+        let reply = |id| Pending::<u32>::new(Reply(Some(Asker::Listener(id, queue.clone()))));
         reply(1).spawn(|| Ok(42));
         reply(2).spawn(|| panic!("background work panics"));
         let mut answers = HashMap::new();
