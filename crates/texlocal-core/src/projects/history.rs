@@ -407,6 +407,12 @@ impl History {
     }
 }
 
+/// Keeps a new project's files as its first version, under a name.
+pub(crate) fn first_version(project: &Project, name: String) -> Result<(), CoreError> {
+    let history = History::at(project.history.clone());
+    history.take(project, Taken::Named(name)).map(drop)
+}
+
 fn changes(
     before: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,

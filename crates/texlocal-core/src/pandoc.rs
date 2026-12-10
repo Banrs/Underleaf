@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use tokio::process::Command;
 
 use crate::error::CoreError;
 use crate::messages;
-use crate::process;
+use crate::packages::said;
+use crate::process::{self, Processes};
 use crate::release;
 use crate::service::Service;
 use crate::tex::executable;
@@ -17,6 +19,7 @@ use crate::tex::executable;
 const RELEASE: &str = "https://api.github.com/repos/jgm/pandoc/releases/latest";
 const UNFINISHED: &str = ".texlocal-pandoc-";
 const PROBE: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct PandocStatus {
@@ -65,6 +68,26 @@ pub(crate) async fn found(service: &Service) -> Result<PandocStatus, CoreError> 
     }))
 }
 
+pub(crate) fn command(pandoc: &PandocStatus, path_env: &str) -> Command {
+    process::tool(Path::new(&pandoc.path), path_env)
+}
+
+/// Runs Pandoc for at most two minutes, giving its exit code and what it said.
+pub(crate) async fn run(
+    processes: &Processes,
+    owner: Option<u64>,
+    command: Command,
+) -> Result<(i32, String), CoreError> {
+    match process::run(processes, owner, command, Some(TIMEOUT)).await? {
+        (.., true) => Err(CoreError::unavailable(messages::pandoc_timed_out())),
+        (code, said, false) => Ok((code, said)),
+    }
+}
+
+pub(crate) fn failed(said: &str) -> CoreError {
+    CoreError::internal(messages::pandoc_failed(self::said(said)))
+}
+
 /// Downloads the latest Pandoc into TeXLocal's own folder, over the one there before.
 pub(crate) async fn install(service: &Service) -> Result<PandocStatus, CoreError> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -111,7 +134,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::process::Processes;
 
     #[test]
     fn the_download_for_each_system_and_processor_is_chosen_from_the_release() {

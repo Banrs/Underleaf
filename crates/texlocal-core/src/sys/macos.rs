@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use objc2_core_foundation::{CFMutableData, CFString, CFURL, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -15,8 +16,9 @@ use objc2_image_io::CGImageDestination;
 use crate::atomic::Flush;
 use crate::error::CoreError;
 use crate::messages;
+use crate::packages::said;
 use crate::pageimage::{Drawn, Fit};
-use crate::process::Processes;
+use crate::process::{self, Processes};
 
 pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
     let failed = |said: String| CoreError::internal(messages::trash_failed(said));
@@ -107,6 +109,27 @@ fn render_now(
         return Err(failed());
     }
     Ok((data.to_vec(), size, fit))
+}
+
+/// Converts an old Word document to `.docx` with macOS's own textutil.
+pub(crate) async fn docx_from_doc(
+    processes: &Processes,
+    doc: &Path,
+    docx: &Path,
+    path_env: &str,
+) -> Result<(), CoreError> {
+    let mut textutil = process::tool(Path::new("/usr/bin/textutil"), path_env);
+    textutil
+        .args(["-convert", "docx", "-output"])
+        .arg(docx)
+        .arg(doc);
+    let timeout = Some(Duration::from_secs(120));
+    match process::run(processes, None, textutil, timeout).await? {
+        (0, _, false) => Ok(()),
+        (_, out, _) => Err(CoreError::bad_request(messages::doc_unconverted(said(
+            &out,
+        )))),
+    }
 }
 
 pub(crate) fn flush(file: &File, flush: Flush) -> io::Result<()> {

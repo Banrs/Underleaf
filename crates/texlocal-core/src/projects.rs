@@ -18,7 +18,7 @@ pub(crate) const MAX_FILES: usize = 20_000;
 
 pub use files::{RenameResult, create_free, rename_entry};
 pub(crate) use files::{copy_paths, inside, untrash, write_creating};
-pub(crate) use history::{History, Job, Reason, Snapshot, Taken, put_back};
+pub(crate) use history::{History, Job, Reason, Snapshot, Taken, first_version, put_back};
 pub use library::{
     ProjectInfo, create_project, free_project_name, list_projects, put_back_project,
     rename_project, trash_project,

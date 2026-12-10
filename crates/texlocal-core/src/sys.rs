@@ -17,11 +17,11 @@ mod macos;
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{
-    copy_xattrs, flush, in_trash, put_back, rename_exclusive, render_page, trash,
+    copy_xattrs, docx_from_doc, flush, in_trash, put_back, rename_exclusive, render_page, trash,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    copy_xattrs, flush, in_trash, put_back, rename_exclusive, render_page, trash,
+    copy_xattrs, docx_from_doc, flush, in_trash, put_back, rename_exclusive, render_page, trash,
 };
 
 pub(crate) struct Group(u32);

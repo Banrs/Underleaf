@@ -49,7 +49,7 @@ import and any later reader give the same LaTeX.
 
 - **Paste as LaTeX** (built). Rich text from Word, a web page or Google Docs pastes as LaTeX, with emphasis, lists, links,
   tables and headings kept, the way a spreadsheet already pastes as a table. Plain ⌘V stays plain text.
-- **Import.** Any document Pandoc reads opens as a new project: Word (`.docx`), OpenDocument (`.odt`), RTF, HTML,
+- **Import** (core built; the app's part is in `docs/mac-round.md`). Any document Pandoc reads opens as a new project: Word (`.docx`), OpenDocument (`.odt`), RTF, HTML,
   Markdown, Jupyter notebooks, Typst, EPUB and some forty formats in all. An old `.doc` is turned into `.docx` first by
   macOS's `textutil`. Google Docs and Pages come in through their Word export.
   - TeXLocal runs Pandoc for its document tree and writes the LaTeX itself, so it has no code per format. Pandoc is

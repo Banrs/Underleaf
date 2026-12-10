@@ -33,3 +33,9 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   and plain text each puts on the pasteboard, and that the emphasis, lists, links and tables come in. The item is
   enabled with anything on the pasteboard in an editable LaTeX file and not otherwise, and a paste is one undo step,
   Paste as LaTeX.
+- Import (roadmap step 2, core built): Open takes the formats Pandoc reads as well as folders, `.tex` and `.zip`, and
+  sends `ImportDocument`; `.tex` still opens where it is. When it answers that Pandoc is missing, offer
+  `InstallPandoc` (as TinyTeX is offered) and try again; `CheckPandoc` says whether one is found. After an import,
+  show the left-out list (`leftOut`: what and how many) with the new project. An old `.doc` goes through textutil in
+  the core: check it on a real `.doc`. Acceptance: a real Word file with equations, footnotes, images and Zotero
+  citations imports, compiles, and lists what it left out.

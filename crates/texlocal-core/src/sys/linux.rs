@@ -151,6 +151,16 @@ fn page_size(said: &str, page: u32) -> Option<(f64, f64)> {
     }
 }
 
+/// An old Word document is converted by macOS's textutil, which Linux hasn't.
+pub(crate) async fn docx_from_doc(
+    _processes: &Processes,
+    _doc: &Path,
+    _docx: &Path,
+    _path_env: &str,
+) -> Result<(), CoreError> {
+    Err(CoreError::bad_request(messages::doc_needs_mac()))
+}
+
 pub(crate) fn put_back(trashed: &Path, to: &Path) -> io::Result<()> {
     rename_exclusive(trashed, to)?;
     let trash = trashed.parent().and_then(Path::parent);

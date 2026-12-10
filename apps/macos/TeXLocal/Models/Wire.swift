@@ -729,6 +729,13 @@ nonisolated enum ImportConflict: String, Encodable, CaseIterable, Hashable, Send
     case replace, keepBoth
 }
 
+nonisolated struct ImportDocument: LibraryRequest {
+    typealias Reply = ImportedDocument
+    static let command = "ImportDocument"
+
+    var path: String
+}
+
 nonisolated struct ImportFiles: SessionRequest {
     typealias Reply = Imported
     static let command = "ImportFiles"
@@ -741,6 +748,11 @@ nonisolated struct ImportFiles: SessionRequest {
 nonisolated struct Imported: Decodable, Hashable, Sendable {
     var existing: [Clash]
     var paths: [String]
+}
+
+nonisolated struct ImportedDocument: Decodable, Hashable, Sendable {
+    var project: ProjectInfo
+    var leftOut: [LeftOut]
 }
 
 nonisolated struct IncludeGraphics: SyntaxRequest {
@@ -853,6 +865,11 @@ nonisolated struct LastBuild: Decodable, Hashable, Sendable {
     var errors: Int
     var warnings: Int
     var badBoxes: Int
+}
+
+nonisolated struct LeftOut: Decodable, Hashable, Sendable {
+    var what: Message
+    var count: Int
 }
 
 nonisolated enum LibrarySection: Decodable, Hashable, Sendable {
@@ -1227,6 +1244,17 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noTinytexTlmgr = "no_tinytex_tlmgr"
     case noPandoc = "no_pandoc"
     case oldPandocInstalled = "old_pandoc_installed"
+    case pandocTimedOut = "pandoc_timed_out"
+    case pandocFailed = "pandoc_failed"
+    case notADocument = "not_a_document"
+    case latexAlready = "latex_already"
+    case documentTooLarge = "document_too_large"
+    case docNeedsMac = "doc_needs_mac"
+    case docUnconverted = "doc_unconverted"
+    case trackedChanges = "tracked_changes"
+    case comments
+    case textBoxes = "text_boxes"
+    case importedFrom = "imported_from"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"

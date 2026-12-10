@@ -2,6 +2,7 @@ pub mod agents;
 mod atomic;
 mod citations;
 mod compile;
+mod convert;
 mod error;
 mod events;
 mod import;

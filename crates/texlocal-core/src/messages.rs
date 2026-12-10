@@ -153,6 +153,17 @@ texlocal_latex::messages! {
     no_tinytex_tlmgr = "TinyTeX's package manager, tlmgr, wasn't found.";
     no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, which isn't installed. TeXLocal can install it.";
     old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";
+    pandoc_timed_out = "Pandoc took over two minutes, and was stopped.";
+    pandoc_failed(output) = "Pandoc couldn't convert it:\n{output}";
+    not_a_document(name) = "“{name}” isn’t a kind of document Pandoc reads, so it can’t be imported.";
+    latex_already(name) = "“{name}” is LaTeX already: open it rather than importing it.";
+    document_too_large(name) = "“{name}” is over 200 MB, more than a document to import holds.";
+    doc_needs_mac = "An old Word document (.doc) is converted by macOS’s textutil, so it imports only on a Mac. Save it as .docx in Word, then import that.";
+    doc_unconverted(output) = "The .doc couldn’t be converted to .docx:\n{output}";
+    tracked_changes = "Tracked changes, taken as accepted";
+    comments = "Comments";
+    text_boxes = "Text boxes";
+    imported_from(name) = "Imported from {name}";
 
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";

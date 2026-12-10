@@ -10,6 +10,7 @@ use texlocal_latex::templates::ProjectTemplate;
 use tokio::sync::oneshot;
 
 use crate::agents::{AgentAccess, AgentAnswer, Agents, AgentsState};
+use crate::convert::{self, ImportedDocument};
 use crate::events::{Log, LogLevel, Said, Sent};
 use crate::messages;
 use crate::pandoc::{self, PandocStatus};
@@ -79,6 +80,8 @@ requests! {
             = projects::restoration_project(service, &id),
         CreateProject { name: String, template: ProjectTemplate, engine: Option<Engine> } -> ProjectInfo
             = service.relisted(projects::create_project(service, &name, template, engine)),
+        ImportDocument { path: PathBuf } -> ImportedDocument
+            = service.relisted(convert::import(service, &path).await),
         DuplicateProject { id: String, name: String } -> ProjectInfo
             = service.relisted(import::duplicate_project(service, &id, &name)),
         FreeProjectName {} -> String = projects::free_project_name(&service.data_dir),
