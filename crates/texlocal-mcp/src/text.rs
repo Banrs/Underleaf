@@ -514,27 +514,29 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
             format!("Put back {} as version {id} has them.", and(&files))
         }
     };
-    let before = match change["version"].as_str() {
+    format!("{done}\n{}", before(change))
+}
+
+/// What undoes an agent's change: the version saved before it, or before the burst of edits it is part of.
+fn before(change: &Value) -> String {
+    match change["snapshot"].as_str() {
         Some(id) => format!("Version {id} holds the files as they were; restore_version undoes this."),
-        None => "It follows closely on this agent's earlier edits, so the version saved before the first of them \
-                 holds the files as they were then; restore_version with it undoes them all."
+        None => "Part of this agent's current burst of edits: the version saved before the first of them undoes \
+                 them all."
             .into(),
-    };
-    format!("{done}\n{before}")
+    }
 }
 
 pub(crate) fn reference(added: &Value) -> String {
     let (key, file) = (str(&added["key"]), str(&added["file"]));
-    if added["had"] == true {
-        format!("{file} has this reference already, as “{key}”: cite it with \\cite{{{key}}}.")
-    } else {
-        let added_it = format!("Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.");
-        match added["version"].as_str() {
-            Some(id) => format!(
-                "{added_it}\nVersion {id} holds {file} as it was; restore_version undoes this."
-            ),
-            None => added_it,
+    match &added["edits"] {
+        Value::Null => {
+            format!("{file} has this reference already, as “{key}”: cite it with \\cite{{{key}}}.")
         }
+        edits => format!(
+            "Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.\n{}",
+            before(edits)
+        ),
     }
 }
 
@@ -621,14 +623,7 @@ pub(crate) fn versions(list: Value, page: Paged) -> (String, Value) {
     let line = |version: &Value| {
         let changed = items(&version["changed"]);
         let mut files: Vec<String> = (changed.iter().take(FILES_NAMED))
-            .map(|file| {
-                let how = match str(&file["change"]) {
-                    "added" => "added",
-                    "deleted" => "deleted",
-                    _ => "changed",
-                };
-                format!("{how} {}", str(&file["path"]))
-            })
+            .map(|file| format!("{} {}", str(&file["change"]), str(&file["path"])))
             .collect();
         if changed.len() > FILES_NAMED {
             files.push(format!("{} more", changed.len() - FILES_NAMED));

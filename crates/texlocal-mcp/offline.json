@@ -9,7 +9,7 @@
       "title": "TeXLocal",
       "version": "0.2.0"
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes them, and History saves a version before an agent's edits, which `restore_version` puts back. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change."
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. If the person has turned shell escape on for the project, a build can run programs."
   },
   "discover": {
     "resultType": "complete",
@@ -23,7 +23,7 @@
     "capabilities": {
       "tools": {}
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes them, and History saves a version before an agent's edits, which `restore_version` puts back. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change.",
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. If the person has turned shell escape on for the project, a build can run programs.",
     "ttlMs": 0,
     "cacheScope": "private",
     "_meta": {
@@ -78,7 +78,7 @@
       },
       {
         "name": "read_file",
-        "description": "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its lines. Gives 400 lines unless asked for more, and at most 2000.",
+        "description": "Reads a text file of a project, numbering its lines. Gives 400 lines unless asked for more, and at most 2000.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -200,7 +200,7 @@
       },
       {
         "name": "search",
-        "description": "Finds text in the project's text files, unsaved edits included, as TeXLocal's Find in Project does.",
+        "description": "Finds text in the project's text files, as TeXLocal's Find in Project does.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -494,7 +494,7 @@
       },
       {
         "name": "write_file",
-        "description": "Writes a whole text file of a project: makes it, with any folders it needs, or replaces all it holds. A file open in the editor takes the new text as an edit that can be undone. To change part of a file, use `edit_file`.",
+        "description": "Writes a whole text file of a project: makes it, with any folders it needs, or replaces all it holds. To change part of a file, use `edit_file`.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -531,7 +531,7 @@
       },
       {
         "name": "edit_file",
-        "description": "Replaces text in a text file of a project: `old_text`, exactly as the file has it with unsaved edits, becomes `new_text`. Read the file first. Refused when `old_text` isn't there, or is there more than once and `replace_all` isn't set: then give more of the text around it, so that it is found once. A file open in the editor takes the change as an edit that can be undone.",
+        "description": "Replaces `old_text` (exactly as the file has it, unsaved edits included) with `new_text`. Refused unless it is found once, or `replace_all` is set.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -631,7 +631,7 @@
       },
       {
         "name": "replace_all",
-        "description": "Replaces every match of some text in the project's text files, unsaved edits included, as TeXLocal's Replace All does. `search` with the same query shows what it will change.",
+        "description": "Replaces every match of some text in the project's text files, as TeXLocal's Replace All does. `search` with the same query shows what it will change.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -852,7 +852,7 @@
       },
       {
         "name": "compare_version",
-        "description": "Compares a file as a version has it with the file as the editor has it now, unsaved edits included, line by line.",
+        "description": "Compares a file as a version has it with the file now, line by line.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -887,7 +887,7 @@
       },
       {
         "name": "save_version",
-        "description": "Saves the open documents, then the project's files as a version in History under a name. A version is saved before an agent's edits anyway; save one to mark a point to come back to.",
+        "description": "Saves the open documents, then the project's files as a version in History under a name, to mark a point to come back to.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [

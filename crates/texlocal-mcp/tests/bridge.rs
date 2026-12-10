@@ -353,7 +353,7 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
         said.ends_with(" holds the files as they were; restore_version undoes this."),
         "{said}"
     );
-    let version = written.structured_content.unwrap()["version"]
+    let version = written.structured_content.unwrap()["snapshot"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -369,7 +369,7 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
         |old: &str, new: &str| json!({ "path": "main.tex", "old_text": old, "new_text": new });
     let edited = ok(&call(&client, "edit_file", edit("{Intro}", "{Introduction}")).await);
     assert!(
-        edited.starts_with("Replaced 1 place in main.tex.\nIt follows closely"),
+        edited.starts_with("Replaced 1 place in main.tex.\nPart of this agent's current burst"),
         "{edited}"
     );
     let on_disk = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
@@ -422,12 +422,12 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
         std::fs::read_to_string(app.root.join("main.tex")).unwrap() == MAIN
     });
 
-    let shell = json!({ "engine": "xelatex", "shell_escape": true });
-    let shell = refused(&call(&client, "settings", shell).await);
-    assert!(
-        shell.starts_with("An agent can’t turn shell escape"),
-        "{shell}"
-    );
+    let Value::Object(shell) = json!({ "engine": "xelatex", "shell_escape": true }) else {
+        panic!()
+    };
+    let shell = CallToolRequestParams::new("settings").with_arguments(shell);
+    let shell = client.call_tool(shell).await;
+    assert!(shell.is_err(), "shell escape is no setting of an agent's");
     let engine = ok(&call(&client, "settings", json!({ "engine": "xelatex" })).await);
     assert_eq!(
         engine,
@@ -452,10 +452,21 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
     let outside = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(outside.path(), app.root.join("away")).unwrap();
     let out = json!({ "from": "figures/todo.tex", "to": "away/todo.tex" });
-    assert!(refused(&call(&client, "move", out).await).contains("leads out of the project"));
+    assert_eq!(
+        refused(&call(&client, "move", out).await),
+        "Path escapes project"
+    );
     let made = call(&client, "create_folder", json!({ "path": "away/new" })).await;
-    assert!(refused(&made).contains("leads out of the project"));
+    assert_eq!(refused(&made), "Path escapes project");
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    // Nor anything hidden.
+    let hidden = json!({ "path": ".git/config", "text": "[core]\n" });
+    let hidden = refused(&call(&client, "write_file", hidden).await);
+    assert_eq!(
+        hidden,
+        "“.git/config” isn’t among the project’s files, so an agent can’t write it."
+    );
+    assert!(!app.root.join(".git/config").exists());
     client.cancel().await.unwrap();
 }
 

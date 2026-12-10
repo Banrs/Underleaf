@@ -24,10 +24,11 @@ const INSTRUCTIONS: &str = "These tools work on the LaTeX projects open in TeXLo
 edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the \
 project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may \
 ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the \
-project: their edits go through TeXLocal, so a file open in the editor takes them, and History saves a version before \
-an agent's edits, which `restore_version` puts back. Editing the files on disk directly also works, and TeXLocal \
-keeps versions of changes made outside it. Read a file before editing it. `diagnostics` gives the last build's \
-errors and warnings and TeXLocal's own checks, which follow the sources as they change.";
+project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be \
+undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and \
+folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files \
+on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. \
+If the person has turned shell escape on for the project, a build can run programs.";
 
 /// What the helper says about the agent that started it.
 #[derive(Debug, Default, Deserialize)]
@@ -82,14 +83,6 @@ pub(crate) fn info() -> ServerConfig {
 
 fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
-}
-
-/// Whether a path made at `rel` stays in the project once the links on its way are followed.
-fn stays_inside(root: &Path, rel: &str) -> bool {
-    let root = real(root);
-    let mut path = root.join(rel);
-    while !path.exists() && path.pop() {}
-    real(&path).starts_with(&root)
 }
 
 // The arguments of each tool. Their doc comments are the descriptions the agent reads.
@@ -344,10 +337,9 @@ pub(crate) fn list() -> Vec<Tool> {
             "read_file",
             "Read a file",
             Does::Reads,
-            "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its \
-             lines. Gives 400 lines unless asked for more, and at most 2000.",
+            "Reads a text file of a project, numbering its lines. Gives 400 lines unless asked for more, and at most \
+             2000.",
         ),
-        // A build saves the open documents and runs the project's TeX, which can run programs with shell escape.
         tool::<Compile>(
             "compile",
             "Compile",
@@ -366,7 +358,7 @@ pub(crate) fn list() -> Vec<Tool> {
             "search",
             "Search",
             Does::Reads,
-            "Finds text in the project's text files, unsaved edits included, as TeXLocal's Find in Project does.",
+            "Finds text in the project's text files, as TeXLocal's Find in Project does.",
         ),
         tool::<Labels>(
             "labels",
@@ -412,18 +404,15 @@ pub(crate) fn list() -> Vec<Tool> {
             "write_file",
             "Write a file",
             Does::Overwrites,
-            "Writes a whole text file of a project: makes it, with any folders it needs, or replaces all it holds. A \
-             file open in the editor takes the new text as an edit that can be undone. To change part of a file, use \
-             `edit_file`.",
+            "Writes a whole text file of a project: makes it, with any folders it needs, or replaces all it holds. To \
+             change part of a file, use `edit_file`.",
         ),
         tool::<EditFile>(
             "edit_file",
             "Edit a file",
             Does::Overwrites,
-            "Replaces text in a text file of a project: `old_text`, exactly as the file has it with unsaved edits, \
-             becomes `new_text`. Read the file first. Refused when `old_text` isn't there, or is there more than once \
-             and `replace_all` isn't set: then give more of the text around it, so that it is found once. A file open \
-             in the editor takes the change as an edit that can be undone.",
+            "Replaces `old_text` (exactly as the file has it, unsaved edits included) with `new_text`. Refused \
+             unless it is found once, or `replace_all` is set.",
         ),
         tool::<RenameSymbol>(
             "rename_symbol",
@@ -437,8 +426,7 @@ pub(crate) fn list() -> Vec<Tool> {
             "replace_all",
             "Replace all",
             Does::Overwrites,
-            "Replaces every match of some text in the project's text files, unsaved edits included, as TeXLocal's \
-             Replace All does. `search` with the same query shows what it will change.",
+            "Replaces every match of some text in the project's text files, as TeXLocal's Replace All does. `search` with the same query shows what it will change.",
         ),
         tool::<AddReference>(
             "add_reference",
@@ -484,15 +472,14 @@ pub(crate) fn list() -> Vec<Tool> {
             "compare_version",
             "Compare with a version",
             Does::Reads,
-            "Compares a file as a version has it with the file as the editor has it now, unsaved edits included, \
-             line by line.",
+            "Compares a file as a version has it with the file now, line by line.",
         ),
         tool::<SaveVersion>(
             "save_version",
             "Save a version",
             Does::Adds,
-            "Saves the open documents, then the project's files as a version in History under a name. A version is \
-             saved before an agent's edits anyway; save one to mark a point to come back to.",
+            "Saves the open documents, then the project's files as a version in History under a name, to mark a \
+             point to come back to.",
         ),
         tool::<RestoreVersion>(
             "restore_version",
@@ -651,8 +638,6 @@ impl Tools {
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Answer {
-        // Where a call makes a file or folder, checked once the project is known.
-        let mut made_at: Option<String> = None;
         let (project, ask) = match request.name.as_ref() {
             "projects" => {
                 args::<NoArgs>(request)?;
@@ -787,35 +772,30 @@ impl Tools {
             }
             "move" => {
                 let a: Move = args(request)?;
-                made_at = Some(a.to.clone());
                 let input = json!({ "from": a.from, "to": a.to });
-                (
-                    a.project,
-                    Ask::Unless("Rename", input, Box::new(|v| (text::moved(&v), v))),
-                )
+                let show = unless_unsaved(|v| (text::moved(&v), v));
+                (a.project, Ask::Session("AgentMove", input, show))
             }
             "create_folder" => {
                 let a: OnPath = args(request)?;
                 let path = a.path.trim_matches('/').to_owned();
-                made_at = Some(path.clone());
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
-                let input = json!({ "folder": folder, "name": name, "dir": true });
+                let input = json!({ "path": path });
                 let show = move |v: Value| {
                     let made = v.as_str().unwrap_or_default();
                     (text::folder_made(&path, made), json!({ "path": made }))
                 };
-                ask(a.project, "CreateEntry", input, show)
+                ask(a.project, "AgentCreateFolder", input, show)
             }
             "trash" => {
                 let a: OnPath = args(request)?;
                 let input = json!({ "path": a.path });
-                let show = move |v: Value| {
+                let show = unless_unsaved(move |v| {
                     (
                         text::trashed(&a.path),
                         json!({ "path": a.path, "trashed": v }),
                     )
-                };
-                (a.project, Ask::Unless("Trash", input, Box::new(show)))
+                });
+                (a.project, Ask::Session("AgentTrash", input, show))
             }
             "versions" => {
                 let a: Page = args(request)?;
@@ -848,9 +828,6 @@ impl Tools {
                 })
             }
             "settings" => {
-                if let Some(refused) = unsafe_setting(request) {
-                    return Err(refused.into());
-                }
                 let a: Settings = args(request)?;
                 let mut patch = serde_json::Map::new();
                 if let Some(main_file) = a.main_file {
@@ -894,15 +871,8 @@ impl Tools {
         };
         let (project, note) = self.on(project).await?;
         let session = project.session;
-        if let Some(to) = made_at.filter(|to| !stays_inside(&project.root, to)) {
-            return Err(format!("“{to}” leads out of the project through a link.").into());
-        }
         let (text, value) = match ask {
-            Ask::Session(command, input, show) => show(self.ask(session, command, input).await?),
-            Ask::Unless(command, input, show) => match self.ask(session, command, input).await? {
-                Value::Null => return Err(text::UNSAVED.to_owned().into()),
-                answer => show(answer),
-            },
+            Ask::Session(command, input, show) => show(self.ask(session, command, input).await?)?,
             Ask::Compile(wait) => self.compile(session, wait, context).await?,
             Ask::Settings(patch) => {
                 self.ask(session, "SetSettings", json!({ "patch": patch }))
@@ -953,31 +923,15 @@ impl Tools {
     }
 }
 
-type Show = Box<dyn FnOnce(Value) -> (String, Value) + Send>;
+/// How a session's answer reads, or why it refuses the call.
+type Show = Box<dyn FnOnce(Value) -> Answer + Send>;
 
 /// What a call asks its project's session, once the agent is let in, and how the answer reads.
 enum Ask {
     Session(&'static str, Value, Show),
-    /// A request that answers nothing when the editor has edits it couldn't save first, which refuses the call.
-    Unless(&'static str, Value, Show),
     Compile(Duration),
     /// Changes the settings, then gives them as they are now.
     Settings(Value),
-}
-
-/// A refusal of any setting but the ones an agent may change, shell escape above all: it lets TeX run programs, so
-/// only the person turns it on.
-fn unsafe_setting(request: &CallToolRequestParams) -> Option<String> {
-    let given = request.arguments.as_ref()?;
-    let shell = given.keys().any(|key| {
-        let key = key.to_ascii_lowercase().replace(['_', '-'], "");
-        key.contains("shell") || key.contains("escape")
-    });
-    shell.then(|| {
-        "An agent can’t turn shell escape on or off: it lets TeX run programs, so only the person using TeXLocal \
-         chooses it, in the project’s settings. Ask them if the project needs it."
-            .to_owned()
-    })
 }
 
 fn ask(
@@ -986,7 +940,18 @@ fn ask(
     input: Value,
     show: impl FnOnce(Value) -> (String, Value) + Send + 'static,
 ) -> (Option<String>, Ask) {
-    (project, Ask::Session(command, input, Box::new(show)))
+    (
+        project,
+        Ask::Session(command, input, Box::new(move |v| Ok(show(v)))),
+    )
+}
+
+/// Refuses a move or a trash that the session answers with nothing: the editor had edits it couldn't save first.
+fn unless_unsaved(show: impl FnOnce(Value) -> (String, Value) + Send + 'static) -> Show {
+    Box::new(|answer| match answer {
+        Value::Null => Err(text::UNSAVED.to_owned().into()),
+        answer => Ok(show(answer)),
+    })
 }
 
 impl ServerHandler for Tools {
