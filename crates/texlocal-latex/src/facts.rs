@@ -141,11 +141,29 @@ enum Folder {
 }
 
 impl Input {
+    /// The file an input command names, read from after the command's name, and where the command ends.
+    pub(crate) fn read(text: &Text, command: &str, name_end: usize) -> Option<(Self, usize)> {
+        let (name, folder, at, end) = input(&text.units, command, name_end)?;
+        let place = Place::of(text, at);
+        let input = Self {
+            before: 0,
+            name,
+            folder,
+            place,
+        };
+        Some((input, end))
+    }
+
+    /// Whether `\import` or `\subimport` brings it in, from a folder of its own.
+    pub(crate) fn imported(&self) -> bool {
+        !matches!(self.folder, Folder::Inherited)
+    }
+
     pub(crate) fn resolve(
         &self,
         file: &str,
         within: &str,
-        found: impl Fn(&str) -> Option<String>,
+        mut found: impl FnMut(&str) -> Option<String>,
     ) -> Option<(String, String)> {
         let parent = file.rsplit_once('/').map_or("", |(parent, _)| parent);
         let folder = match &self.folder {
@@ -311,13 +329,9 @@ impl Visit for Reader<'_> {
                 self.defined.environments.extend(environment);
             }
             "input" | "include" | "subfile" | "import" | "subimport" => {
-                if let Some((name, folder, at)) = input(&text.units, name, name_end) {
-                    facts.inputs.push(Input {
-                        before: facts.headings.len(),
-                        name,
-                        folder,
-                        place: Place::of(text, at),
-                    });
+                if let Some((input, _)) = Input::read(text, name, name_end) {
+                    let before = facts.headings.len();
+                    facts.inputs.push(Input { before, ..input });
                 }
             }
             _ => match headings::LEVELS.iter().position(|l| l.0 == name) {
@@ -484,14 +498,14 @@ fn after_line(text: &Text, name_end: usize) -> Place {
     Place::of(text, end..end)
 }
 
-fn joined(folder: &str, name: &str) -> String {
+pub(crate) fn joined(folder: &str, name: &str) -> String {
     match folder.trim_end_matches('/') {
         "" => name.to_owned(),
         folder => format!("{folder}/{name}"),
     }
 }
 
-fn listed(units: &[u16], name_end: usize, list: bool) -> Vec<Range<usize>> {
+pub(crate) fn listed(units: &[u16], name_end: usize, list: bool) -> Vec<Range<usize>> {
     let blank = |&&u: &&u16| scan::tex_space(u) || is(u, '\n');
     let mut names = Vec::new();
     let (_, closed) = scan::arguments(units, name_end, |piece, braced| {
@@ -512,15 +526,21 @@ fn listed(units: &[u16], name_end: usize, list: bool) -> Vec<Range<usize>> {
     if closed { names } else { Vec::new() }
 }
 
-fn input(units: &[u16], command: &str, name_end: usize) -> Option<(String, Folder, Range<usize>)> {
-    let (name, folder, at) = match (command, braced(units, name_end)) {
-        ("input" | "include" | "subfile", (Some((name, at)), _)) => (name, Folder::Inherited, at),
+fn input(
+    units: &[u16],
+    command: &str,
+    name_end: usize,
+) -> Option<(String, Folder, Range<usize>, usize)> {
+    let (name, folder, at, end) = match (command, braced(units, name_end)) {
+        ("input" | "include" | "subfile", (Some((name, at)), stop)) => {
+            (name, Folder::Inherited, at, stop)
+        }
         ("input", (None, stop)) => {
             let name: String = char::decode_utf16(units[stop..].iter().copied())
                 .map_while(|c| c.ok().filter(|c| !"{}\\% \t\r\n".contains(*c)))
                 .collect();
             let end = stop + utf16::len(&name);
-            (name, Folder::Inherited, stop..end)
+            (name, Folder::Inherited, stop..end, end)
         }
         ("import" | "subimport", (Some((folder, _)), stop)) => {
             let folder = folder.trim().to_owned();
@@ -528,12 +548,14 @@ fn input(units: &[u16], command: &str, name_end: usize) -> Option<(String, Folde
                 "import" => Folder::Import(folder),
                 _ => Folder::Sub(folder),
             };
-            let (name, at) = braced(units, stop).0?;
-            (name, folder, at)
+            let (Some((name, at)), end) = braced(units, stop) else {
+                return None;
+            };
+            (name, folder, at, end)
         }
         _ => return None,
     };
-    Some((name.trim().to_owned(), folder, at))
+    Some((name.trim().to_owned(), folder, at, end))
 }
 
 pub(crate) struct Slip {

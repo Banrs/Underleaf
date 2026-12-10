@@ -10,6 +10,7 @@ pub mod project;
 pub mod protocol;
 pub mod rich;
 pub mod search;
+pub mod submission;
 pub mod synctex;
 pub mod syntax;
 pub mod templates;

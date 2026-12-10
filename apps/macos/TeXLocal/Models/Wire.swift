@@ -1279,6 +1279,12 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case keyUnlikeMost = "key_unlike_most"
     case neverCited = "never_cited"
     case notSameWork = "not_same_work"
+    case authorsNamed = "authors_named"
+    case thanksNote = "thanks_note"
+    case whereAuthorsAre = "where_authors_are"
+    case acknowledgements
+    case pdfAuthor = "pdf_author"
+    case homeFolder = "home_folder"
     case unreadableTree = "unreadable_tree"
     case oldPandoc = "old_pandoc"
     case raw

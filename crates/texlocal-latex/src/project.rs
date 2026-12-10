@@ -127,7 +127,7 @@ pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis
     }
 }
 
-const INPUT_DEPTH: usize = 15;
+pub(crate) const INPUT_DEPTH: usize = 15;
 
 fn literal(name: &str) -> bool {
     !name.is_empty() && !name.contains(['\\', '#'])

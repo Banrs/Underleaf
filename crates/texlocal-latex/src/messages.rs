@@ -54,6 +54,13 @@ crate::messages! {
     never_cited(key) = "“{key}” is never cited.";
     not_same_work(remove, keep) = "“{remove}” and “{keep}” aren’t the same work, so nothing was merged. Tidy the bibliography again to see what it proposes now.";
 
+    authors_named = r"\author names the authors. For an anonymous submission, write what the journal asks for instead, such as “Anonymous”.";
+    thanks_note = r"\thanks adds a note, which usually says who the authors are, who paid or who helped.";
+    where_authors_are(command) = r"\{command} says where the authors are or how to reach them.";
+    acknowledgements = "Acknowledgements say who helped and who paid, which tells who the authors are. Journals ask for them to be left out until the paper is accepted.";
+    pdf_author = "pdfauthor puts the authors’ names in the PDF’s properties, which reviewers can see.";
+    home_folder(path) = "{path} names a home folder, whose name is usually its owner’s.";
+
     unreadable_tree(error) = "Pandoc’s reading of the document couldn’t be understood: {error}";
     old_pandoc(version) = "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version {version}.";
     raw(format) = "Raw {format}";
