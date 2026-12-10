@@ -233,7 +233,9 @@ impl SettingsPatch {
 pub(crate) struct AppSettings {
     pub tex_dir: Option<PathBuf>,
     pub texpresso_dir: Option<PathBuf>,
+    #[serde(skip_serializing_if = "AgentAccess::is_never")]
     pub agent_access: AgentAccess,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agent_grants: Vec<AgentGrant>,
     #[serde(flatten)]
     rest: Map<String, Value>,

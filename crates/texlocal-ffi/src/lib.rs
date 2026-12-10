@@ -62,10 +62,11 @@ pub unsafe extern "C" fn tl_open(
         let listen = Box::new(move |said: String| callback.send(said));
         let sessions = {
             let _entered = runtime.enter();
-            Arc::new(Sessions::new(
-                Arc::new(Service::new(dir, state, helpers)),
-                listen,
-            ))
+            let agents = texlocal_mcp::folder(&state);
+            let service = Arc::new(Service::new(dir, state, helpers));
+            let sessions = Arc::new(Sessions::new(service, listen));
+            texlocal_mcp::start(Arc::clone(&sessions), agents);
+            sessions
         };
         sessions.log_panics();
         Some(Box::new(TlHandle { runtime, sessions }))

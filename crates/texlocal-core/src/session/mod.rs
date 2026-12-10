@@ -218,6 +218,10 @@ impl Sessions {
         }
     }
 
+    pub fn service(&self) -> &Arc<Service> {
+        &self.service
+    }
+
     pub fn log_panics(&self) {
         self.hub.log_panics();
     }

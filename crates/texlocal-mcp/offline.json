@@ -1,0 +1,506 @@
+{
+  "initialize": {
+    "protocolVersion": "2025-11-25",
+    "capabilities": {
+      "tools": {}
+    },
+    "serverInfo": {
+      "name": "texlocal",
+      "title": "TeXLocal",
+      "version": "0.2.0"
+    },
+    "instructions": "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. The tools only read: edit the files as usual, and TeXLocal sees the change. `compile` saves the open documents and builds the PDF; `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change."
+  },
+  "discover": {
+    "resultType": "complete",
+    "supportedVersions": [
+      "2024-11-05",
+      "2025-03-26",
+      "2025-06-18",
+      "2025-11-25",
+      "2026-07-28"
+    ],
+    "capabilities": {
+      "tools": {}
+    },
+    "instructions": "These tools read the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. The tools only read: edit the files as usual, and TeXLocal sees the change. `compile` saves the open documents and builds the PDF; `diagnostics` gives the last build's errors and warnings and TeXLocal's own checks, which follow the sources as they change.",
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "texlocal",
+        "title": "TeXLocal",
+        "version": "0.2.0"
+      }
+    }
+  },
+  "tools": {
+    "resultType": "complete",
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "tools": [
+      {
+        "name": "projects",
+        "description": "Lists the projects open in TeXLocal, with their folders, and which one the tools use when no project is named.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "annotations": {
+          "title": "Open projects",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "project",
+        "description": "Describes a project: its main file, engine and settings, its files, its PDF, how its last build went, and which files are open in the editor with unsaved edits.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Project",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "read_file",
+        "description": "Reads a text file of a project as TeXLocal's editor has it, with edits not yet saved, numbering its lines. Gives at most 400 lines at once.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The file, relative to the project's folder, such as `chapters/intro.tex`.",
+              "type": "string"
+            },
+            "from": {
+              "description": "The first line to read, from 1. Defaults to 1.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "to": {
+              "description": "The last line to read. Defaults to 400 lines on from `from`.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Read a file",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "compile",
+        "description": "Saves the project's open documents, builds its PDF as TeXLocal does, waits for the build, and gives its errors, warnings and bad boxes. If a build is going already, waits for that one.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wait_seconds": {
+              "description": "How many seconds to wait for the build, from 1 to 600; 50 if left out. A build still going then carries on,\nand `diagnostics` shows how it ended.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Compile",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "diagnostics",
+        "description": "Gives the errors, warnings and bad boxes of the project's last build, with TeXLocal's own checks, such as undefined references and citations, which follow the sources as they change.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the results to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many results to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Diagnostics",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "search",
+        "description": "Finds text in the project's text files, unsaved edits included, as TeXLocal's Find in Project does.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "query"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "The text to find, taken literally.",
+              "type": "string"
+            },
+            "match_case": {
+              "description": "Whether upper and lower case must match. Defaults to false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "whole_word": {
+              "description": "Whether to match whole words only. Defaults to false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the matches to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many matches to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Search",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "labels",
+        "description": "Lists the project's labels with where each is defined and where it is referred to, including references to labels never defined.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "One label to look up. Leave it out for every label.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the labels to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many labels to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Labels",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "citations",
+        "description": "Lists the project's bibliography keys with each entry's authors, year and title, where it is defined and where it is cited, including citations of keys no bibliography defines.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "description": "One citation key to look up. Leave it out for every key.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the keys to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many keys to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Citations",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "outline",
+        "description": "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Outline",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "pdf_location",
+        "description": "Finds where a source line is typeset in the PDF, through SyncTeX: its page and its place there in points from the page's top-left corner. Needs a build.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "file",
+            "line"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "file": {
+              "description": "The source file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "The line in it, from 1.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Find in PDF",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "source_location",
+        "description": "Finds the source line typeset at a place on a PDF page, through SyncTeX, in points from the page's top-left corner. Needs a build.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "page",
+            "x",
+            "y"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "description": "The PDF page, from 1.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "x": {
+              "description": "Points from the page's left edge.",
+              "type": "number",
+              "format": "double"
+            },
+            "y": {
+              "description": "Points from the page's top edge.",
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Find in source",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "page_lines",
+        "description": "Gives the source lines a PDF page is typeset from, by file, through SyncTeX. Needs a build.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "page"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "description": "The PDF page, from 1.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Lines on a page",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      }
+    ]
+  },
+  "closed": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "TeXLocal isn’t open, or it doesn’t let agents in. Ask the person using this Mac to open TeXLocal and choose who may use it in TeXLocal › Settings › Agents, then try again."
+      }
+    ],
+    "isError": true
+  }
+}

@@ -215,7 +215,11 @@ async fn an_agent_is_asked_about_once_per_folder_and_a_lasting_answer_is_kept() 
 
     let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
     let settings: Value = serde_json::from_str(&settings).unwrap();
-    assert_eq!(settings["agentAccess"], "never");
+    assert_eq!(
+        settings.get("agentAccess"),
+        None,
+        "never is the default, so it isn't kept"
+    );
     assert_eq!(
         settings["agentGrants"],
         json!([{ "program": "claude", "folder": root, "until": null }])
@@ -256,6 +260,6 @@ async fn an_answer_for_a_day_lets_the_program_in_and_dont_allow_keeps_nothing() 
     let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"],
-        json!([])
+        Value::Null
     );
 }

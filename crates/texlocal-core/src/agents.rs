@@ -29,6 +29,12 @@ pub enum AgentAccess {
     Always,
 }
 
+impl AgentAccess {
+    pub(crate) fn is_never(&self) -> bool {
+        *self == Self::Never
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentAnswer {
