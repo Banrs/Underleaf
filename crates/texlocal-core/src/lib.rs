@@ -6,6 +6,7 @@ mod compile;
 mod convert;
 mod error;
 mod events;
+mod git;
 mod import;
 pub mod messages;
 mod packages;

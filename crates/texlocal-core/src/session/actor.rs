@@ -34,6 +34,7 @@ use crate::CoreError;
 use crate::changes::ChangesMade;
 use crate::convert::ExportedDocument;
 use crate::events::{Event, Said, Sent, SessionEvent};
+use crate::git::GitState;
 use crate::import::{ImportConflict, Imported};
 use crate::messages;
 use crate::pageimage::{Region, RenderedPage};
@@ -88,6 +89,25 @@ requests! {
         RestoreVersion { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
             => actor.history_restore(id, paths, false, pending),
         ChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.changes_pdf(from, to, true, pending),
+        GitStatus {} -> GitState => actor.git(|git| async move { git.status().await }, pending),
+        GitDiff { path: RelPath, staged: bool } -> Vec<DiffLine>
+            => actor.git(move |git| async move { git.diff(&path.0, staged).await }, pending),
+        GitStage { paths: Vec<RelPath> } -> GitState
+            => actor.git(move |git| async move { git.stage(&paths).await }, pending),
+        GitUnstage { paths: Vec<RelPath> } -> GitState
+            => actor.git(move |git| async move { git.unstage(&paths).await }, pending),
+        GitDiscard { paths: Vec<RelPath> } -> GitState => actor.git_changing(
+            Reason::Discard,
+            move |git| async move { git.discard(&paths).await },
+            pending,
+        ),
+        GitCommit { message: String } -> String
+            => actor.git(move |git| async move { git.commit(&message).await }, pending),
+        GitInit {} -> GitState => actor.git(|git| async move { git.init().await }, pending),
+        GitPull {} -> GitState => actor.git_changing(Reason::Pull, |git| async move { git.pull().await }, pending),
+        GitPush {} -> () => actor.git(|git| async move { git.push().await }, pending),
+        GitAbortMerge {} -> GitState
+            => actor.git_changing(Reason::AbortMerge, |git| async move { git.abort_merge().await }, pending),
         Rename { from: RelPath, to: String } -> Option<RenameResult> = actor.rename(&from.0, &to),
         CreateEntry { folder: String, name: String, dir: bool } -> String = actor.create_entry(&folder, &name, dir),
         SetSettings { patch: SettingsPatch } -> () = actor.set_settings(&patch, true),
@@ -161,7 +181,8 @@ requests! {
 
 impl Session {
     /// Refuses what an agent may not ask for: to open or close a project, to turn shell escape on, by a setting or by
-    /// the fix a build offers (`AgentApplyFix` applies the others), or to read the person's Zotero library.
+    /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, or to read the
+    /// person's Zotero library.
     pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
         match self {
             Self::OpenProject(_) | Self::CloseProject(_) => {
@@ -173,6 +194,18 @@ impl Session {
             Self::SetSettings(SetSettings { patch }) if patch.shell_escape.is_some() => Some(
                 CoreError::bad_request(messages::shell_escape_not_for_agents()),
             ),
+            Self::GitStatus(_)
+            | Self::GitDiff(_)
+            | Self::GitStage(_)
+            | Self::GitUnstage(_)
+            | Self::GitDiscard(_)
+            | Self::GitCommit(_)
+            | Self::GitInit(_)
+            | Self::GitPull(_)
+            | Self::GitPush(_)
+            | Self::GitAbortMerge(_) => {
+                Some(CoreError::bad_request(messages::git_not_for_agents()))
+            }
             Self::FindInZotero(_) => {
                 Some(CoreError::bad_request(messages::zotero_not_for_agents()))
             }

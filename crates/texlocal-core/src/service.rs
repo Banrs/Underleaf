@@ -22,7 +22,7 @@ use crate::protocol::requests;
 use crate::settings::{AppSettings, Engine};
 use crate::tex::{self, TexStatus};
 use crate::texpresso;
-use crate::{CoreError, import, lock, tinytex};
+use crate::{CoreError, git, import, lock, tinytex};
 
 pub struct Service {
     pub(crate) data_dir: PathBuf,
@@ -38,6 +38,7 @@ pub struct Service {
     sent: Mutex<Sent<LibrarySection>>,
     pub(crate) agents: Agents,
     zotero_port: AtomicU16,
+    git_config: OnceLock<PathBuf>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -84,6 +85,8 @@ requests! {
             = service.relisted(projects::create_project(service, &name, template, engine)),
         ImportDocument { path: PathBuf } -> ImportedDocument
             = service.relisted(convert::import(service, &path).await),
+        CloneProject { url: String, name: Option<String> } -> ProjectInfo
+            = service.relisted(git::clone(service, &url, name).await),
         DuplicateProject { id: String, name: String } -> ProjectInfo
             = service.relisted(import::duplicate_project(service, &id, &name)),
         FreeProjectName {} -> String = projects::free_project_name(&service.data_dir),
@@ -130,12 +133,22 @@ impl Service {
             sent: Mutex::default(),
             agents,
             zotero_port: AtomicU16::new(23119),
+            git_config: OnceLock::new(),
         }
     }
 
     /// Asks Zotero at another port of the loopback, where a test's server stands in for it.
     pub fn ask_zotero_at(&self, port: u16) {
         self.zotero_port.store(port, Ordering::Relaxed);
+    }
+
+    /// Runs git with `file` as the person's own config and without the system's, where a test's stands in for them.
+    pub fn use_git_config(&self, file: PathBuf) {
+        let _ = self.git_config.set(file);
+    }
+
+    pub(crate) fn git_config(&self) -> Option<PathBuf> {
+        self.git_config.get().cloned()
     }
 
     pub(crate) fn zotero(&self) -> String {

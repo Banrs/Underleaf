@@ -25,6 +25,7 @@ mod document;
 mod documents;
 mod edits;
 mod files;
+mod git;
 mod history;
 mod live;
 mod navigate;

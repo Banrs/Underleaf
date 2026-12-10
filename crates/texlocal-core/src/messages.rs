@@ -190,6 +190,21 @@ texlocal_latex::messages! {
     latexdiff_failed(output) = "latexdiff couldn’t compare the versions:\n{output}";
     changes_not_compiled = "The copy with the changes marked didn’t compile. If the project itself compiles, the cause is usually a change inside a table, an equation or a command’s argument, which latexdiff can’t always mark.";
 
+    no_git = "Git isn’t installed. On a Mac it comes with Xcode’s command line tools: run xcode-select --install in Terminal, then try again.";
+    no_repository = "The project isn’t in a Git repository.";
+    git_runs_a_program(key) = "This repository’s own settings set “{key}”, which names a program for Git to run. TeXLocal doesn’t run a repository’s programs, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
+    git_not_for_agents = "An agent has its own shell and Git, so TeXLocal’s Git is only for the person using it.";
+    git_timed_out = "Git took over five minutes, and was stopped.";
+    git_failed(output) = "Git couldn’t do it:\n{output}";
+    git_sign_in = "The remote asked for a sign-in, and Git has none saved for it. Sign in once with Git in Terminal, which saves it, then try again.";
+    git_no_identity = "Git doesn’t know who you are, to sign the commit. In Terminal, run git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then try again.";
+    commit_needs_message = "Give the commit a message.";
+    nothing_staged = "Nothing is staged to commit. Stage the changes to commit first.";
+    conflicts_left = "Some files still have conflicts. Resolve them and stage them, then commit.";
+    no_upstream = "This branch has no upstream to push to, and TeXLocal sets one only when the repository has exactly one remote. Push it once with git push -u in Terminal.";
+    push_rejected = "The remote has commits this copy doesn’t. Pull first, then push again.";
+    not_a_git_url(url) = "“{url}” isn’t a URL Git can clone.";
+
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";
     no_texpresso = "TeXpresso wasn't found. Choose the folder it's in, in Settings.";

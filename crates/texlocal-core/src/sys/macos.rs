@@ -36,6 +36,15 @@ pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
         .ok_or_else(unnamed)
 }
 
+/// Whether `git` is one that runs: `/usr/bin/git` only asks to install the command line tools until they are.
+pub(crate) fn git_runs(git: &Path) -> bool {
+    let tools = [
+        "/var/db/xcode_select_link",
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+    ];
+    git != Path::new("/usr/bin/git") || tools.iter().any(|tools| Path::new(tools).exists())
+}
+
 pub(crate) fn put_back(trashed: &Path, to: &Path) -> io::Result<()> {
     rename_exclusive(trashed, to)
 }

@@ -21,7 +21,7 @@ pub(super) type Then<T> =
     Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T, CoreError> + Send>;
 
 impl Core {
-    fn off_thread<T: 'static>(
+    pub(super) fn off_thread<T: 'static>(
         &self,
         job: impl FnOnce(&History) -> T + Send + 'static,
         done: impl FnOnce(Option<T>) + Send + 'static,

@@ -471,6 +471,14 @@ nonisolated struct Clean: SessionRequest {
     static let command = "Clean"
 }
 
+nonisolated struct CloneProject: LibraryRequest {
+    typealias Reply = ProjectInfo
+    static let command = "CloneProject"
+
+    var url: String
+    var name: String?
+}
+
 nonisolated struct CloseProject: SessionRequest {
     typealias Reply = Bool
     static let command = "CloseProject"
@@ -914,6 +922,90 @@ nonisolated struct FoundReference: Decodable, Hashable, Sendable {
 nonisolated struct FreeProjectName: LibraryRequest {
     typealias Reply = String
     static let command = "FreeProjectName"
+}
+
+nonisolated struct GitAbortMerge: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitAbortMerge"
+}
+
+nonisolated enum GitChange: String, Decodable, CaseIterable, Hashable, Sendable {
+    case added, modified, deleted, renamed, untracked, conflicted
+}
+
+nonisolated struct GitCommit: SessionRequest {
+    typealias Reply = String
+    static let command = "GitCommit"
+
+    var message: String
+}
+
+nonisolated struct GitDiff: SessionRequest {
+    typealias Reply = [DiffLine]
+    static let command = "GitDiff"
+
+    var path: String
+    var staged: Bool
+}
+
+nonisolated struct GitDiscard: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitDiscard"
+
+    var paths: [String]
+}
+
+nonisolated struct GitFile: Decodable, Hashable, Sendable {
+    var path: String
+    var from: String?
+    var staged: GitChange?
+    var unstaged: GitChange?
+}
+
+nonisolated struct GitInit: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitInit"
+}
+
+nonisolated struct GitPull: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitPull"
+}
+
+nonisolated struct GitPush: SessionRequest {
+    typealias Reply = Done
+    static let command = "GitPush"
+}
+
+nonisolated struct GitStage: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitStage"
+
+    var paths: [String]
+}
+
+nonisolated struct GitState: Decodable, Hashable, Sendable {
+    var repository: Bool
+    var inside: String?
+    var branch: String?
+    var upstream: String?
+    var ahead: Int
+    var behind: Int
+    var merging: Bool
+    var remote: String?
+    var files: [GitFile]
+}
+
+nonisolated struct GitStatus: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitStatus"
+}
+
+nonisolated struct GitUnstage: SessionRequest {
+    typealias Reply = GitState
+    static let command = "GitUnstage"
+
+    var paths: [String]
 }
 
 nonisolated struct Heading: Decodable, Hashable, Sendable {
@@ -1576,6 +1668,20 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case latexdiffTimedOut = "latexdiff_timed_out"
     case latexdiffFailed = "latexdiff_failed"
     case changesNotCompiled = "changes_not_compiled"
+    case noGit = "no_git"
+    case noRepository = "no_repository"
+    case gitRunsAProgram = "git_runs_a_program"
+    case gitNotForAgents = "git_not_for_agents"
+    case gitTimedOut = "git_timed_out"
+    case gitFailed = "git_failed"
+    case gitSignIn = "git_sign_in"
+    case gitNoIdentity = "git_no_identity"
+    case commitNeedsMessage = "commit_needs_message"
+    case nothingStaged = "nothing_staged"
+    case conflictsLeft = "conflicts_left"
+    case noUpstream = "no_upstream"
+    case pushRejected = "push_rejected"
+    case notAGitUrl = "not_a_git_url"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"
@@ -1835,7 +1941,7 @@ nonisolated struct ReadText: SessionRequest {
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
-    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, agent, beforeOutside, outside, whileClosed
+    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
 
     var title: String {
         switch self {
@@ -1847,6 +1953,9 @@ nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
         case .tidyBibliography: "Before Tidying the Bibliography"
         case .importReferences: "Before Importing References"
         case .agent: "Before an Agent’s Edits"
+        case .pull: "Before a Pull"
+        case .discard: "Before Discarding Changes"
+        case .abortMerge: "Before Aborting the Merge"
         case .beforeOutside: "Before Changes from Outside TeXLocal"
         case .outside: "Changed Outside TeXLocal"
         case .whileClosed: "Changed While TeXLocal Was Closed"

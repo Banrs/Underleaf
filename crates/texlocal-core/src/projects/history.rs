@@ -57,6 +57,12 @@ pub enum Reason {
     ImportReferences,
     #[schemars(title = "Before an Agent’s Edits")]
     Agent,
+    #[schemars(title = "Before a Pull")]
+    Pull,
+    #[schemars(title = "Before Discarding Changes")]
+    Discard,
+    #[schemars(title = "Before Aborting the Merge")]
+    AbortMerge,
     #[schemars(title = "Before Changes from Outside TeXLocal")]
     BeforeOutside,
     #[schemars(title = "Changed Outside TeXLocal")]

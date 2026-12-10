@@ -197,6 +197,10 @@ pub(crate) async fn docx_from_doc(
     Err(CoreError::bad_request(messages::doc_needs_mac()))
 }
 
+pub(crate) fn git_runs(_: &Path) -> bool {
+    true
+}
+
 pub(crate) fn put_back(trashed: &Path, to: &Path) -> io::Result<()> {
     rename_exclusive(trashed, to)?;
     let trash = trashed.parent().and_then(Path::parent);

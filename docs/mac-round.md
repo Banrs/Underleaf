@@ -109,3 +109,30 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   `DeleteTableColumn`, `AlignTableColumn` (a `p{}` column loses its width) and `NextTableCell` for Tab and ⇧Tab. The
   grid's look over the source, and how it opens and closes, are pictures to agree on screen first. Try it on tables
   from real papers: booktabs, ruled, spanned, `tabularx` and `longtable`.
+- Git (roadmap step 5, core built). The core answers `GitStatus` with a `GitState`: whether the project is in a
+  repository (`inside` names a larger one it is in), the branch, upstream, `ahead` and `behind`, each changed file's
+  staged and unstaged change (`from` for a rename), `merging`, and the remote's URL without credentials. `GitDiff`
+  gives History's `DiffLine`s and refuses a binary file or one over 1 MB with a message. `GitStage`, `GitUnstage`,
+  `GitDiscard`, `GitInit`, `GitPull` and `GitAbortMerge` answer with the new state, `GitCommit` with the commit's
+  short id, and the library's `CloneProject` (`url`, optional `name`) with the new project. Nothing publishes the
+  state: ask again when the panel shows, after a save and after each request. Each of these is a picture to agree:
+  - The panel: the files by staged and not, stage and unstage, discard (it says History keeps a version), a message
+    and Commit, Pull and Push with ahead and behind, the branch and the remote, and Initialize for a project that isn't
+    a repository. Errors come with their message: `nothing_staged`, `git_no_identity` (naming `git config --global`),
+    `push_rejected` (pull first), `no_upstream`, `git_runs_a_program` (the repository's own config names a program).
+  - Conflicts in the editor: after a pull answers with `merging` and `conflicted` files, the markers in each file
+    drawn as the two sides to choose between; `GitStage` marks a file resolved, `GitCommit` concludes the merge and
+    `GitAbortMerge` restores the files.
+  - The Keychain token and Overleaf's sign-in. Overleaf's Git URLs are plain https, its user `git` and its password a
+    token from Overleaf's account settings. The core runs git with the person's own credential helper and answers
+    `git_sign_in` when git had nothing to sign in with. On a Mac that helper is `git-credential-osxkeychain`, which
+    reads internet passwords from the login Keychain, so the app could save the token there (server
+    `git.overleaf.com`, protocol https, account `git`) and the core would need nothing more; check that on a Mac. If
+    not, a request that runs `git credential approve` with the token on its input, or a helper of TeXLocal's own given
+    with `-c credential.helper=`, keeps it out of the URL and the repository's config.
+  - Cloning from the Home window: a URL field beside New Project and Open, sending `CloneProject`, then opening the
+    project as any other.
+  - What an agent changed shown as a diff: `CompareVersion` from its "Before an Agent’s Edits" version, or `GitDiff`
+    in a repository.
+  - On a Mac without the command line tools, `GitStatus` answers `no_git` and no install dialog appears; with them,
+    `/usr/bin/git` is used.
