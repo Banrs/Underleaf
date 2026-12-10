@@ -1,7 +1,7 @@
 # Roadmap
 
-What TeXLocal plans to add next, in order. Step 1 is built; nothing after it is yet. For what exists today, see the
-README.
+What TeXLocal plans to add next, in order. Step 1 is built, and each later step says which of its parts are. For what
+exists today, see the README.
 
 TeXLocal is for its author first, so what they need comes first, then what a wider audience needs:
 
@@ -13,7 +13,17 @@ pushes them away is the free plan: since September 2025 it stops a compile after
 24 hours of history and allows one collaborator. Git, Dropbox and GitHub sync, Zotero and track changes are all on
 paid plans.
 
-TeXLocal runs no AI service, carries no token costs and sends nothing anywhere by itself.
+TeXLocal runs no AI service, carries no token costs and sends nothing anywhere by itself, except to check for an
+update once there is a download (below).
+
+## How a step is built
+
+- A rule about LaTeX or a project goes in a crate, and the app draws and forwards. So each step has a core part, built
+  and tested on Linux and the Mac by CI, and an app part, built on a Mac from a picture agreed first.
+- Each step ships its request in the core, an MCP tool over it, so an agent can do what the window can, and its docs.
+- A change TeXLocal proposes is shown before it is written, never written silently: a tidied bibliography, a model's
+  suggestion, a newer zip, a pull with conflicts. History keeps a version before each.
+- What a session without a Mac leaves unseen is listed in `docs/mac-round.md`.
 
 ## 1. AI through MCP
 
@@ -27,38 +37,59 @@ is in `texlocal-mcp`, over requests `texlocal-core` answers; `docs/mcp.md` has t
   rename a label or citation, and read and write files.
 - A version is saved before an agent edits through MCP, and when files change from outside the editor, so an agent
   that edits files directly can be undone from History too.
-- An agent adds a reference by looking it up, never from memory: by DOI or arXiv identifier as the editor does now, and
-  by title once step 3 is done. That lookup has moved from the app to `texlocal-core`, which fetches it over HTTPS.
+- An agent adds a reference by looking it up, never from memory.
 
 OpenAI is retiring Prism, its AI LaTeX editor, and moving its features into Codex, an agent working on local files.
 
-## 2. Importing
+## 2. Importing, pasting and exporting
 
-Opening a folder, a `.tex` file or a `.zip` works today. Next is bringing in writing that isn't LaTeX yet.
+Opening a folder, a `.tex` file or a `.zip` works today. Next is bringing in writing that isn't LaTeX yet. One small
+document model in `texlocal-latex` (`rich`) sits between every source of rich text and one LaTeX writer, so paste,
+import and any later reader give the same LaTeX.
 
-- Documents: Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown, Jupyter notebooks and Typst, each opened as a
-  new project. An old `.doc` is turned into `.docx` first by macOS's `textutil`. Google Docs and Pages come in through
-  their Word export.
-- What carries over: headings, lists, emphasis, tables, footnotes, links, images (into a figures folder) and equations.
-  Citations go to a `.bib` where the citation tool that made them left them recoverable.
-- What doesn't: tracked changes, comments, text boxes and page layout. Each import ends with a list of what was left
-  out, and the project as converted is saved as a version.
-- Pasting rich text from Word or a web page as LaTeX, with emphasis, lists and links kept, the way a spreadsheet
-  already pastes as a table.
+- **Paste as LaTeX** (built). Rich text from Word, a web page or Google Docs pastes as LaTeX, with emphasis, lists, links,
+  tables and headings kept, the way a spreadsheet already pastes as a table. Plain ⌘V stays plain text.
+- **Import.** Any document Pandoc reads opens as a new project: Word (`.docx`), OpenDocument (`.odt`), RTF, HTML,
+  Markdown, Jupyter notebooks, Typst, EPUB and some forty formats in all. An old `.doc` is turned into `.docx` first by
+  macOS's `textutil`. Google Docs and Pages come in through their Word export.
+  - TeXLocal runs Pandoc for its document tree and writes the LaTeX itself, so it has no code per format. Pandoc is
+    GPL-licensed, so TeXLocal runs it and never ships it: it uses one already installed, and otherwise offers to
+    download the official release (about 36 MB), as it offers TinyTeX.
+  - What carries over: headings, lists, emphasis, tables, footnotes, links, images (into a figures folder) and
+    equations. Citations go to a `.bib` where the citation tool that made them left them recoverable.
+  - What doesn't: tracked changes, comments, text boxes and page layout. Each import ends with a list of what was left
+    out, and the project as converted is saved as a version.
+  - Our own `.docx` reader is built only if the download proves a barrier. It would replace one reader and nothing
+    else.
+- **Export to Word**, for a supervisor or co-author who wants a `.docx`: the project flattened, then converted by
+  Pandoc with the bibliography resolved. It isn't for round trips: custom macros, TikZ and fine layout don't survive.
 - Equations in an image, a scan or a PDF are for an agent through MCP, not for TeXLocal itself.
-- To decide: converting with Pandoc, which reads every format above, but which the user would install and which is
-  GPL-licensed, so TeXLocal would run it rather than bundle it; or converting `.docx`, the format most people bring,
-  in the crates, unzipped in `texlocal-core` and mapped in `texlocal-latex`, with Pandoc for the rest.
 
 ## 3. References
 
-- Finding a reference by title or author, not only by DOI or arXiv identifier. Crossref needs no key and gives BibTeX
-  for a DOI; DBLP (computer science) and PubMed (biomedicine) fill gaps. OpenAlex has needed a key since February
-  2026, so it's optional.
-- Zotero: read the user's library through Zotero 7's local API (`localhost:23119`, once the user allows it in Zotero)
-  and, when Better BibTeX is installed, use its citation picker.
-- Tidying a bibliography: duplicates, missing fields and inconsistent keys, shown as a change to accept, never written
-  silently.
+A reference is looked up, never typed from memory, by a person or an agent.
+
+- **Finding a reference by title or author**, not only by DOI or arXiv identifier. Crossref needs no key and gives
+  BibTeX for a DOI; DBLP (computer science) and PubMed (biomedicine) fill gaps. OpenAlex has needed a key since
+  February 2026, so it's optional. A search sends the words typed and nothing about the project, and a match already
+  in the `.bib` is marked.
+- **From a paper's PDF:** dropping it reads its DOI or arXiv identifier from its metadata or first page and looks the
+  entry up.
+- **From another reference manager:** a `.ris` file or an EndNote XML library becomes entries to add, through Pandoc.
+- **Zotero:** read the user's library through Zotero 7's local API (`localhost:23119`, once the user allows it in
+  Zotero) and, when Better BibTeX is installed, use its keys and its citation picker. Entries cited are copied into
+  the project's `.bib`, so it compiles without Zotero. A `.bib` Zotero exports automatically is never written to.
+- **Tidying a bibliography:** duplicates, missing fields, inconsistent keys and entries never cited, shown as a change
+  to accept, never written silently.
+
+## A download, once step 3 is done
+
+A signed, notarized download that updates itself, so the people steps 4 to 8 are for can try them as they are built.
+`tools/release.sh` already makes the zip, but today TeXLocal can only be built from source. TeX is already handled:
+TeXLocal offers TinyTeX and installs missing packages when asked.
+
+- Checking for an update is the one thing TeXLocal sends by itself. It says so at first launch and has a switch.
+  There is no other telemetry and no crash reporting to a server.
 
 ## 4. Templates and a formatting bar
 
@@ -66,26 +97,41 @@ Opening a folder, a `.tex` file or a `.zip` works today. Next is bringing in wri
   Publisher classes are in TeX Live or installed on demand, so a template is a short starting file and TeXLocal
   bundles nothing under another licence. University thesis classes vary, so a template can also be opened from a zip
   or a Git URL.
-- A formatting bar and ⌘B, ⌘I, lists, and inserting a figure or table, for people who don't know the commands yet.
-  - To decide: whether a visual mode that hides markup, like Overleaf's or LyX's, is worth what it would cost.
+- A first-project tour: a template that teaches by being edited, for someone arriving from Word or Overleaf.
+- A formatting bar for people who don't know the commands yet. Bold, italic, underline, headings, blocks, symbols and
+  citations are menu commands today; the bar puts them where a newcomer looks, shows the style at the caret, and adds
+  inserting a figure from a file and a table by rows and columns.
+- A grid for tables: with the caret in a `tabular`, type in cells, add and remove rows and columns, and set alignment.
+  It is written back in the table's own style with each cell's LaTeX untouched, and a table the grid can't fully read
+  stays as source.
+- Not planned: a visual mode that hides markup, like Overleaf's or LyX's. It would be a second editor kept in step
+  with the source, and the bar, the grid and the maths preview give a newcomer most of it.
 
 ## 5. Git, with Overleaf as a remote
 
 - A Git panel: status, diff, stage, commit, push and pull, with conflicts shown in the editor. It also shows what an
-  agent changed as a diff.
-- Overleaf as a Git remote, with the token kept in the Keychain. Overleaf's Git integration follows the project
-  owner's plan: a free collaborator can use it on a project whose owner pays. It has no branches, tags or LFS, and a
-  rename arrives as a delete and an add.
+  agent changed as a diff. TeXLocal runs the system's `git`; a token is kept in the Keychain and never written into
+  the remote's URL.
+- Cloning from a URL. A version is saved before every pull and merge, so a bad one can be undone from History.
+- Overleaf as a Git remote. Overleaf's Git integration follows the project owner's plan: a free collaborator can use
+  it on a project whose owner pays. It has no branches, tags or LFS, and a rename arrives as a delete and an add.
 - Overleaf's comments and tracked changes don't travel through Git, and Overleaf warns that pushes can disturb them.
   TeXLocal can edit an Overleaf project, but it can't take part in Overleaf's review.
+- Without Git, for a project on Overleaf's free plan: a newer zip of the same project comes in as a change to accept,
+  file by file.
 
 ## 6. Revising and submitting
 
 - A PDF of what changed since a named version or a commit, made with `latexdiff`, installed like any missing package.
   Journals often ask for a marked-up copy with a revision. `latexdiff` needs both versions to compile and struggles
   with complex tables and some macros, so the files are flattened first and a failure says which part didn't compile.
-- Submitting to a journal: a flattened copy without comments, with the `.bbl` included, and a check for names left in
-  an anonymous submission. This extends the arXiv export.
+- Submitting to a journal: a flattened copy without comments, with the `.bbl` included, and a check for what gives an
+  anonymous submission away: names, affiliations, acknowledgements and the PDF's author field. This extends the arXiv
+  export.
+- Limits: a word or page limit set per project, shown beside the word count with what is over.
+- A tagged, accessible PDF: a switch that turns on LaTeX's own tagging (`\DocumentMetadata`), with a list of the
+  loaded packages that don't support it and of figures without alternative text. TeXLocal turns tagging on and
+  reports; it doesn't repair what LaTeX can't tag.
 
 ## 7. Built-in AI, with no setup
 
@@ -94,21 +140,21 @@ on-device model (Foundation Models), which costs nothing and works offline.
 
 - The model is small, and a session holds 4096 tokens, so jobs stay small: explain an error the built-in explanations
   don't cover, turn a description into a table or an equation, rephrase a selected sentence.
+- Every result is a change to accept, and is checked before it is offered: braces and environments closed, and only
+  commands the project can compile.
 - It never edits the bibliography.
-- To decide: whether a person can also choose a larger model with their own key.
+- The model is called from the app; the prompts and the checks are in `texlocal-latex`.
+- Not planned: a larger model with the user's own key. Someone with a key has an agent, and step 1 serves them.
 
-## 8. Comments
+## 8. Comments and feedback
 
-Comments on a project, kept with its sources so they reach co-authors through Git or a shared folder.
-
-- To decide: comments written into the source (`%` lines, or `todonotes` so they show in the PDF), or a file beside
-  the sources that the editor draws in the margin.
-
-## When someone else is to use it
-
-A signed, notarized download that updates itself. `tools/release.sh` already makes the zip, but today TeXLocal can
-only be built from source. TeX itself is already handled: TeXLocal offers TinyTeX and installs missing packages when
-asked.
+- Comments are written into the source, as `%` lines in one fixed form carrying who wrote them and when, above what
+  they are about. TeXLocal draws them in the margin. They are visible on Overleaf, travel through Git or a shared
+  folder, merge as text and move with their paragraph. Resolving one removes its lines, which History and Git keep.
+  One can be switched to `todonotes` to show in the PDF, and a submission copy strips them all.
+- A reviewer's PDF annotations: opening an annotated PDF lists its highlights and notes at the source lines they point
+  to, through SyncTeX, each to turn into a comment or dismiss.
+- Agents list, add, answer and resolve comments through MCP.
 
 ## Later
 
@@ -150,5 +196,7 @@ and History can't go back to between two actions of one burst.
 ## Not planned
 
 - Hosting AI, or compiling on our own servers.
+- A visual mode that hides markup, and a larger model with the user's own key.
+- Taking part in Overleaf's review: its comments and tracked changes.
 - Features for other people's power-user setups, such as Vim key bindings or custom build pipelines beyond
   `latexmkrc`.
