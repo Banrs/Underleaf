@@ -11,7 +11,7 @@ use texlocal_latex::syntax::TextRange;
 
 use super::actor::{Actor, Core, Later};
 use super::agent::{
-    AgentIssue, AgentIssueFrom, AgentIssueKind, AgentIssues, BuildSummary, LastBuild,
+    AgentFix, AgentIssue, AgentIssueFrom, AgentIssueKind, AgentIssues, BuildSummary, LastBuild,
 };
 use super::documents::Docs;
 use super::state::SessionSection;
@@ -478,5 +478,6 @@ fn issue(item: &LogItem, kind: AgentIssueKind, from: AgentIssueFrom) -> AgentIss
         file: item.file.clone(),
         line: item.line,
         message: item.message.text.clone(),
+        fix: item.fix.as_ref().map(AgentFix::from),
     }
 }

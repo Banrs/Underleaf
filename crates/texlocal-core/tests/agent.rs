@@ -553,3 +553,278 @@ async fn a_change_from_outside_next_to_an_agents_edit_still_gets_its_versions() 
     });
     assert!(reasons().contains(&json!("agent")), "{:?}", reasons());
 }
+
+async fn refused(rig: &Rig, command: &str, args: Value) -> ErrorKind {
+    let asked = rig.sessions.ask(SESSION, command, args).await;
+    asked.unwrap_err().kind
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_applies_a_builds_fixes_but_never_turns_shell_escape_on() {
+    let rig = project().await;
+    let shell = json!({ "id": "shellEscape" });
+    assert_eq!(
+        refused(&rig, "AgentApplyFix", shell.clone()).await,
+        ErrorKind::Invalid
+    );
+    assert_eq!(refused(&rig, "ApplyFix", shell).await, ErrorKind::Invalid);
+    let setting = json!({ "patch": { "shellEscape": true } });
+    assert_eq!(
+        refused(&rig, "SetSettings", setting).await,
+        ErrorKind::Invalid
+    );
+    let bogus = json!({ "id": "run:rm" });
+    assert_eq!(
+        refused(&rig, "AgentApplyFix", bogus).await,
+        ErrorKind::Invalid
+    );
+    let settings = ask(&rig, "ProjectSummary", json!({})).await["settings"].take();
+    assert_eq!(settings["shellEscape"], false);
+
+    let added = ask(&rig, "AgentApplyFix", json!({ "id": "package:graphicx" })).await;
+    assert_eq!(added["edits"]["written"][0]["file"], "main.tex");
+    assert!(added["edits"]["snapshot"].is_string(), "{added}");
+    assert!(rig.read("main.tex").contains("\\usepackage{graphicx}"));
+    let engine = ask(&rig, "AgentApplyFix", json!({ "id": "engine:xelatex" })).await;
+    assert_eq!(engine["edits"], Value::Null);
+    let settings = ask(&rig, "ProjectSummary", json!({})).await["settings"].take();
+    assert_eq!(
+        (&settings["engine"], &settings["shellEscape"]),
+        (&json!("xelatex"), &json!(false))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_imports_files_into_folders_it_may_write_and_is_told_of_a_clash() {
+    let rig = project().await;
+    let from = rig.library.path("from");
+    common::write(
+        &from,
+        &[
+            ("plot.png", "png"),
+            ("data/a.csv", "1,2\n"),
+            ("hidden/.env", "x"),
+        ],
+    );
+    let import = |folder: &str, paths: &[&str], conflict: Value| {
+        let paths: Vec<String> = (paths.iter())
+            .map(|path| from.join(path).to_string_lossy().into_owned())
+            .collect();
+        json!({ "folder": folder, "paths": paths, "conflict": conflict })
+    };
+    let into = import("figures", &["plot.png", "data"], Value::Null);
+    let made = ask(&rig, "AgentImportFiles", into).await;
+    assert_eq!(
+        made["paths"],
+        json!(["figures/plot.png", "figures/data/a.csv"])
+    );
+    assert_eq!(rig.read("figures/data/a.csv"), "1,2\n");
+
+    let again = import("figures", &["plot.png"], Value::Null);
+    let clash = ask(&rig, "AgentImportFiles", again).await;
+    assert_eq!(clash["paths"], json!([]));
+    assert_eq!(clash["existing"][0]["path"], "plot.png");
+    let both = import("figures", &["plot.png"], json!("keepBoth"));
+    let both = ask(&rig, "AgentImportFiles", both).await;
+    assert_eq!(both["paths"], json!(["figures/plot-2.png"]));
+    std::fs::write(from.join("plot.png"), "newer").unwrap();
+    let replace = import("figures", &["plot.png"], json!("replace"));
+    let replaced = ask(&rig, "AgentImportFiles", replace).await;
+    assert_eq!(replaced["paths"], json!(["figures/plot.png"]));
+    assert_eq!(rig.read("figures/plot.png"), "newer");
+
+    let outside = rig.library.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, rig.root().join("linked")).unwrap();
+    for folder in [".git", "build", "linked", "figures/plot.png"] {
+        let into = import(folder, &["plot.png"], Value::Null);
+        assert_eq!(
+            refused(&rig, "AgentImportFiles", into).await,
+            ErrorKind::Invalid,
+            "{folder}"
+        );
+    }
+    let hidden = import("", &["hidden"], Value::Null);
+    assert_eq!(
+        refused(&rig, "AgentImportFiles", hidden).await,
+        ErrorKind::Invalid
+    );
+    let relative = json!({ "folder": "", "paths": ["plot.png"] });
+    assert_eq!(
+        refused(&rig, "AgentImportFiles", relative).await,
+        ErrorKind::Invalid
+    );
+    assert!(!rig.root().join("hidden").exists());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_puts_back_only_what_is_in_the_trash_and_only_where_it_may_write() {
+    let rig = project().await;
+    let trashed = ask(&rig, "AgentTrash", json!({ "path": "ch.tex" })).await;
+    let trashed = trashed.as_str().unwrap().to_owned();
+    let _trashed = common::Trashed(trashed.clone().into());
+    assert!(!rig.root().join("ch.tex").exists());
+
+    let elsewhere = rig.library.path("elsewhere.tex");
+    std::fs::write(&elsewhere, "mine").unwrap();
+    let taken = json!({ "path": "taken.tex", "trashed": elsewhere });
+    assert_eq!(
+        refused(&rig, "AgentPutBack", taken).await,
+        ErrorKind::Invalid
+    );
+    assert!(elsewhere.exists() && !rig.root().join("taken.tex").exists());
+    let hidden = json!({ "path": ".git/ch.tex", "trashed": trashed });
+    assert_eq!(
+        refused(&rig, "AgentPutBack", hidden).await,
+        ErrorKind::Invalid
+    );
+
+    let back = json!({ "path": "ch.tex", "trashed": trashed });
+    ask(&rig, "AgentPutBack", back).await;
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_exports_a_zip_only_to_a_new_file() {
+    let rig = project().await;
+    let dest = rig.library.path("out.zip");
+    let export = |dest: &std::path::Path| json!({ "dest": dest, "forArxiv": false });
+    ask(&rig, "AgentExportZip", export(&dest)).await;
+    assert!(dest.is_file());
+    assert_eq!(
+        refused(&rig, "AgentExportZip", export(&dest)).await,
+        ErrorKind::Conflict
+    );
+    std::fs::create_dir(rig.root().join(".git")).unwrap();
+    let refusals = [
+        export("out.zip".as_ref()),
+        export(&rig.library.path("out.tar")),
+        export(&rig.root().join(".git/out.zip")),
+    ];
+    for refusal in refusals {
+        assert_eq!(
+            refused(&rig, "AgentExportZip", refusal.clone()).await,
+            ErrorKind::Invalid,
+            "{refusal}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_looks_up_a_place_in_a_file_open_or_not() {
+    let rig = project().await;
+    rig.section("outline", |outline| !outline.is_null());
+    let look = |path: &str, line: u32, column: u32| json!({ "path": path, "line": line, "column": column });
+    // ch.tex isn't open: "Back to \ref{intro}." has the label from column 14.
+    let found = ask(&rig, "AgentLookUp", look("ch.tex", 2, 14)).await;
+    assert_eq!(
+        (&found["kind"], &found["title"]),
+        (&json!("label"), &json!("intro"))
+    );
+    assert_eq!(
+        (&found["place"]["file"], &found["place"]["line"]),
+        (&json!("main.tex"), &json!(3))
+    );
+    let open = ask(&rig, "AgentLookUp", look("main.tex", 4, 11)).await;
+    assert_eq!(open["title"], "intro");
+    let nothing = ask(&rig, "AgentLookUp", look("main.tex", 2, 1)).await;
+    assert_eq!(nothing, Value::Null);
+    let past = refused(&rig, "AgentLookUp", look("main.tex", 1, 99)).await;
+    assert_eq!(past, ErrorKind::Invalid);
+}
+
+/// A one-page PDF 200 by 100 points with a black box 50 by 30 points whose top-left corner is at x 10, y 60.
+fn box_pdf() -> String {
+    let content = "0 0 0 rg 10 10 50 30 re f\n";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        ),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", n + 1));
+    }
+    let xref = pdf.len();
+    let size = objects.len() + 1;
+    pdf.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf
+}
+
+/// The width and height a base64 PNG's header gives.
+fn png_size(base64: &str) -> (u32, u32) {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD;
+    let bytes = bytes.decode(&base64[..32]).unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let number = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    (number(16), number(20))
+}
+
+fn on_path(tool: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| dir.join(tool).is_file())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_or_a_region_of_it_is_rendered_as_a_png() {
+    let unbuilt = project().await;
+    let page = json!({ "page": 1 });
+    let asked = refused(&unbuilt, "PageImage", page.clone()).await;
+    assert_eq!(asked, ErrorKind::NotFound);
+    drop(unbuilt);
+
+    let pdf = box_pdf();
+    let rig = Rig::open(&[("main.tex", MAIN), ("build/main.pdf", &pdf)]).await;
+    // A Mac renders with CoreGraphics; elsewhere Poppler does, when it is installed.
+    if !cfg!(target_os = "macos") && !(on_path("pdftoppm") && on_path("pdfinfo")) {
+        let asked = rig.sessions.ask(SESSION, "PageImage", page).await;
+        assert!(asked.unwrap_err().message.text.contains("Poppler"));
+        return;
+    }
+    let whole = ask(&rig, "PageImage", json!({ "page": 1, "scale": 1.0 })).await;
+    assert_eq!(
+        (&whole["pageWidth"], &whole["pageHeight"]),
+        (&json!(200.0), &json!(100.0))
+    );
+    assert_eq!(png_size(whole["png"].as_str().unwrap()), (200, 100));
+    let region = json!({ "x": 10.0, "y": 60.0, "width": 50.0, "height": 30.0 });
+    let boxed = json!({ "page": 1, "region": region, "scale": 2.0 });
+    let boxed = ask(&rig, "PageImage", boxed).await;
+    assert_eq!(
+        (&boxed["width"], &boxed["height"]),
+        (&json!(100), &json!(60))
+    );
+    assert_eq!(png_size(boxed["png"].as_str().unwrap()), (100, 60));
+    let default = ask(&rig, "PageImage", json!({ "page": 1 })).await;
+    assert_eq!(default["width"], 1200);
+    let missing = json!({ "page": 2 });
+    assert_eq!(
+        refused(&rig, "PageImage", missing).await,
+        ErrorKind::Invalid
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_asks_the_app_to_open_a_project_of_the_library() {
+    let rig = project().await;
+    let other = rig.library.create("Q", "blank").await;
+    rig.library.service.open_for_agent(&other).unwrap();
+    let asked = rig.find(|said| said["type"] == "agentOpen");
+    assert_eq!(asked["value"]["id"], other);
+    assert!(rig.library.service.open_for_agent("nope").is_err());
+}

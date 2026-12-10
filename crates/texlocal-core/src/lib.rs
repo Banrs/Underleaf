@@ -7,6 +7,7 @@ mod events;
 mod import;
 pub mod messages;
 mod packages;
+mod pageimage;
 mod paths;
 mod process;
 mod projects;

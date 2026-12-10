@@ -113,7 +113,7 @@ impl Actor {
         paths: &[PathBuf],
         conflict: Option<ImportConflict>,
     ) -> Result<Imported, CoreError> {
-        let imported = import::import_files(&self.core.project, dir, paths, conflict)?;
+        let imported = import::import_files(&self.core.project, dir, paths, conflict, |_| Ok(()))?;
         self.core.wrote(imported.paths.clone());
         self.reload_tree();
         Ok(imported)

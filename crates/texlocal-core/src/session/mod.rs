@@ -273,8 +273,8 @@ impl Sessions {
         let (caller, answer) = oneshot::channel();
         let reply = Reply(Some(Asker::Caller(caller)));
         match Session::parse(command, args) {
-            Ok(Session::OpenProject(_) | Session::CloseProject(_)) => {
-                reply.send(Err(CoreError::bad_request(messages::not_for_agents())));
+            Ok(request) if let Some(refused) = request.refused_to_agents() => {
+                reply.send(Err(refused));
             }
             Ok(request) => match lock(&self.open).get(&session) {
                 Some(open) => {

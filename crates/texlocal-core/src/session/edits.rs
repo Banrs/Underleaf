@@ -116,11 +116,13 @@ impl Actor {
                 return;
             }
             Fix::AddPackage(name) => {
-                let added = self.add_package(name).map(|add| -> Then<Option<Fixed>> {
-                    Box::new(|actor, snapshot| {
-                        add(actor, snapshot).map(|added| Some(Fixed { edits: added.edits }))
-                    })
-                });
+                let added = self
+                    .add_package(name, false)
+                    .map(|add| -> Then<Option<Fixed>> {
+                        Box::new(|actor, snapshot| {
+                            add(actor, snapshot).map(|added| Some(Fixed { edits: added.edits }))
+                        })
+                    });
                 return self.before(Some(Reason::AddPackage), added, reply);
             }
             Fix::Xelatex => SettingsPatch {
@@ -138,7 +140,11 @@ impl Actor {
         );
     }
 
-    fn add_package(&mut self, name: String) -> Result<Then<ProjectEdits>, CoreError> {
+    pub(super) fn add_package(
+        &mut self,
+        name: String,
+        agent: bool,
+    ) -> Result<Then<ProjectEdits>, CoreError> {
         let main = self.tree.main.clone();
         let line = format!("\n\\usepackage{{{name}}}");
         let found = move |_: &str, text: &str| {
@@ -147,7 +153,7 @@ impl Actor {
             facts.new_package.filter(|_| !loaded).into_iter().collect()
         };
         let main = move |rel: &str| Some(rel) == main.as_deref();
-        self.edit_project(false, main, found, line)
+        self.edit_project(agent, main, found, line)
     }
 
     /// Adds fetched BibTeX to the bibliography the main file names, else the project's first `.bib`, else a new

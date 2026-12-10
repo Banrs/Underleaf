@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 
+use crate::events::{AgentOpen, Said};
 use crate::service::{LibrarySection, Service};
 use crate::settings::AppSettings;
 use crate::{CoreError, lock, messages};
@@ -213,6 +214,16 @@ pub struct Agent {
 impl Service {
     pub fn agent_access(&self) -> watch::Receiver<AgentAccess> {
         self.agents.access()
+    }
+
+    /// Asks the app to open a project of the library in its window, as the person would, for an agent. The app opens
+    /// it without coming forward; the agent is asked about it at its first call about it, as for any project.
+    pub fn open_for_agent(&self, id: &str) -> Result<(), CoreError> {
+        self.project(id)?;
+        let no_app = || CoreError::conflict(messages::no_app());
+        let hub = self.hub.get().ok_or_else(no_app)?;
+        let open = AgentOpen { id: id.to_owned() };
+        hub.send(Said::AgentOpen(open)).map_err(|_| no_app())
     }
 
     /// Counts an agent as connected, under the name of the program that started its connection.

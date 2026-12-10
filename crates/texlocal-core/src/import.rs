@@ -64,6 +64,8 @@ pub(crate) fn import_files(
     dir: &str,
     paths: &[PathBuf],
     conflict: Option<ImportConflict>,
+    // Refuses a destination before anything is written.
+    allowed: impl Fn(&str) -> Result<(), CoreError>,
 ) -> Result<Imported, CoreError> {
     let mut files = Vec::new();
     for abs in paths {
@@ -92,6 +94,7 @@ pub(crate) fn import_files(
     for rel in &rels {
         let rel = rel_key(&in_folder(dir, rel))?;
         paths::safe_write_path(project, &rel)?;
+        allowed(&rel)?;
         if let Some(main) = &main
             && let Some(taken) = occupant(root, &rel)
         {

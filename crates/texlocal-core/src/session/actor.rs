@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
 use super::agent::{AgentIssues, FileText, HeadingList, Summary};
+use super::agent_edits::{AgentFixed, AgentImported};
 use super::build::{Builds, Shown, built_pdf};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, ProjectEdits};
@@ -28,6 +29,7 @@ use crate::CoreError;
 use crate::events::{Event, Said, Sent, SessionEvent};
 use crate::import::{ImportConflict, Imported};
 use crate::messages;
+use crate::pageimage::{Region, RenderedPage};
 use crate::paths::{Project, RelPath};
 use crate::projects::{self, Job, Reason, RenameResult, SearchGroup, Snapshot};
 use crate::protocol::requests;
@@ -110,6 +112,34 @@ requests! {
         AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
         AgentTrash { path: RelPath } -> Option<PathBuf> = actor.agent_trash(&path.0),
         AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),
+        AgentApplyFix { #[schemars(with = "String")] id: Fix } -> AgentFixed => actor.agent_fix(id, pending),
+        AgentImportFiles { folder: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> AgentImported
+            => actor.agent_import(&folder, paths, conflict, pending),
+        AgentPutBack { path: RelPath, trashed: PathBuf } -> () = actor.agent_put_back(&path.0, &trashed),
+        AgentExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.agent_export(dest, for_arxiv, pending),
+        AgentLookUp { path: RelPath, line: u32, column: u32 } -> Option<QuickHelp>
+            => actor.agent_look_up(path.0, line, column, pending),
+        PageImage { page: u32, region: Option<Region>, scale: Option<f64> } -> RenderedPage
+            => actor.page_image(page, region, scale, pending),
+    }
+}
+
+impl Session {
+    /// Refuses what an agent may not ask for: to open or close a project, or to turn shell escape on, by a setting or
+    /// by the fix a build offers. `AgentApplyFix` applies the others.
+    pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
+        match self {
+            Self::OpenProject(_) | Self::CloseProject(_) => {
+                Some(CoreError::bad_request(messages::not_for_agents()))
+            }
+            Self::ApplyFix(_) => Some(CoreError::bad_request(
+                messages::shell_escape_not_for_agents(),
+            )),
+            Self::SetSettings(SetSettings { patch }) if patch.shell_escape.is_some() => Some(
+                CoreError::bad_request(messages::shell_escape_not_for_agents()),
+            ),
+            _ => None,
+        }
     }
 }
 

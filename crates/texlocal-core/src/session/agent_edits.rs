@@ -2,10 +2,14 @@
 //! a change on disk: one without edits as an undoable edit, one with edits typed meanwhile by asking. A version is
 //! saved before the first of a burst of an agent's edits, so History can undo them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
+use serde::Serialize;
 use texlocal_latex::is_text;
+use texlocal_latex::logparse::Fix;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::SymbolKind;
 
@@ -13,9 +17,11 @@ use super::Pending;
 use super::actor::{Actor, Timer};
 use super::edits::ProjectEdits;
 use super::history::Then;
+use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
-use crate::{CoreError, lf, lossy_string, messages};
+use crate::settings::{Engine, SettingsPatch};
+use crate::{CoreError, lf, lossy_string, messages, packages, sys};
 
 /// How long after an agent's last edit its next one goes without a version of its own, unless the person saved or the
 /// disk changed from outside since.
@@ -43,13 +49,13 @@ impl Actor {
     }
 
     /// Saves a version before the first of a burst of an agent's edits, then makes them.
-    fn as_agent(
+    fn as_agent<T: Serialize + 'static>(
         &mut self,
-        then: Result<Then<ProjectEdits>, CoreError>,
-        reply: Pending<ProjectEdits>,
+        then: Result<Then<T>, CoreError>,
+        reply: Pending<T>,
     ) {
         let fresh = (self.core.agent_edited).is_none_or(|at| at.elapsed() >= BURST);
-        let then = then.map(|then| -> Then<ProjectEdits> {
+        let then = then.map(|then| -> Then<T> {
             Box::new(move |actor, snapshot| {
                 let edits = then(actor, snapshot)?;
                 actor.core.agent_edited = Some(Instant::now());
@@ -222,5 +228,147 @@ impl Actor {
         let path = path.trim_matches('/');
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         self.create_entry(folder, name, true)
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct AgentFixed {
+    // What adding a package changed, with the version before it.
+    edits: Option<ProjectEdits>,
+    // The TeX Live package installed.
+    installed: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct AgentImported {
+    #[serde(flatten)]
+    imported: Imported,
+    // The version taken before files were replaced.
+    snapshot: Option<String>,
+}
+
+impl Actor {
+    /// Applies a fix a build offered, but never turns shell escape on.
+    pub fn agent_fix(&mut self, fix: Fix, reply: Pending<AgentFixed>) {
+        match fix {
+            Fix::ShellEscape => {
+                let refused = messages::shell_escape_not_for_agents();
+                reply.send(Err(CoreError::bad_request(refused)));
+            }
+            Fix::AddPackage(name) => {
+                let add = self.add_package(name, true).map(|add| -> Then<AgentFixed> {
+                    Box::new(|actor, snapshot| {
+                        let edits = add(actor, snapshot)?;
+                        Ok(AgentFixed {
+                            edits: Some(edits),
+                            installed: None,
+                        })
+                    })
+                });
+                self.as_agent(add, reply);
+            }
+            Fix::Xelatex => {
+                let patch = SettingsPatch {
+                    engine: Some(Engine::Xelatex),
+                    ..SettingsPatch::default()
+                };
+                let done = AgentFixed {
+                    edits: None,
+                    installed: None,
+                };
+                reply.send(self.set_settings(&patch, false).map(|()| done));
+            }
+            Fix::Install(file) => {
+                let (service, children) = (Arc::clone(&self.core.service), self.core.children);
+                tokio::spawn(async move {
+                    let path = service.tool_paths().0;
+                    let installed =
+                        packages::install_package(&service.processes, children, &file, &path).await;
+                    reply.send(installed.map(|package| AgentFixed {
+                        edits: None,
+                        installed: Some(package),
+                    }));
+                });
+            }
+        }
+    }
+
+    /// Copies files from the computer into a folder of the project that an agent may change. A clash is answered with
+    /// what clashes, unless `conflict` says what to do; a version is saved before files are replaced.
+    pub fn agent_import(
+        &mut self,
+        folder: &str,
+        paths: Vec<PathBuf>,
+        conflict: Option<ImportConflict>,
+        reply: Pending<AgentImported>,
+    ) {
+        let folder = folder.trim_matches('/').to_owned();
+        let checked = || -> Result<(), CoreError> {
+            if !folder.is_empty() && self.agent_path(&folder)?.is_file() {
+                return Err(CoreError::bad_request(messages::not_a_folder(&folder)));
+            }
+            match paths.iter().find(|path| !path.is_absolute()) {
+                Some(path) => Err(CoreError::bad_request(messages::not_absolute(
+                    path.display(),
+                ))),
+                None => Ok(()),
+            }
+        };
+        if let Err(err) = checked() {
+            return reply.send(Err(err));
+        }
+        let import = move |actor: &mut Self, snapshot| {
+            let allowed = |rel: &str| actor.agent_path(rel).map(drop);
+            let project = &actor.core.project;
+            let imported = import::import_files(project, &folder, &paths, conflict, allowed)?;
+            let written: Vec<Written> = (imported.paths.iter())
+                .map(|file| Written {
+                    file: file.clone(),
+                    count: 0,
+                })
+                .collect();
+            actor.wrote(&written, true);
+            actor.reload_tree();
+            Ok(AgentImported { imported, snapshot })
+        };
+        if conflict == Some(ImportConflict::Replace) {
+            self.as_agent(Ok(Box::new(import)), reply);
+        } else {
+            reply.send(import(self, None));
+        }
+    }
+
+    /// Puts back from the Trash what an agent moved there.
+    pub fn agent_put_back(&mut self, path: &str, trashed: &Path) -> Result<(), CoreError> {
+        self.agent_path(path)?;
+        if !sys::in_trash(trashed) {
+            let refused = messages::not_in_trash(trashed.display());
+            return Err(CoreError::bad_request(refused));
+        }
+        self.put_back(path, trashed)
+    }
+
+    /// Exports the project as a zip to a new file, never over one, nor where in the project an agent may not write.
+    pub fn agent_export(&mut self, dest: PathBuf, for_arxiv: bool, reply: Pending<()>) {
+        let zip = (dest.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        let zip = zip && dest.is_absolute();
+        let (Some(parent), Some(name), true) = (dest.parent(), dest.file_name(), zip) else {
+            let refused = messages::not_a_zip_path(dest.display());
+            return reply.send(Err(CoreError::bad_request(refused)));
+        };
+        if dest.symlink_metadata().is_ok() {
+            let exists = messages::exists_already(dest.display());
+            return reply.send(Err(CoreError::conflict(exists)));
+        }
+        let root = self.core.project.root.canonicalize();
+        if let (Ok(root), Ok(parent)) = (root, parent.canonicalize())
+            && let Ok(within) = parent.strip_prefix(&root)
+        {
+            let rel = within.join(name).to_string_lossy().into_owned();
+            if let Err(err) = self.agent_path(&rel) {
+                return reply.send(Err(err));
+            }
+        }
+        self.export(dest, for_arxiv, reply);
     }
 }

@@ -4,11 +4,19 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
+use objc2_core_foundation::{CFMutableData, CFString, CFURL, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImageAlphaInfo,
+    CGImageByteOrderInfo, CGPDFBox, CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
+};
 use objc2_foundation::{NSFileManager, NSURL};
+use objc2_image_io::CGImageDestination;
 
 use crate::atomic::Flush;
 use crate::error::CoreError;
 use crate::messages;
+use crate::pageimage::{Drawn, Fit};
+use crate::process::Processes;
 
 pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
     let failed = |said: String| CoreError::internal(messages::trash_failed(said));
@@ -25,6 +33,80 @@ pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
 
 pub(crate) fn put_back(trashed: &Path, to: &Path) -> io::Result<()> {
     rename_exclusive(trashed, to)
+}
+
+/// Whether the item is in a Trash, where `trash` puts it: the home folder's, or a volume's `.Trashes/<user>`.
+pub(crate) fn in_trash(path: &Path) -> bool {
+    let Some(parent) = path.parent().and_then(|parent| parent.canonicalize().ok()) else {
+        return false;
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home_trash = home.and_then(|home| home.join(".Trash").canonicalize().ok());
+    let volume_trash = parent.parent().and_then(Path::file_name) == Some(".Trashes".as_ref());
+    Some(&parent) == home_trash.as_ref() || volume_trash
+}
+
+/// Renders a page with CoreGraphics into an sRGB bitmap on white, and encodes it as PNG with ImageIO.
+pub(crate) async fn render_page(
+    _processes: &Processes,
+    _owner: u64,
+    _path_env: &str,
+    pdf: &Path,
+    page: u32,
+    fit: impl FnOnce((f64, f64)) -> Result<Fit, CoreError> + Send + 'static,
+) -> Result<Drawn, CoreError> {
+    let pdf = pdf.to_owned();
+    let rendering = tokio::task::spawn_blocking(move || render_now(&pdf, page, fit));
+    let failed = |err| CoreError::internal(messages::unexpected(err));
+    rendering.await.map_err(failed)?
+}
+
+fn render_now(
+    pdf: &Path,
+    page: u32,
+    fit: impl FnOnce((f64, f64)) -> Result<Fit, CoreError>,
+) -> Result<Drawn, CoreError> {
+    let failed = || CoreError::internal(messages::page_unrendered(pdf.display()));
+    let url = CFURL::from_file_path(pdf).ok_or_else(failed)?;
+    let document = CGPDFDocument::with_url(Some(&url)).ok_or_else(failed)?;
+    let sheet = CGPDFDocument::page(Some(&document), page as usize)
+        .ok_or_else(|| CoreError::bad_request(messages::no_page(page)))?;
+    let sheet = Some(&*sheet);
+    let cropped = CGPDFPage::box_rect(sheet, CGPDFBox::CropBox).size;
+    let turned = CGPDFPage::rotation_angle(sheet).rem_euclid(180) == 90;
+    let size = match turned {
+        true => (cropped.height, cropped.width),
+        false => (cropped.width, cropped.height),
+    };
+    let fit = fit(size)?;
+    let (width, height) = (fit.width as usize, fit.height as usize);
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).ok_or_else(failed)?;
+    let info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
+    let null = std::ptr::null_mut();
+    let context = unsafe { CGBitmapContextCreate(null, width, height, 8, 0, Some(&space), info) };
+    let context = context.ok_or_else(failed)?;
+    let c = Some(&*context);
+    CGContext::set_rgb_fill_color(c, 1.0, 1.0, 1.0, 1.0);
+    let pixels = CGSize::new(width as f64, height as f64);
+    CGContext::fill_rect(c, CGRect::new(CGPoint::ZERO, pixels));
+    // CoreGraphics counts up from the bottom-left corner; the region counts down from the top-left one.
+    let region = fit.region;
+    CGContext::scale_ctm(c, fit.scale, fit.scale);
+    CGContext::translate_ctm(c, -region.x, region.y + region.height - size.1);
+    let shown = CGRect::new(CGPoint::ZERO, CGSize::new(size.0, size.1));
+    let placed = CGPDFPage::drawing_transform(sheet, CGPDFBox::CropBox, shown, 0, true);
+    CGContext::concat_ctm(c, placed);
+    CGContext::draw_pdf_page(c, sheet);
+    let image = CGBitmapContextCreateImage(c).ok_or_else(failed)?;
+    let data = CFMutableData::new(None, 0).ok_or_else(failed)?;
+    let png = CFString::from_static_str("public.png");
+    let destination = unsafe { CGImageDestination::with_data(&data, &png, 1, None) };
+    let destination = destination.ok_or_else(failed)?;
+    unsafe { destination.add_image(&image, None) };
+    if !unsafe { destination.finalize() } {
+        return Err(failed());
+    }
+    Ok((data.to_vec(), size, fit))
 }
 
 pub(crate) fn flush(file: &File, flush: Flush) -> io::Result<()> {
