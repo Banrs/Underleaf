@@ -5,9 +5,9 @@ This maps the Mac app in `apps/macos/TeXLocal`, beside `docs/architecture.md`'s 
 
 ## The shell
 
-`TeXLocalApp.swift` is a SwiftUI `App` with Settings and commands; `AppDelegate` owns `AppModel` and its window
-factory. A SwiftUI shell was tried on 6 October 2026 (`d8d9cf03`) and reverted that day (`a2fd29d3`): its toolbar could
-not follow the source/PDF divider. The windows are AppKit; `NSToolbar`'s tracking separator follows it.
+`TeXLocalApp.swift` is a SwiftUI `App` with Settings, commands and a menu bar extra shown while agents are connected
+(`AgentViews.swift`); `AppDelegate` owns `AppModel` and its window factory. A SwiftUI shell was tried on 6 October 2026
+(`d8d9cf03`) and reverted that day (`a2fd29d3`): its toolbar could not follow the source/PDF divider. The windows are AppKit; `NSToolbar`'s tracking separator follows it.
 
 `AppWindowController` in `MainWindow.swift` builds the window, reports when it is main and retains its controller while
 open. `MainWindowController` adds project restoration, title and file state, closing and the workspace.

@@ -11,7 +11,8 @@ change makes a line here wrong, change the line in the same commit.
 | --- | --- | --- |
 | `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs), project checks, search, log and SyncTeX reading, diffs, templates | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
 | `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, compiling, Live Preview, history, import and export, TeX discovery | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
-| `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The two above |
+| `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
+| `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
 
 Where a new thing goes:
