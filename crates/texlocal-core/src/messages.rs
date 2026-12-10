@@ -107,6 +107,10 @@ texlocal_latex::messages! {
     reference_failed(host, output) = "{host} couldn’t be asked:\n{output}";
     nothing_to_find = "Give some words of the title or the authors to find.";
     answer_unread(host) = "{host}’s answer couldn’t be read. Try again later.";
+    zotero_not_running = "Zotero isn’t open. Open Zotero, then try again.";
+    zotero_not_allowed = "Zotero doesn’t let other applications read its library. In Zotero’s Settings › Advanced, turn on “Allow other applications on this computer to communicate with Zotero”, then try again.";
+    zotero_too_old = "This Zotero can’t share its library with other applications. Update to Zotero 7 or later, then try again.";
+    zotero_not_for_agents = "An agent can’t read the person’s Zotero library: allowing it into a project doesn’t open the library to it.";
     not_a_pdf(name) = "“{name}” isn’t a PDF.";
     pdf_too_large(name) = "“{name}” is over 200 MB, more than a paper holds.";
     pdf_unread(error) = "The PDF’s text couldn’t be read: {error}";

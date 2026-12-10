@@ -1,7 +1,8 @@
 mod common;
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -2211,6 +2212,155 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
         rig.refuse("AddCitation", json!({ "entry": "<html>" })),
         ErrorKind::Invalid
     );
+}
+
+/// Zotero on a free port of the loopback, answering each request, head and body, as `answer` says.
+fn zotero(answer: fn(&str) -> (u16, String)) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut read = [0; 4096];
+            let complete = |request: &str| {
+                request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    let length = head.to_ascii_lowercase().lines().find_map(|line| {
+                        Some(
+                            line.strip_prefix("content-length:")?
+                                .trim()
+                                .parse()
+                                .unwrap(),
+                        )
+                    });
+                    body.len() >= length.unwrap_or(0)
+                })
+            };
+            while !complete(&request) {
+                let n = stream.read(&mut read).unwrap();
+                assert!(n > 0, "{request}");
+                request.push_str(std::str::from_utf8(&read[..n]).unwrap());
+            }
+            let (status, body) = answer(&request);
+            let head = format!(
+                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all((head + &body).as_bytes()).unwrap();
+        }
+    });
+    port
+}
+
+const ZOTERO_ITEMS: &str = r#"[
+    {"key": "X42A7DEE", "meta": {"parsedDate": "2016-02-11"}, "data": {"key": "X42A7DEE",
+     "itemType": "journalArticle", "title": "Observation of Gravitational Waves", "date": "2016-02-11",
+     "creators": [{"creatorType": "author", "firstName": "B. P.", "lastName": "Abbott"}],
+     "publicationTitle": "Physical Review Letters"}},
+    {"key": "BCDF2345", "meta": {"parsedDate": "1984"}, "data": {"key": "BCDF2345", "itemType": "book",
+     "title": "The TeXbook", "date": "1984", "creators": [], "publisher": "Addison-Wesley"}}
+]"#;
+
+/// Zotero 7 with Better BibTeX, as their documentation and source describe them.
+fn zotero_with_better_bibtex(request: &str) -> (u16, String) {
+    assert!(
+        request.contains("\r\nZotero-API-Version: 3\r\n"),
+        "{request}"
+    );
+    let rpc = |result: Value| json!({ "jsonrpc": "2.0", "result": result, "id": 1 }).to_string();
+    let entry =
+        "@article{LIGO2016,\n  title = {Observation of Gravitational Waves},\n  year = {2016}\n}\n";
+    match request.lines().next().unwrap() {
+        line if line.starts_with("GET /api/users/0/items?q=gravitational%20waves&") => {
+            (200, ZOTERO_ITEMS.into())
+        }
+        "POST /better-bibtex/json-rpc HTTP/1.1" if request.contains(r#""item.citationkey""#) => {
+            (200, rpc(json!({ "X42A7DEE": "LIGO2016" })))
+        }
+        "POST /better-bibtex/json-rpc HTTP/1.1"
+            if request.contains(r#"[["LIGO2016"],"bibtex"]"#) =>
+        {
+            (200, rpc(json!(entry)))
+        }
+        _ => (404, "No endpoint found\n".into()),
+    }
+}
+
+/// Zotero 7 without Better BibTeX.
+fn zotero_alone(request: &str) -> (u16, String) {
+    match request.lines().next().unwrap() {
+        "GET /api/users/0/items/BCDF2345?format=bibtex HTTP/1.1" => (
+            200,
+            "\n@book{knuth_texbook_1984,\n\ttitle = {The {TeXbook}},\n\tauthor = {Knuth, Donald E.},\n\tyear = {1984}\n}\n"
+                .into(),
+        ),
+        _ => (404, "No endpoint found\n".into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_else_our_own() {
+    let port = zotero(zotero_with_better_bibtex);
+    let bib = "@book{knuth, title = {The {TeXbook}}, year = {1984}}\n";
+    let rig = Rig::open_with(
+        &[("main.tex", "\\bibliography{refs}\n"), ("refs.bib", bib)],
+        |library| {
+            library.service.ask_zotero_at(port);
+        },
+    )
+    .await;
+    let found = rig.call("FindInZotero", json!({ "query": " gravitational waves " }));
+    assert_eq!(
+        found[0],
+        json!({
+            "id": "zotero:X42A7DEE",
+            "title": "Observation of Gravitational Waves",
+            "authors": ["B. P. Abbott"],
+            "year": 2016,
+            "venue": "Physical Review Letters",
+            "source": "zotero",
+            "inBibliography": null
+        })
+    );
+    assert_eq!(found[1]["inBibliography"], "knuth");
+    let added = rig.call("AddReference", json!({ "id": "zotero:X42A7DEE" }));
+    assert_eq!(
+        (&added["key"], &added["file"]),
+        (&json!("LIGO2016"), &json!("refs.bib"))
+    );
+    assert_eq!(
+        rig.read("refs.bib"),
+        format!(
+            "{bib}\n@article{{LIGO2016,\n  title = {{Observation of Gravitational Waves}},\n  year = {{2016}}\n}}\n"
+        )
+    );
+    rig.library.service.ask_zotero_at(zotero(zotero_alone));
+    let added = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
+    assert_eq!(added["key"], "knuth1984texbook");
+    let missing = rig.reply(rig.send(SESSION, "AddReference", json!({ "id": "zotero:ZZZZZZZZ" })));
+    assert_eq!(missing.unwrap_err().kind, ErrorKind::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zotero_closed_not_allowing_other_applications_or_too_old_says_so() {
+    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let not_allowed = zotero(|_| (403, "Local API is not enabled".into()));
+    let old = zotero(|_| (404, "No endpoint found\n".into()));
+    for (port, said) in [
+        (closed, "zotero_not_running"),
+        (not_allowed, "zotero_not_allowed"),
+        (old, "zotero_too_old"),
+    ] {
+        rig.library.service.ask_zotero_at(port);
+        let asked = rig.send(SESSION, "FindInZotero", json!({ "query": "waves" }));
+        let refused = rig.reply(asked).unwrap_err();
+        assert_eq!(refused.message["id"], said);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

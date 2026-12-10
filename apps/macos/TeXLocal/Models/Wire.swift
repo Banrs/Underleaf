@@ -326,7 +326,7 @@ nonisolated struct BuildSummary: Decodable, Hashable, Sendable {
 }
 
 nonisolated enum Catalog: String, Decodable, CaseIterable, Hashable, Sendable {
-    case crossref, pubmed
+    case crossref, pubmed, zotero
 }
 
 nonisolated struct Change: Decodable, Hashable, Sendable {
@@ -658,6 +658,13 @@ nonisolated struct FileText: Decodable, Hashable, Sendable {
     var to: Int
     var text: String
     var unsaved: Bool
+}
+
+nonisolated struct FindInZotero: SessionRequest {
+    typealias Reply = [FoundReference]
+    static let command = "FindInZotero"
+
+    var query: String
 }
 
 nonisolated struct FindReferences: SessionRequest {
@@ -1305,6 +1312,10 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case referenceFailed = "reference_failed"
     case nothingToFind = "nothing_to_find"
     case answerUnread = "answer_unread"
+    case zoteroNotRunning = "zotero_not_running"
+    case zoteroNotAllowed = "zotero_not_allowed"
+    case zoteroTooOld = "zotero_too_old"
+    case zoteroNotForAgents = "zotero_not_for_agents"
     case notAPdf = "not_a_pdf"
     case pdfTooLarge = "pdf_too_large"
     case pdfUnread = "pdf_unread"
@@ -1368,6 +1379,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notALibrary = "not_a_library"
     case libraryTooLarge = "library_too_large"
     case noReferences = "no_references"
+    case stringDefinedOtherwise = "string_defined_otherwise"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"

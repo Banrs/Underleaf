@@ -1,4 +1,5 @@
-//! References found by words: where to ask Crossref and PubMed, and their answers read as candidates.
+//! References found by words: where to ask Crossref, PubMed and the person's Zotero library, and their answers read as
+//! candidates. Also how an item of Zotero's is asked for as BibTeX.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -6,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::percent_encoded;
 use crate::rich::html::decoded;
@@ -18,11 +19,13 @@ const FOUND: usize = 12;
 /// The most authors kept of each: enough to tell papers apart, where a collaboration lists a thousand.
 const AUTHORS: usize = 10;
 const EUTILS: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils";
+/// Better BibTeX's JSON-RPC, below Zotero's address.
+pub const BETTER_BIBTEX: &str = "/better-bibtex/json-rpc";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
-    // Its DOI, which `AddReference` takes.
+    // Its DOI, or `zotero:` and its item key, which `AddReference` takes.
     pub id: String,
     pub title: String,
     pub authors: Vec<String>,
@@ -37,9 +40,11 @@ pub struct Candidate {
 pub enum Catalog {
     Crossref,
     Pubmed,
+    Zotero,
 }
 
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
+static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{4}\b").unwrap());
 
 pub fn crossref_search(query: &str) -> String {
     format!(
@@ -62,22 +67,49 @@ pub fn pubmed_summaries(ids: &[String]) -> String {
     )
 }
 
+/// The items of the Zotero library with the words in their title, creators or year, below Zotero's address.
+pub fn zotero_search(query: &str) -> String {
+    format!(
+        "/api/users/0/items?q={}&qmode=titleCreatorYear&itemType=-attachment&itemType=-note&limit={FOUND}&format=json",
+        encoded(query)
+    )
+}
+
+/// The key of a Zotero item's id, `zotero:` and eight letters or digits.
+pub fn zotero_key(id: &str) -> Option<&str> {
+    let key = id.trim().strip_prefix("zotero:")?;
+    let plain = key.len() == 8 && key.bytes().all(|b| b.is_ascii_alphanumeric());
+    plain.then_some(key)
+}
+
+/// An item as Zotero's own BibTeX export writes it, below Zotero's address.
+pub fn zotero_bibtex(key: &str) -> String {
+    format!("/api/users/0/items/{key}?format=bibtex")
+}
+
+/// Better BibTeX's question for the citation key of an item of the person's own library.
+pub fn better_bibtex_key(key: &str) -> String {
+    rpc("item.citationkey", json!([[key]]))
+}
+
+/// Better BibTeX's question for an entry in its BibTeX, by its citation key.
+pub fn better_bibtex_entry(citation_key: &str) -> String {
+    rpc("item.export", json!([[citation_key], "bibtex"]))
+}
+
+/// The result of a JSON-RPC answer, or nothing if it is an error.
+pub fn better_bibtex_result(answer: &str) -> Option<Value> {
+    let mut answer: Value = serde_json::from_str(answer).ok()?;
+    Some(answer.get_mut("result")?.take())
+}
+
 /// What Crossref found, or nothing if its answer isn't a list of works.
 pub fn crossref_found(answer: &str) -> Option<Vec<Candidate>> {
     let answer: Value = serde_json::from_str(answer).ok()?;
     let works = answer["message"]["items"].as_array()?;
     let found = works.iter().filter_map(|work| {
         let authors = work["author"].as_array().into_iter().flatten();
-        let authors = authors.filter_map(|author| {
-            let parts: Vec<&str> = ["given", "family"]
-                .iter()
-                .filter_map(|part| author[*part].as_str())
-                .collect();
-            match parts.is_empty() {
-                true => text(&author["name"]),
-                false => Some(plain(&parts.join(" "))),
-            }
-        });
+        let authors = authors.filter_map(|author| person(author, ["given", "family"]));
         let year = work["issued"]["date-parts"][0][0].as_u64();
         Some(Candidate {
             id: work["DOI"].as_str()?.to_owned(),
@@ -124,12 +156,54 @@ pub fn pubmed_found(answer: &str) -> Option<Vec<Candidate>> {
     Some(found.collect())
 }
 
+/// The items of a Zotero library, those without a title, such as notes, left out.
+pub fn zotero_found(answer: &str) -> Option<Vec<Candidate>> {
+    let answer: Value = serde_json::from_str(answer).ok()?;
+    let found = answer.as_array()?.iter().filter_map(|item| {
+        let data = &item["data"];
+        let creators = data["creators"].as_array().into_iter().flatten();
+        let creators = creators.filter_map(|creator| person(creator, ["firstName", "lastName"]));
+        let year = data["date"].as_str().and_then(|date| YEAR.find(date));
+        let venues = [
+            "publicationTitle",
+            "proceedingsTitle",
+            "bookTitle",
+            "publisher",
+        ];
+        Some(Candidate {
+            id: format!("zotero:{}", item["key"].as_str()?),
+            title: text(&data["title"])?,
+            authors: creators.take(AUTHORS).collect(),
+            year: year.and_then(|year| year.as_str().parse().ok()),
+            venue: venues.iter().find_map(|venue| text(&data[*venue])),
+            source: Catalog::Zotero,
+        })
+    });
+    Some(found.collect())
+}
+
 /// The services' candidates in the order given, each DOI once, at most twelve.
 pub fn merged(found: impl IntoIterator<Item = Vec<Candidate>>) -> Vec<Candidate> {
     let mut seen = HashSet::new();
     let found = found.into_iter().flatten();
     let found = found.filter(|candidate| seen.insert(candidate.id.to_lowercase()));
     found.take(FOUND).collect()
+}
+
+fn rpc(method: &str, params: Value) -> String {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": 1 }).to_string()
+}
+
+/// A person's name from its parts, else as one name, as an organisation's is.
+fn person(person: &Value, parts: [&str; 2]) -> Option<String> {
+    let parts: Vec<&str> = parts
+        .iter()
+        .filter_map(|part| person[*part].as_str())
+        .collect();
+    match parts.is_empty() {
+        true => text(&person["name"]),
+        false => Some(plain(&parts.join(" "))),
+    }
 }
 
 fn encoded(query: &str) -> String {
@@ -154,6 +228,7 @@ mod tests {
     const CROSSREF: &str = include_str!("../tests/fixtures/lookup/crossref.json");
     const ESEARCH: &str = include_str!("../tests/fixtures/lookup/esearch.json");
     const ESUMMARY: &str = include_str!("../tests/fixtures/lookup/esummary.json");
+    const ZOTERO: &str = include_str!("../tests/fixtures/lookup/zotero.json");
 
     #[test]
     fn a_search_sends_only_the_words_encoded() {
@@ -251,5 +326,84 @@ mod tests {
             ..crossref[0].clone()
         });
         assert_eq!(merged([many.collect()]).len(), 12);
+    }
+
+    #[test]
+    fn zoteros_items_are_asked_for_by_words_and_read_from_its_documented_json_without_notes() {
+        assert_eq!(
+            zotero_search("Gödel & co"),
+            "/api/users/0/items?q=G%C3%B6del%20%26%20co&qmode=titleCreatorYear&itemType=-attachment&\
+             itemType=-note&limit=12&format=json"
+        );
+        let found = zotero_found(ZOTERO).unwrap();
+        let ids: Vec<&str> = found.iter().map(|found| found.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "zotero:X42A7DEE",
+                "zotero:BCDF2345",
+                "zotero:KNUTH984",
+                "zotero:S9ECT10N"
+            ]
+        );
+        assert_eq!(
+            found[0],
+            Candidate {
+                id: "zotero:X42A7DEE".into(),
+                title: "Observation of Gravitational Waves from a Binary Black Hole Merger".into(),
+                authors: vec![
+                    "B. P. Abbott".into(),
+                    "LIGO Scientific Collaboration".into()
+                ],
+                year: Some(2016),
+                venue: Some("Physical Review Letters".into()),
+                source: Catalog::Zotero,
+            }
+        );
+        let venues: Vec<_> = found.iter().map(|found| found.venue.as_deref()).collect();
+        assert_eq!(
+            venues[1..],
+            [
+                Some("Advances in Neural Information Processing Systems"),
+                Some("Addison-Wesley"),
+                Some("Literate Programming")
+            ]
+        );
+        assert_eq!((found[2].year, found[3].year), (Some(1984), None));
+        assert_eq!(zotero_found("Local API is not enabled"), None);
+    }
+
+    #[test]
+    fn a_zotero_item_is_asked_for_by_its_key_and_better_bibtex_by_json_rpc() {
+        assert_eq!(zotero_key(" zotero:X42A7DEE "), Some("X42A7DEE"));
+        for not in [
+            "X42A7DEE",
+            "zotero:X42A7DE",
+            "zotero:../../x",
+            "zotero:X42A7DEE?a",
+        ] {
+            assert_eq!(zotero_key(not), None, "{not}");
+        }
+        assert_eq!(
+            zotero_bibtex("X42A7DEE"),
+            "/api/users/0/items/X42A7DEE?format=bibtex"
+        );
+        let asked = |request: String| serde_json::from_str::<Value>(&request).unwrap();
+        assert_eq!(
+            asked(better_bibtex_key("X42A7DEE")),
+            json!({ "jsonrpc": "2.0", "method": "item.citationkey", "params": [["X42A7DEE"]], "id": 1 })
+        );
+        assert_eq!(
+            asked(better_bibtex_entry("abbott2016")),
+            json!({ "jsonrpc": "2.0", "method": "item.export", "params": [["abbott2016"], "bibtex"], "id": 1 })
+        );
+        let keyed = r#"{"jsonrpc":"2.0","result":{"X42A7DEE":"abbott2016"},"id":1}"#;
+        assert_eq!(
+            better_bibtex_result(keyed),
+            Some(json!({ "X42A7DEE": "abbott2016" }))
+        );
+        let failed =
+            r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"not found: x"},"id":null}"#;
+        assert_eq!(better_bibtex_result(failed), None);
     }
 }

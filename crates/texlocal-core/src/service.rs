@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 
 use schemars::JsonSchema;
@@ -36,6 +37,7 @@ pub struct Service {
     pub(crate) hub: OnceLock<mpsc::Sender<Said>>,
     sent: Mutex<Sent<LibrarySection>>,
     pub(crate) agents: Agents,
+    zotero_port: AtomicU16,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -127,7 +129,18 @@ impl Service {
             hub: OnceLock::new(),
             sent: Mutex::default(),
             agents,
+            zotero_port: AtomicU16::new(23119),
         }
+    }
+
+    /// Asks Zotero at another port of the loopback, where a test's server stands in for it.
+    pub fn ask_zotero_at(&self, port: u16) {
+        self.zotero_port.store(port, Ordering::Relaxed);
+    }
+
+    pub(crate) fn zotero(&self) -> String {
+        let port = self.zotero_port.load(Ordering::Relaxed);
+        format!("http://127.0.0.1:{port}")
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectInfo>, CoreError> {

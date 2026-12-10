@@ -172,6 +172,9 @@ service failing leaves the other's. `reference_in_pdf` takes a full path, as `im
 it reads the first two pages' text and the title from the PDF's metadata, with PDFKit on a Mac and Poppler's
 `pdftotext` and `pdfinfo` on Linux, and refuses a file over 200 MB or one that isn't a PDF.
 
+No tool reaches the person's Zotero library: the person allowed the agent into a project, not into their library, so
+`Sessions::ask` refuses `FindInZotero` and an `AddReference` or `AgentAddReference` of a `zotero:` id, in the core.
+
 `tidy_bibliography` only reads: each finding is a proposal, and nothing changes until its fix is passed to
 `apply_bibliography_fix`, a call of its own with a version before it like any edit. A merge takes the duplicate out of
 the bibliography and cites the kept entry in its place, in every file at once; a fix the bibliography no longer calls

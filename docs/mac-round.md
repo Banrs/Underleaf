@@ -59,6 +59,26 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   dropped on the bibliography sends `ImportReferences` with its full path, then says which keys were added, which were
   renamed (`renamed`) and which were there already (`skipped`, with `inBibliography`). Offer `InstallPandoc` when it
   answers that Pandoc is missing. Try it on exports from Zotero, Mendeley and EndNote.
+- Zotero (roadmap step 3, core built, never run against a real Zotero): the request shapes come from Zotero's
+  `server_localAPI.js` and `server.js` and Better BibTeX's `json-rpc.ts`, and the tests answer with JSON written from
+  them. Check each against Zotero 7, with Better BibTeX and without, and save the real answers as the fixtures:
+  - `curl -H 'Zotero-API-Version: 3' 'http://127.0.0.1:23119/api/users/0/items?q=attention&qmode=titleCreatorYear&itemType=-attachment&itemType=-note&limit=12&format=json'`
+    (`FindInZotero`): an array of items, each with `key` and `data` (`title`, `creators`, `date`,
+    `publicationTitle`, `proceedingsTitle`, `bookTitle`, `publisher`).
+  - `curl -H 'Zotero-API-Version: 3' 'http://127.0.0.1:23119/api/users/0/items/<itemKey>?format=bibtex'` (Zotero's own
+    BibTeX, when Better BibTeX doesn't answer or doesn't key the item).
+  - `curl -H 'Zotero-API-Version: 3' -H 'Content-Type: application/json' --data-binary '{"jsonrpc":"2.0","method":"item.citationkey","params":[["<itemKey>"]],"id":1}' http://127.0.0.1:23119/better-bibtex/json-rpc`,
+    then `--data-binary '{"jsonrpc":"2.0","method":"item.export","params":[["<citekey>"],"bibtex"],"id":1}'` to the
+    same URL: the result is the entry under Better BibTeX's key, which `AddReference` keeps. That a bare item key
+    means My Library, and that `"bibtex"` names Better BibTeX's translator, are read from its source.
+  - The three errors: Zotero closed (`zotero_not_running`); "Allow other applications on this computer to communicate
+    with Zotero" off (403, `zotero_not_allowed`); Zotero 6, which has no `/api/` (404, `zotero_too_old`).
+  - The app: a citation picker that sends `FindInZotero` as the person types and lists the matches as
+    `FindReferences`' are, marking those in the bibliography; choosing one sends `AddReference` with its `zotero:` id.
+    Better BibTeX's own picker (CAYW) would be the app's to call. Agree the pictures first.
+  - Open: how a `.bib` that Zotero or Better BibTeX exports automatically is marked, so TeXLocal never writes to it.
+    Better BibTeX's JSON-RPC has an `autoexport` namespace that may list them; check what it gives, then make
+    `AddReference` and `ImportReferences` refuse such a file or choose another.
 - DBLP isn't asked yet: from the container, dblp.org's search, its mirrors and its `.bib` records all answered with
   its bot check (HTTP 202 and a page asking for JavaScript), whatever the user agent. Try
   `curl 'https://dblp.org/search/publ/api?q=attention&format=json&h=8'` from a Mac; if it answers JSON, save it as a

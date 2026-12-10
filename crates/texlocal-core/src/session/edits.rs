@@ -172,14 +172,21 @@ impl Actor {
     }
 
     /// Adds fetched BibTeX to the bibliography the main file names, else the project's first `.bib`, else a new
-    /// `references.bib`, unless one of them has an entry with its DOI or arXiv identifier already.
-    pub fn add_citation(&mut self, fetched: String, agent: bool, reply: Pending<AddedCitation>) {
-        match self.citation(&fetched, agent) {
+    /// `references.bib`, unless one of them has an entry with its DOI or arXiv identifier already. `keyed` keeps the
+    /// entry's own key.
+    pub fn add_citation(
+        &mut self,
+        fetched: String,
+        keyed: bool,
+        agent: bool,
+        reply: Pending<AddedCitation>,
+    ) {
+        match self.citation(&fetched, keyed, agent) {
             Ok(Citation::Had(found)) => reply.send(Ok(found)),
             Ok(Citation::Add(_)) => self.before(
                 Some(Reason::AddCitation),
                 Ok(Box::new(move |actor, snapshot| {
-                    match actor.citation(&fetched, agent)? {
+                    match actor.citation(&fetched, keyed, agent)? {
                         Citation::Had(found) => Ok(found),
                         Citation::Add(then) => then(actor, snapshot),
                     }
@@ -190,23 +197,19 @@ impl Actor {
         }
     }
 
-    /// Fetches the BibTeX for a DOI or an arXiv identifier, off the actor, then adds it as `add_citation` does.
-    pub fn add_reference(&mut self, id: &str, agent: bool, reply: Pending<AddedCitation>) {
-        let Some(source) = cite::citation_source(id) else {
-            let refused = messages::not_a_reference(id.trim());
-            return reply.send(Err(CoreError::bad_request(refused)));
-        };
+    /// Fetches the BibTeX for a DOI, an arXiv identifier or an item of Zotero's, off the actor, then adds it as
+    /// `add_citation` does.
+    pub fn add_reference(&mut self, id: String, agent: bool, reply: Pending<AddedCitation>) {
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
         let tx = self.core.tx.clone();
         tokio::spawn(async move {
-            let path = service.tool_paths().0;
-            match citations::fetch(&service.processes, children, &source, &path).await {
-                Ok(fetched) => {
+            match citations::fetch(&service, children, &id).await {
+                Ok((fetched, keyed)) => {
                     let add = move |actor: &mut Actor| {
                         if actor.closing() {
                             return reply.send(Err(super::gone()));
                         }
-                        actor.add_citation(fetched, agent, reply);
+                        actor.add_citation(fetched, keyed, agent, reply);
                     };
                     let _ = tx.send(Msg::Snapshotted(Box::new(add)));
                 }
@@ -232,9 +235,9 @@ impl Actor {
         })
     }
 
-    fn citation(&mut self, fetched: &str, agent: bool) -> Result<Citation, CoreError> {
+    fn citation(&mut self, fetched: &str, keyed: bool, agent: bool) -> Result<Citation, CoreError> {
         let taken = self.defined(SymbolKind::Citation)?;
-        let tidied = cite::tidy(fetched, taken)
+        let tidied = cite::tidy(fetched, keyed, taken)
             .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
         for (bib, text) in self.bibliography_texts() {
             let had = cite::find_entry(&text, tidied.doi.as_deref(), tidied.eprint.as_deref());
@@ -306,14 +309,23 @@ impl Actor {
         Ok((file, add))
     }
 
-    /// Finds references by words, off the actor, marking those the bibliography has already.
-    pub fn find_references(&self, query: String, reply: Pending<Vec<FoundReference>>) {
+    /// Finds references by words, in Crossref and PubMed or in Zotero, off the actor, marking those the bibliography
+    /// has already.
+    pub fn find_references(
+        &self,
+        query: String,
+        zotero: bool,
+        reply: Pending<Vec<FoundReference>>,
+    ) {
         let bibs = self.bibliography_texts().into_iter();
         let bibs: Vec<String> = bibs.map(|(_, text)| text).collect();
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
         tokio::spawn(async move {
             let path = service.tool_paths().0;
-            let found = citations::search(&service.processes, children, &query, &path).await;
+            let found = match zotero {
+                true => citations::in_zotero(&service, children, &query).await,
+                false => citations::search(&service.processes, children, &query, &path).await,
+            };
             let marked = |reference: Candidate| FoundReference {
                 in_bibliography: bibs.iter().find_map(|bib| cite::entry_for(bib, &reference)),
                 reference,

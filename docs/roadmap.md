@@ -80,7 +80,7 @@ A reference is looked up, never typed from memory, by a person or an agent.
   identifier from its first pages or its file's name, and its title from its metadata, and looks the entry up.
 - **From another reference manager** (core built; the app's part is in `docs/mac-round.md`): a `.ris` file or an
   EndNote XML library becomes entries to add, through Pandoc.
-- **Zotero:** read the user's library through Zotero 7's local API (`localhost:23119`, once the user allows it in
+- **Zotero** (core built, unverified against a real Zotero; the app's part is in `docs/mac-round.md`): read the user's library through Zotero 7's local API (`localhost:23119`, once the user allows it in
   Zotero) and, when Better BibTeX is installed, use its keys and its citation picker. Entries cited are copied into
   the project's `.bib`, so it compiles without Zotero. A `.bib` Zotero exports automatically is never written to.
 - **Tidying a bibliography** (core built; the app's part is in `docs/mac-round.md`): duplicates, missing fields,

@@ -917,6 +917,19 @@ async fn a_papers_pdf_anywhere_gives_its_doi_and_title() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cant_read_the_persons_zotero_library() {
+    let rig = project().await;
+    for (command, asked) in [
+        ("FindInZotero", json!({ "query": "waves" })),
+        ("AgentAddReference", json!({ "id": "zotero:X42A7DEE" })),
+        ("AddReference", json!({ "id": "zotero:X42A7DEE" })),
+    ] {
+        let refused = rig.sessions.ask(SESSION, command, asked).await.unwrap_err();
+        assert_eq!(refused.message.id, "zotero_not_for_agents", "{command}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_search_for_no_words_is_refused_before_anything_is_sent() {
     let rig = project().await;
     let asked = json!({ "query": "  " });

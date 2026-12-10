@@ -8,6 +8,7 @@ use std::time::Duration;
 use texlocal_latex::cite::PdfReference;
 use texlocal_latex::diff::DiffLine;
 use texlocal_latex::logparse::Fix;
+use texlocal_latex::lookup;
 use texlocal_latex::project::Indexed;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::SymbolKind;
@@ -67,9 +68,10 @@ requests! {
             actor.before(Some(Reason::Rename), rename, pending);
         },
         ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, pending),
-        AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, false, pending),
-        AddReference { id: String } -> AddedCitation => actor.add_reference(&id, false, pending),
-        FindReferences { query: String } -> Vec<FoundReference> => actor.find_references(query, pending),
+        AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, false, false, pending),
+        AddReference { id: String } -> AddedCitation => actor.add_reference(id, false, pending),
+        FindReferences { query: String } -> Vec<FoundReference> => actor.find_references(query, false, pending),
+        FindInZotero { query: String } -> Vec<FoundReference> => actor.find_references(query, true, pending),
         ReferenceInPdf { path: PathBuf } -> PdfReference => actor.reference_in_pdf(path, pending),
         TidyBibliography {} -> Vec<Finding> => actor.tidy_bibliography(pending),
         ApplyTidyFix { fix: TidyFix } -> ProjectEdits => {
@@ -121,7 +123,7 @@ requests! {
             => actor.agent_replace(Query::new(&query, match_case, whole_word), replacement, pending),
         AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
             => actor.history_restore(id, paths, true, pending),
-        AgentAddReference { id: String } -> AddedCitation => actor.add_reference(&id, true, pending),
+        AgentAddReference { id: String } -> AddedCitation => actor.add_reference(id, true, pending),
         AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => actor.agent_tidy_fix(fix, pending),
         AgentImportReferences { path: PathBuf } -> ImportedReferences
             => actor.import_references(path, true, pending),
@@ -142,8 +144,8 @@ requests! {
 }
 
 impl Session {
-    /// Refuses what an agent may not ask for: to open or close a project, or to turn shell escape on, by a setting or
-    /// by the fix a build offers. `AgentApplyFix` applies the others.
+    /// Refuses what an agent may not ask for: to open or close a project, to turn shell escape on, by a setting or by
+    /// the fix a build offers (`AgentApplyFix` applies the others), or to read the person's Zotero library.
     pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
         match self {
             Self::OpenProject(_) | Self::CloseProject(_) => {
@@ -155,6 +157,15 @@ impl Session {
             Self::SetSettings(SetSettings { patch }) if patch.shell_escape.is_some() => Some(
                 CoreError::bad_request(messages::shell_escape_not_for_agents()),
             ),
+            Self::FindInZotero(_) => {
+                Some(CoreError::bad_request(messages::zotero_not_for_agents()))
+            }
+            Self::AddReference(AddReference { id })
+            | Self::AgentAddReference(AgentAddReference { id })
+                if lookup::zotero_key(id).is_some() =>
+            {
+                Some(CoreError::bad_request(messages::zotero_not_for_agents()))
+            }
             _ => None,
         }
     }

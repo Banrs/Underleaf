@@ -139,8 +139,9 @@ const FIRST: [&str; 15] = [
 ];
 
 /// The first entry of fetched BibTeX, one field a line, keyed by its first author's surname, its year and its title's
-/// first word, as Google Scholar keys them (`einstein1905does`), with a letter added while `taken` says the key is used.
-pub fn tidy(source: &str, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
+/// first word, as Google Scholar keys them (`einstein1905does`), or by its own key when `keyed`, with a letter added
+/// while `taken` says the key is used.
+pub fn tidy(source: &str, keyed: bool, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
     let (entry, body) = entries(source).next()?;
     let kind = entry[1].to_ascii_lowercase();
     let mut raw = raw_fields(body);
@@ -153,7 +154,11 @@ pub fn tidy(source: &str, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
     let parsed = fields(body);
     let field = |name: &str| field(&parsed, name).map(|value| value.trim().to_owned());
     let made = key_parts(&parsed).into_iter().flatten().collect::<String>();
-    let base = [made, ascii_key(&entry[2])]
+    let mut bases = [made, ascii_key(&entry[2])];
+    if keyed {
+        bases.reverse();
+    }
+    let base = bases
         .into_iter()
         .find(|base| !base.is_empty())
         .unwrap_or_else(|| "ref".into());
@@ -368,7 +373,7 @@ pub fn library(
             );
             (added, text)
         } else {
-            let Some(tidied) = tidy(text, taken) else {
+            let Some(tidied) = tidy(text, false, taken) else {
                 continue;
             };
             (tidied.key, tidied.entry)
@@ -581,7 +586,7 @@ mod tests {
 
     #[test]
     fn a_fetched_entry_is_keyed_and_laid_out_one_field_a_line() {
-        let tidied = tidy(CROSSREF, |_| false).unwrap();
+        let tidied = tidy(CROSSREF, false, |_| false).unwrap();
         assert_eq!(tidied.key, "abbott2016observation");
         assert_eq!(
             tidied.doi.as_deref(),
@@ -596,14 +601,16 @@ mod tests {
         );
         let taken = ["abbott2016observation", "abbott2016observationa"];
         assert_eq!(
-            tidy(CROSSREF, |key| taken.contains(&key)).unwrap().key,
+            tidy(CROSSREF, false, |key| taken.contains(&key))
+                .unwrap()
+                .key,
             "abbott2016observationb"
         );
     }
 
     #[test]
     fn a_parenthesized_entry_loses_only_its_closing_parenthesis() {
-        let tidied = tidy("@misc(k,title={X})", |_| false).unwrap();
+        let tidied = tidy("@misc(k,title={X})", false, |_| false).unwrap();
         assert_eq!(tidied.entry, "@misc{x,\n  title = {X}\n}\n");
         assert_eq!(crate::bib::entry(&tidied.entry, "x").as_deref(), Some("X"));
     }
@@ -612,16 +619,23 @@ mod tests {
     fn a_key_drops_accents_and_skips_a_titles_small_first_words() {
         let arxiv = "@misc{x2023, title={The {\\\"O}rsted Effect}, author={Ashish {\\\"O}rsted and Noam Shazeer}, \
                      year={2023}, eprint={1706.03762}, archivePrefix={arXiv}}";
-        let tidied = tidy(arxiv, |_| false).unwrap();
+        let tidied = tidy(arxiv, false, |_| false).unwrap();
         assert_eq!(tidied.key, "orsted2023orsted");
         assert_eq!(tidied.eprint.as_deref(), Some("1706.03762"));
         let unicode = "@book{k, author={Gödel, Kurt}, title={On Formally Undecidable Propositions}, year={1931}}";
-        assert_eq!(tidy(unicode, |_| false).unwrap().key, "godel1931formally");
+        assert_eq!(
+            tidy(unicode, false, |_| false).unwrap().key,
+            "godel1931formally"
+        );
         let wrapped = "@book{k, author={Donald Knuth\nand Leslie Lamport}, title={Literate Programming}, year={1984}}";
-        assert_eq!(tidy(wrapped, |_| false).unwrap().key, "knuth1984literate");
+        assert_eq!(
+            tidy(wrapped, false, |_| false).unwrap().key,
+            "knuth1984literate"
+        );
         let bare = "@misc{Some_Key:1, howpublished={x}}";
-        assert_eq!(tidy(bare, |_| false).unwrap().key, "Some_Key:1");
-        assert_eq!(tidy("no entry", |_| false), None);
+        assert_eq!(tidy(bare, false, |_| false).unwrap().key, "Some_Key:1");
+        assert_eq!(tidy(arxiv, true, |_| false).unwrap().key, "x2023");
+        assert_eq!(tidy("no entry", false, |_| false), None);
     }
 
     #[test]

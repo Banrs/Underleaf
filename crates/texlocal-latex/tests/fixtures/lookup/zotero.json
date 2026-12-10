@@ -1,0 +1,181 @@
+[
+    {
+        "key": "X42A7DEE",
+        "version": 1203,
+        "library": {
+            "type": "user",
+            "id": 0,
+            "name": "My Library",
+            "links": {
+                "alternate": {
+                    "href": "https://www.zotero.org/",
+                    "type": "text/html"
+                }
+            }
+        },
+        "links": {
+            "self": {
+                "href": "http://localhost:23119/api/users/0/items/X42A7DEE",
+                "type": "application/json"
+            },
+            "alternate": {
+                "href": "https://www.zotero.org/users/0/items/X42A7DEE",
+                "type": "text/html"
+            }
+        },
+        "meta": {
+            "creatorSummary": "Abbott et al.",
+            "parsedDate": "2016-02-11",
+            "numChildren": 1
+        },
+        "data": {
+            "key": "X42A7DEE",
+            "version": 1203,
+            "itemType": "journalArticle",
+            "title": "Observation of Gravitational Waves from a Binary Black Hole Merger",
+            "creators": [
+                {
+                    "creatorType": "author",
+                    "firstName": "B. P.",
+                    "lastName": "Abbott"
+                },
+                {
+                    "creatorType": "author",
+                    "name": "LIGO Scientific Collaboration"
+                }
+            ],
+            "abstractNote": "",
+            "publicationTitle": "Physical Review Letters",
+            "volume": "116",
+            "issue": "6",
+            "pages": "061102",
+            "date": "2016-02-11",
+            "DOI": "10.1103/PhysRevLett.116.061102",
+            "tags": [],
+            "collections": [],
+            "relations": {},
+            "dateAdded": "2026-11-02T09:14:55Z",
+            "dateModified": "2026-11-02T09:14:55Z"
+        }
+    },
+    {
+        "key": "BCDF2345",
+        "version": 1180,
+        "library": {
+            "type": "user",
+            "id": 0,
+            "name": "My Library"
+        },
+        "links": {},
+        "meta": {
+            "creatorSummary": "Vaswani et al.",
+            "parsedDate": "2017",
+            "numChildren": 0
+        },
+        "data": {
+            "key": "BCDF2345",
+            "version": 1180,
+            "itemType": "conferencePaper",
+            "title": "Attention is All you Need",
+            "creators": [
+                {
+                    "creatorType": "author",
+                    "firstName": "Ashish",
+                    "lastName": "Vaswani"
+                },
+                {
+                    "creatorType": "author",
+                    "firstName": "Noam",
+                    "lastName": "Shazeer"
+                }
+            ],
+            "date": "2017",
+            "proceedingsTitle": "Advances in Neural Information Processing Systems",
+            "publisher": "Curran Associates, Inc.",
+            "tags": [],
+            "collections": [],
+            "relations": {}
+        }
+    },
+    {
+        "key": "KNUTH984",
+        "version": 1100,
+        "library": {
+            "type": "user",
+            "id": 0,
+            "name": "My Library"
+        },
+        "links": {},
+        "meta": {
+            "creatorSummary": "Knuth",
+            "parsedDate": "1984-03",
+            "numChildren": 0
+        },
+        "data": {
+            "key": "KNUTH984",
+            "version": 1100,
+            "itemType": "book",
+            "title": "The TeXbook",
+            "creators": [
+                {
+                    "creatorType": "author",
+                    "firstName": "Donald E.",
+                    "lastName": "Knuth"
+                }
+            ],
+            "date": "March 1984",
+            "publisher": "Addison-Wesley",
+            "place": "Reading, Mass.",
+            "tags": [],
+            "collections": [],
+            "relations": {}
+        }
+    },
+    {
+        "key": "NOTE5678",
+        "version": 1210,
+        "library": {
+            "type": "user",
+            "id": 0,
+            "name": "My Library"
+        },
+        "links": {},
+        "meta": {
+            "numChildren": 0
+        },
+        "data": {
+            "key": "NOTE5678",
+            "version": 1210,
+            "itemType": "note",
+            "note": "<p>Read the attention paper again</p>",
+            "tags": [],
+            "collections": [],
+            "relations": {}
+        }
+    },
+    {
+        "key": "S9ECT10N",
+        "version": 1190,
+        "library": {
+            "type": "user",
+            "id": 0,
+            "name": "My Library"
+        },
+        "links": {},
+        "meta": {
+            "numChildren": 0
+        },
+        "data": {
+            "key": "S9ECT10N",
+            "version": 1190,
+            "itemType": "bookSection",
+            "title": "Literate Programming",
+            "creators": [],
+            "date": "",
+            "bookTitle": "Literate Programming",
+            "tags": [],
+            "collections": [],
+            "relations": {}
+        }
+    }
+]
