@@ -805,9 +805,9 @@ async fn a_change_while_the_project_was_closed_is_kept_as_a_version_on_opening()
     rig.call("SaveVersion", json!({ "name": "Draft" }));
     rig.call("CloseProject", json!({}));
     fs::write(rig.root().join("ch.tex"), "theirs\n").unwrap();
-    rig.call("OpenProject", json!({ "id": rig.id, "autoCompile": false }));
+    rig.call_to(2, "OpenProject", json!({ "id": rig.id, "autoCompile": false }));
     let reasons = || {
-        let versions = rig.call("ListVersions", json!({}));
+        let versions = rig.call_to(2, "ListVersions", json!({}));
         let reasons = versions.as_array().unwrap().iter();
         reasons
             .map(|version| version["reason"].clone())
