@@ -28,6 +28,31 @@ extension SourceTextView {
         return apply(document.pasteTable(cells, at: selectedRange(), booktabs: booktabs), named: String(localized: "Paste as Table"))
     }
 
+    /// Looks only at the pasteboard's types, as `canPasteTable` does.
+    var canPasteLaTeX: Bool { isEditable && document.editable && NSPasteboard.general.availableType(from: [.html, .rtf, .string]) != nil }
+
+    /// Pastes rich text as LaTeX, in line when it's a single paragraph: the pasteboard's HTML, its RTF as AppKit writes it
+    /// in HTML, or its plain text.
+    func pasteLaTeX(from board: NSPasteboard = .general, booktabs: Bool) -> Bool {
+        guard isEditable, let html = board.string(forType: .html) ?? board.data(forType: .rtf).flatMap({ Self.html(rtf: $0) })
+                ?? board.string(forType: .string).map({ Self.html(plain: $0) }) else { return false }
+        return apply(document.pasteRich(html, at: selectedRange(), booktabs: booktabs), named: String(localized: "Paste as LaTeX"))
+    }
+
+    private static func html(rtf: Data) -> String? {
+        guard let text = NSAttributedString(rtf: rtf, documentAttributes: nil),
+              let html = try? text.data(from: NSRange(location: 0, length: text.length),
+                                        documentAttributes: [.documentType: NSAttributedString.DocumentType.html]) else { return nil }
+        return String(data: html, encoding: .utf8)
+    }
+
+    /// Plain text as HTML paragraphs, a blank line ending each.
+    private static func html(plain: String) -> String {
+        let escaped = plain.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        return "<p>" + escaped.replacingOccurrences(of: "\n\n", with: "</p><p>") + "</p>"
+    }
+
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
         guard document.editable, super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings) else {
             return false

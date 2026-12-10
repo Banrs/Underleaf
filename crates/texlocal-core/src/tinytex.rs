@@ -1,13 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-use tokio::process::Command;
-
 use crate::error::CoreError;
-use crate::messages;
-use crate::packages::{checked, run, said};
+use crate::packages::{checked, run};
 use crate::process::{self, Processes};
 use crate::tex::{executable, join_path};
+use crate::{messages, release};
 
 const RELEASE: &str = "https://api.github.com/repos/rstudio/tinytex-releases/releases/latest";
 const UNFINISHED: &str = ".texlocal-tinytex-";
@@ -32,17 +29,8 @@ async fn install_into(processes: &Processes, root: &Path, path_env: &str) -> Res
     if root.exists() {
         return Err(CoreError::conflict(messages::tinytex_there(root.display())));
     }
-    let parent = root.parent().expect("TinyTeX's folder is in another");
-    std::fs::create_dir_all(parent)?;
-    for entry in std::fs::read_dir(parent)?.filter_map(Result::ok) {
-        if entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-    let temp = tempfile::Builder::new()
-        .prefix(UNFINISHED)
-        .tempdir_in(parent)?;
-    unpack(processes, temp.path(), path_env).await?;
+    let temp = release::beside(root, UNFINISHED)?;
+    release::unpack(processes, "TinyTeX", RELEASE, BUNDLE, temp.path(), path_env).await?;
     let name = root.file_name().expect("TinyTeX's folder has a name");
     let unpacked = temp.path().join(name);
     tlmgr(processes, &unpacked, path_env, &["update", "--self"]).await?;
@@ -55,81 +43,6 @@ async fn install_into(processes: &Processes, root: &Path, path_env: &str) -> Res
         let _ = std::fs::rename(root, &unpacked);
     }
     done
-}
-
-async fn unpack(processes: &Processes, temp: &Path, path_env: &str) -> Result<(), CoreError> {
-    let release = temp.join("release.json");
-    fetch(processes, RELEASE, &release, path_env).await?;
-    let release = serde_json::from_slice(&std::fs::read(&release)?)
-        .map_err(|err| CoreError::internal(messages::unexpected(err)))?;
-    let (url, digest) =
-        bundle(&release).ok_or_else(|| CoreError::internal(messages::no_tinytex_bundle()))?;
-    let archive = temp.join("TinyTeX.tar.xz");
-    fetch(processes, url, &archive, path_env).await?;
-    if crate::sha256(&std::fs::read(&archive)?) != digest {
-        return Err(CoreError::internal(messages::tinytex_mismatch()));
-    }
-    match run(processes, None, untar(&archive, temp, path_env)).await? {
-        (0, _) => Ok(()),
-        (_, out) => Err(CoreError::internal(messages::tinytex_unpack_failed(said(
-            &out,
-        )))),
-    }
-}
-
-#[derive(Deserialize)]
-struct Release {
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
-    digest: Option<String>,
-}
-
-fn bundle(release: &Release) -> Option<(&str, &str)> {
-    let (start, end) = BUNDLE;
-    let asset =
-        (release.assets.iter()).find(|a| a.name.starts_with(start) && a.name.ends_with(end))?;
-    let digest = asset.digest.as_deref()?.strip_prefix("sha256:")?;
-    Some((&asset.browser_download_url, digest))
-}
-
-async fn fetch(
-    processes: &Processes,
-    url: &str,
-    to: &Path,
-    path_env: &str,
-) -> Result<(), CoreError> {
-    let download = download(url, to, path_env);
-    match process::run(processes, None, download, None).await? {
-        (0, ..) => Ok(()),
-        (6 | 7, ..) => Err(CoreError::unavailable(messages::github_unreachable())),
-        (28, ..) => Err(CoreError::unavailable(messages::tinytex_stalled())),
-        (_, out, _) => Err(CoreError::internal(messages::tinytex_download_failed(
-            said(&out),
-        ))),
-    }
-}
-
-fn download(url: &str, to: &Path, path_env: &str) -> Command {
-    let mut command = process::tool(Path::new("/usr/bin/curl"), path_env);
-    command
-        .args(["--fail", "--location", "--silent", "--show-error"])
-        .args(["--connect-timeout", "30"])
-        .args(["--speed-limit", "1000", "--speed-time", "60"])
-        .arg("--output")
-        .arg(to)
-        .arg(url);
-    command
-}
-
-fn untar(archive: &Path, into: &Path, path_env: &str) -> Command {
-    let mut command = process::tool(Path::new("/usr/bin/tar"), path_env);
-    command.arg("-xf").arg(archive).arg("-C").arg(into);
-    command
 }
 
 async fn tlmgr(

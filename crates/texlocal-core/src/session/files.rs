@@ -1,16 +1,19 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 
-use texlocal_latex::{is_source, is_text};
+use texlocal_latex::{is_source, is_text, project};
 
 use super::Pending;
 use super::actor::{Actor, Later, Timer};
+use crate::convert::{self, ExportedDocument};
 use crate::events::{Event, Renamed};
 use crate::import::{self, ImportConflict, Imported};
 use crate::messages;
 use crate::paths::{self, within};
 use crate::projects::{self, RenameResult};
 use crate::settings::{self, SettingsPatch, UiPatch};
-use crate::{CoreError, sys, zipexport};
+use crate::zipexport::{self, ExportedSubmission};
+use crate::{CoreError, sys};
 
 impl Actor {
     pub fn trash(&mut self, path: &str) -> Result<Option<PathBuf>, CoreError> {
@@ -126,6 +129,51 @@ impl Actor {
         }
         let project = self.core.project.clone();
         reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, replace));
+    }
+
+    /// Writes a copy for a journal to a zip at `dest`, replacing a file there only if `replace`.
+    pub fn export_submission(
+        &mut self,
+        dest: PathBuf,
+        anonymous: bool,
+        replace: bool,
+        reply: Pending<ExportedSubmission>,
+    ) {
+        if let Err(err) = self.docs.save_first(&mut self.core) {
+            return reply.send(Err(err));
+        }
+        let project = self.core.project.clone();
+        reply.spawn(move || zipexport::export_submission(&project, &dest, anonymous, replace));
+    }
+
+    /// Converts the project to a Word file at `to`, replacing a file there only if `replace`.
+    pub fn export_docx(&mut self, to: PathBuf, replace: bool, reply: Pending<ExportedDocument>) {
+        if let Err(err) = self.docs.save_first(&mut self.core) {
+            return reply.send(Err(err));
+        }
+        let Some(main) = self.tree.main.clone() else {
+            let main = settings::read_settings(&self.core.project.settings).main_file;
+            return reply.send(Err(CoreError::bad_request(messages::main_file_missing(
+                main,
+            ))));
+        };
+        let scan = self
+            .tree
+            .scan
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let bibliographies = project::bibliographies(&scan, &main);
+        drop(scan);
+        let (service, root) = (
+            Arc::clone(&self.core.service),
+            self.core.project.root.clone(),
+        );
+        let owner = Some(self.core.children);
+        tokio::spawn(async move {
+            let exported =
+                convert::export(&service, owner, &root, &main, &bibliographies, &to, replace);
+            reply.send(exported.await);
+        });
     }
 
     pub fn write_ui(&self, patch: UiPatch) -> Result<(), CoreError> {

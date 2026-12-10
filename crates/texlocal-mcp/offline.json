@@ -9,7 +9,7 @@
       "title": "TeXLocal",
       "version": "0.2.0"
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs."
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs."
   },
   "discover": {
     "resultType": "complete",
@@ -23,7 +23,7 @@
     "capabilities": {
       "tools": {}
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project` and `new_project` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.",
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.",
     "ttlMs": 0,
     "cacheScope": "private",
     "_meta": {
@@ -142,6 +142,30 @@
         },
         "annotations": {
           "title": "New project",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "import_document",
+        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "path": {
+              "description": "The full path of the document on this computer, such as a `.docx`, `.odt`, `.md` or `.html` file.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Import a document",
           "readOnlyHint": false,
           "destructiveHint": false,
           "openWorldHint": false
@@ -474,6 +498,142 @@
         }
       },
       {
+        "name": "comments",
+        "description": "Lists the comments written in the project's LaTeX files, a thread at a time: where it is, the line it is about, and each entry with who wrote it and when. A comment is a line of the source, such as `% NOTE(Ada, 2026-12-10): Is this the right citation?`, with `% REPLY(…)` lines under it, written above what it is about, so co-authors see it in TeXLocal, on Overleaf and in Git; `% TODO:` and `% FIXME:` lines are threads too. When a comment asks for a change, make it, then reply to the comment or resolve it as the person asked.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "One file to list the comments of, relative to the project's folder. Leave it out for every file.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the threads to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many threads to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Comments",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "add_comment",
+        "description": "Writes a comment into a LaTeX file, as a line the person and their co-authors see beside the text: a new thread above `line`, or with `reply` a reply under the thread at `line`, signed with this agent's name and today's date. Use it to ask or answer about the text, not for notes to yourself.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "line",
+            "text"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The LaTeX file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "The line, from 1, that the new thread goes above; with `reply`, a line of the thread to reply to.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "text": {
+              "description": "What to say, on one line: line breaks become spaces.",
+              "type": "string"
+            },
+            "reply": {
+              "description": "Whether to reply to the thread at `line` rather than start one above it. Defaults to false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Add a comment",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "resolve_comment",
+        "description": "Resolves the thread at `line` by taking its lines out of the file. History keeps the version before, so it can be read and put back. Resolve a comment only when the person asked, or when it asked for a change now made and the person wants it closed.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "line"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The LaTeX file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "A line of the thread, from 1, as `comments` gives it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Resolve a comment",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "pdf_location",
         "description": "Finds where a source line is typeset in the PDF, through SyncTeX: its page and its place there in points from the page's top-left corner. Needs a build.",
         "inputSchema": {
@@ -775,7 +935,7 @@
       },
       {
         "name": "add_reference",
-        "description": "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography has the reference already, gives the key it has. Never write a bibliography entry from memory: look the reference up with this.",
+        "description": "Adds a reference to the project's bibliography from its DOI or arXiv identifier: TeXLocal fetches its BibTeX from doi.org or arxiv.org, adds the entry, and gives the key to cite it by. If the bibliography has the reference already, gives the key it has. Never write a bibliography entry from memory: look the reference up with this. Without its DOI, find it by its title or authors with `find_reference` first, or read a paper's PDF with `reference_in_pdf`.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -803,6 +963,233 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": true
+        }
+      },
+      {
+        "name": "find_reference",
+        "description": "Finds papers, articles and books by words of their title or their authors' names, in Crossref and PubMed, and lists the matches: each one's title, authors, year, where it was published and DOI, and the key of those the project's bibliography has already. Use this rather than writing an entry from memory, or guessing a DOI: pick the match meant, then add it with `add_reference` and its DOI. Only the words given are sent, nothing about the project.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "query"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Words of its title, its authors' names, or both, such as `Vaswani attention is all you need`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Find a reference",
+          "readOnlyHint": true,
+          "openWorldHint": true
+        }
+      },
+      {
+        "name": "reference_in_pdf",
+        "description": "Reads what identifies a paper from its PDF on this computer: the DOI or arXiv identifier printed on its first page or in its file's name, and the title its metadata gives. Add it with `add_reference` and the identifier, or find it with `find_reference` and the title. Nothing is sent anywhere.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the paper's PDF on this computer.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Reference from a PDF",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "tidy_bibliography",
+        "description": "Looks through the bibliography for entries that are the same work, by DOI or by title and year; entries missing a field BibTeX needs for their type; keys written unlike most of the others; and entries nothing cites. Each finding is a proposal, and some come with a fix: merging a duplicate into the entry kept, or a key in the shape most have. Nothing changes until a fix is passed to `apply_bibliography_fix`, so show the person what is proposed, and apply only what they want.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the results to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many results to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Tidy the bibliography",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "apply_bibliography_fix",
+        "description": "Applies one fix `tidy_bibliography` proposed, passed exactly as it gave it. A merge takes the duplicate entry out and cites the kept one wherever the duplicate was cited; a rename changes the key in the bibliography and wherever it is cited. Refused if the bibliography has changed so that the fix no longer applies: tidy it again to see what it proposes now.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "fix"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fix": {
+              "description": "The fix, exactly as `tidy_bibliography` gave it.",
+              "oneOf": [
+                {
+                  "description": "Takes the entry `remove` out of the bibliography and cites `keep` wherever `remove` was cited.",
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "merge"
+                    },
+                    "value": {
+                      "type": "object",
+                      "properties": {
+                        "remove": {
+                          "type": "string"
+                        },
+                        "keep": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "remove",
+                        "keep"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "description": "Renames the citation key `from` to `to`, in the bibliography and wherever it is cited.",
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "rename"
+                    },
+                    "value": {
+                      "type": "object",
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "from",
+                        "to"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Apply a bibliography fix",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "import_references",
+        "description": "Adds the references of another reference manager's library to the project's bibliography: a BibTeX file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the library on this computer: a BibTeX (`.bib`), RIS (`.ris`), EndNote XML (`.xml`) or CSL\nJSON (`.json`) file.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Import references",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
         }
       },
       {
@@ -1444,7 +1831,7 @@
               "type": "string"
             },
             "for_arxiv": {
-              "description": "Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, and the index and\nglossary files the build made. Defaults to false.",
+              "description": "Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, the index and\nglossary files the build made, and the `.tex` files without their comment threads. Defaults to false.",
               "type": [
                 "boolean",
                 "null"
@@ -1455,6 +1842,111 @@
         },
         "annotations": {
           "title": "Export as zip",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "export_docx",
+        "description": "Saves the open documents, then converts the project to a new Word file through Pandoc, with its citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the Word file to make, ending in `.docx`. Nothing may be there yet.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Export as Word",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "export_submission",
+        "description": "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main file with what it inputs and includes written into it and its comments taken out, the last build's `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written either way.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The full path of the zip to make, ending in `.zip`. Nothing may be there yet.",
+              "type": "string"
+            },
+            "anonymous": {
+              "description": "Whether the submission is anonymous, so that the answer lists what gives the authors away. Defaults to\nfalse.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Export for submission",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "changes_pdf",
+        "description": "Saves the open documents, then makes a PDF of what changed since a version, as journals ask for with a revision: `latexdiff` marks the text added and taken out, and the marked-up copy is built as the project is, in a folder of its own. If that copy doesn't compile, no PDF is written and the answer gives TeX's errors; a change inside a table, an equation or a command's argument is the usual cause. If `latexdiff` isn't installed, the answer gives the fix for `apply_fix` that installs it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "version",
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "description": "The version's id, from `versions`: the changes are those made since it.",
+              "type": "string"
+            },
+            "path": {
+              "description": "The full path of the PDF to make, ending in `.pdf`. Nothing may be there yet.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "PDF of what changed",
           "readOnlyHint": false,
           "destructiveHint": false,
           "openWorldHint": false

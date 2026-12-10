@@ -21,6 +21,8 @@ const FRAGMENTS: &[&str] = &[
     "\\[",
     "\\]",
     "%",
+    "% NOTE(Ada, 2026-12-10): ",
+    "% TODO ",
     "{",
     "}",
     "[",
@@ -36,6 +38,12 @@ const FRAGMENTS: &[&str] = &[
     "\\newcommand{\\R}{\\mathbb{R}}",
     "\\R",
     "\\textbf{",
+    "\\begin{tabular}{l|c}\n",
+    "\\end{tabular}",
+    " & ",
+    "\\\\ ",
+    "\\hline\n",
+    "\\multicolumn{2}{c}{",
     "x",
     "word ",
     " ",
@@ -182,13 +190,16 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
         "PasteTable" => {
             json!({ "selection": selection, "cells": rng.pick(&["a\tb\n1\t2", "a,b", "a"]), "booktabs": rng.chance(2) })
         }
+        "PasteRich" => {
+            json!({ "selection": selection, "html": rng.pick(&["<b>a</b> b", "<p>a</p><ul><li>b</li></ul>", ""]), "booktabs": rng.chance(2) })
+        }
         "Partner" | "DefinitionAt" | "SymbolAt" | "ReferenceAt" => json!({ "at": at }),
         "Cite" => json!({ "key": rng.pick(&["k", "a,b", ""]), "selection": selection }),
         "StartSnippet" => {
             let mut field = || json!({ "start": rng.below(8), "length": rng.below(4), "index": 0 });
             json!({ "fields": [field(), field()], "at": at })
         }
-        "EndSnippet" | "Folds" => json!({}),
+        "EndSnippet" | "Folds" | "Threads" => json!({}),
         "InsertTab" => json!({ "selections": selections, "step": rng.below(3) as i64 - 1 }),
         "MoveLines" => json!({ "selections": selections, "up": rng.chance(2) }),
         "ToggleStyle" => {
@@ -197,6 +208,29 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
         "Wrap" => {
             json!({ "selections": selections, "template": rng.pick(&["$$0$", "\\emph{$0}", "$0"]) })
         }
+        "AddComment" | "ReplyComment" => {
+            let line = rng.below(len / 8 + 3);
+            json!({ "line": line, "author": rng.text(1), "date": "2026-12-10", "text": rng.text(2), "selections": selections })
+        }
+        "ResolveComment" | "CommentAsTodo" => {
+            json!({ "line": rng.below(len / 8 + 3), "selections": selections })
+        }
+        "TableAt" => json!({ "selection": selection }),
+        "SetTableCell" => {
+            json!({ "selection": selection, "row": rng.below(4), "cell": rng.below(4), "text": rng.text(2) })
+        }
+        "InsertTableRow" | "InsertTableColumn" => {
+            let (index, after) = (rng.below(4), rng.chance(2));
+            json!({ "selection": selection, "row": index, "below": after, "column": index, "right": after })
+        }
+        "DeleteTableRow" | "DeleteTableColumn" => {
+            let index = rng.below(4);
+            json!({ "selection": selection, "row": index, "column": index })
+        }
+        "AlignTableColumn" => {
+            json!({ "selection": selection, "column": rng.below(4), "align": rng.pick(&["left", "center", "right"]) })
+        }
+        "NextTableCell" => json!({ "selection": selection, "step": rng.below(5) as i64 - 2 }),
         "MapSelections" => {
             let edit =
                 json!({ "start": rng.offset(len), "length": rng.below(4), "text": rng.text(1) });
@@ -253,7 +287,10 @@ fn random_edits_and_calls_never_panic_and_keep_the_text() {
                 let call = *rng.pick(&calls);
                 let args = args(&mut rng, call, len);
                 let apart = in_order(&given(&args), len);
-                let answer = run(&mut doc, call, args);
+                let answer = match Source::call(&mut doc, call, args) {
+                    Err(_) if call.contains("Table") => Value::Null,
+                    answer => answer.expect(call),
+                };
                 let edits = edits(call, &answer);
                 let edited = edited(len, &edits);
                 let within = selected_ends(&answer).iter().all(|&end| end <= edited);

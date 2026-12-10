@@ -302,6 +302,11 @@ impl Service {
 }
 
 impl Agent {
+    /// The name of the program that started the connection, such as claude.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
     /// Waits until the agent may work on a project, asking the user when no lasting answer covers its program and
     /// folder. A connection is asked about one folder at a time, and not again about a folder it was refused.
     pub async fn allowed(

@@ -18,11 +18,14 @@
 mod actor;
 mod agent;
 mod agent_edits;
+mod bibliography;
 mod build;
+mod comments;
 mod document;
 mod documents;
 mod edits;
 mod files;
+mod git;
 mod history;
 mod live;
 mod navigate;
@@ -207,8 +210,9 @@ impl Sessions {
     ) -> Self {
         let hub = Hub::new(listener);
         let _ = service.hub.set(hub.queue.clone());
-        tokio::spawn(service.call("CheckTex", json!({})));
+        // Before TeX is looked for, so the agents are always published first.
         service.publish_agents();
+        tokio::spawn(service.call("CheckTex", json!({})));
         Self {
             service,
             hub,

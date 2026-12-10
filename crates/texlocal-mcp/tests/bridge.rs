@@ -223,10 +223,11 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 36] = [
+const TOOLS: [&str; 48] = [
     "projects",
     "open_project",
     "new_project",
+    "import_document",
     "project",
     "read_file",
     "compile",
@@ -235,6 +236,9 @@ const TOOLS: [&str; 36] = [
     "labels",
     "citations",
     "outline",
+    "comments",
+    "add_comment",
+    "resolve_comment",
     "pdf_location",
     "source_location",
     "page_lines",
@@ -243,6 +247,11 @@ const TOOLS: [&str; 36] = [
     "rename_symbol",
     "replace_all",
     "add_reference",
+    "find_reference",
+    "reference_in_pdf",
+    "tidy_bibliography",
+    "apply_bibliography_fix",
+    "import_references",
     "move",
     "create_folder",
     "trash",
@@ -260,6 +269,9 @@ const TOOLS: [&str; 36] = [
     "import_files",
     "put_back",
     "export_zip",
+    "export_docx",
+    "export_submission",
+    "changes_pdf",
 ];
 
 async fn reads_the_project(modern: bool) {
@@ -713,6 +725,171 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
 
     let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
     assert_eq!(unbuilt, "No compiled PDF yet");
+
+    let paper = json!({ "path": figure });
+    let not_pdf = refused(&call(&client, "reference_in_pdf", paper).await);
+    assert_eq!(not_pdf, "“plot.png” isn’t a PDF.");
+    let nothing = refused(&call(&client, "find_reference", json!({ "query": " " })).await);
+    assert_eq!(
+        nothing,
+        "Give some words of the title or the authors to find."
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_tidies_the_bibliography_by_applying_a_fix_it_was_shown() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let twice =
+        "@article{notes, author={A. Lovelace}, year={1843}, title={Notes}, journal={Taylor}}\n";
+    std::fs::write(app.root.join("refs.bib"), format!("{REFS}{twice}")).unwrap();
+    let main = MAIN.replace("\\cite{known}", "\\cite{known} and \\cite{notes}");
+    std::fs::write(app.root.join("main.tex"), &main).unwrap();
+    let client = agent(&app.socket, &app.root, false).await;
+    let tidied = call(&client, "tidy_bibliography", json!({})).await;
+    let said = ok(&tidied);
+    assert!(
+        said.contains(
+            "refs.bib:2: “notes” is the same work as “known”, on line 1 of refs.bib. Fix {\"type\":\"merge\",\"value\":\
+             {\"remove\":\"notes\",\"keep\":\"known\"}}: takes out “notes” and cites “known” in its place."
+        ),
+        "{said}"
+    );
+    let findings = tidied.structured_content.unwrap()["findings"].clone();
+    let duplicate = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "duplicate");
+    let fix = json!({ "fix": duplicate.unwrap()["fix"] });
+    let merged = call(&client, "apply_bibliography_fix", fix).await;
+    let said = ok(&merged);
+    assert!(
+        said.starts_with("Took out “notes” and cited “known” in its place, in main.tex (1 place) and refs.bib (1 place).\nVersion "),
+        "{said}"
+    );
+    assert!(merged.structured_content.unwrap()["snapshot"].is_string());
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    assert!(main.contains("\\cite{known} and \\cite{known}"), "{main}");
+    assert_eq!(
+        std::fs::read_to_string(app.root.join("refs.bib")).unwrap(),
+        REFS
+    );
+    let versions = ok(&call(&client, "versions", json!({})).await);
+    assert!(versions.contains("Before an Agent’s Edits"), "{versions}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_comments_replies_and_resolves_with_a_version_before() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let comment = |line, text: &str, reply| json!({ "path": "main.tex", "line": line, "text": text, "reply": reply });
+    let added = call(&client, "add_comment", comment(4, "Cite\nmore?", false)).await;
+    let said = ok(&added);
+    assert!(
+        said.starts_with("Added a comment above line 4 of main.tex.\nVersion "),
+        "{said}"
+    );
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let note = main.lines().nth(3).unwrap();
+    assert!(
+        note.starts_with("% NOTE(") && note.ends_with("): Cite more?"),
+        "{main}"
+    );
+
+    let listed = ok(&call(&client, "comments", json!({})).await);
+    let author = note
+        .strip_prefix("% NOTE(")
+        .unwrap()
+        .split_once(')')
+        .unwrap()
+        .0;
+    assert_eq!(
+        listed,
+        format!(
+            "1 comment thread:\nmain.tex:4, about line 5: See \\ref{{intro}} and \\cite{{known}}.\n  NOTE {author}: Cite more?"
+        )
+    );
+    let replied = ok(&call(&client, "add_comment", comment(4, "Yes.", true)).await);
+    assert!(
+        replied.starts_with(
+            "Replied to the comment at main.tex:4.\nPart of this agent's current burst"
+        ),
+        "{replied}"
+    );
+    let listed = call(&client, "comments", json!({ "path": "main.tex" })).await;
+    let threads = listed.structured_content.unwrap()["threads"].clone();
+    assert_eq!(threads[0]["entries"][1]["text"], "Yes.");
+
+    let resolve = |line| json!({ "path": "main.tex", "line": line });
+    let wrong = refused(&call(&client, "resolve_comment", resolve(3)).await);
+    assert!(wrong.contains("has no comment at line 3"), "{wrong}");
+    ok(&call(&client, "resolve_comment", resolve(5)).await);
+    assert_eq!(
+        std::fs::read_to_string(app.root.join("main.tex")).unwrap(),
+        MAIN
+    );
+    assert_eq!(
+        ok(&call(&client, "comments", json!({})).await),
+        "No comments."
+    );
+    client.cancel().await.unwrap();
+}
+
+/// Whether Pandoc 3 or later is installed for the tests that run it; they pass without it.
+fn pandoc() -> bool {
+    let said = std::process::Command::new("pandoc")
+        .arg("--version")
+        .output();
+    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+    let found = said.is_ok_and(|said| said.starts_with("pandoc 3"));
+    if !found {
+        eprintln!("Pandoc 3 isn't installed, so this test checks nothing.");
+    }
+    found
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_imports_a_document_as_a_project_and_exports_one_to_word() {
+    if !pandoc() {
+        return;
+    }
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("Notes.html");
+    let html =
+        "<h1>Notes</h1><p>Some <em>text</em> and <img src=\"elsewhere.png\" alt=\"a plot\">.</p>";
+    std::fs::write(&notes, html).unwrap();
+    let relative =
+        refused(&call(&client, "import_document", json!({ "path": "Notes.html" })).await);
+    assert_eq!(relative, "“Notes.html” isn’t a full path.");
+    let imported = call(&client, "import_document", json!({ "path": notes })).await;
+    let said = ok(&imported);
+    assert!(
+        said.starts_with("Made and opened “Notes” at ")
+            && said.ends_with(
+                "Left out of the conversion:\n- Images not stored in the document (1)\nRead `main.tex` and \
+                 compile to check the rest."
+            ),
+        "{said}"
+    );
+    let left_out = &imported.structured_content.unwrap()["leftOut"];
+    let expected = json!([{ "what": "Images not stored in the document", "count": 1 }]);
+    assert_eq!(left_out, &expected);
+    assert_eq!(app.sessions.open_projects().len(), 2);
+
+    let to = folder.path().join("P.docx");
+    let export = json!({ "project": "P", "path": to });
+    let exported = ok(&call(&client, "export_docx", export.clone()).await);
+    assert_eq!(
+        exported,
+        format!("Wrote the project to {} as a Word file.", to.display())
+    );
+    assert!(std::fs::read(&to).unwrap().starts_with(b"PK"));
+    let again = refused(&call(&client, "export_docx", export).await);
+    assert!(again.ends_with("already exists"), "{again}");
     client.cancel().await.unwrap();
 }
 

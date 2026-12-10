@@ -131,8 +131,8 @@ final class WorkspaceViews: ProjectViews {
         case .findUsages:
             if let path = editor.path { project.session.task { [project, caret = editor.caret] in await project.findUsages(in: path, at: caret) } }
         case .editRename: project.window?.prompt = renamable.map(Prompt.rename)
-        case .editPasteTable:
-            if !editor.textView.pasteTable(booktabs: project.store.outline?.packages.contains("booktabs") == true) { beep() }
+        case .editPasteTable: if !editor.textView.pasteTable(booktabs: booktabs) { beep() }
+        case .editPasteLaTeX: if !editor.textView.pasteLaTeX(booktabs: booktabs) { beep() }
         // The PDF view stays in this project's window whichever panes show.
         case .openQuickly: OpenQuickly.show(for: project, over: pdf.view.window)
         case .pdfOpen: if let url = project.buildPDF { NSWorkspace.shared.open(url) }
@@ -145,6 +145,7 @@ final class WorkspaceViews: ProjectViews {
         switch command {
         case .editRename: renamable != nil
         case .editPasteTable: pastesTable
+        case .editPasteLaTeX: pastesLaTeX
         case .viewZoomIn: pdf.canZoomIn
         case .viewZoomOut: pdf.canZoomOut
         default: true
@@ -172,6 +173,8 @@ final class WorkspaceViews: ProjectViews {
     var textStyles: TextStyles { _ = changes; return editor.textStyles }
     private var renamable: SymbolName? { _ = changes; return editor.renamable }
     private var pastesTable: Bool { _ = changes; return editor.textView.canPasteTable }
+    private var pastesLaTeX: Bool { _ = changes; return editor.textView.canPasteLaTeX }
+    private var booktabs: Bool { project.store.outline?.packages.contains("booktabs") == true }
     func words(in selection: NSRange) -> Int { editor.textView.document.words(in: selection) }
     func focusEditor() { editor.focus() }
 

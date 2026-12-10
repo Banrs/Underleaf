@@ -7,6 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use tempfile::TempDir;
 use texlocal_latex::syntax::document_class;
 use texlocal_latex::templates::ProjectTemplate;
 use texlocal_latex::{FileKind, file_kind};
@@ -155,11 +156,24 @@ pub(crate) fn new_project(
     name: &str,
     fill: impl FnOnce(&Path) -> Result<(), CoreError>,
 ) -> Result<ProjectInfo, CoreError> {
-    let name = sanitize_name(name)?;
-    let data_dir = &service.data_dir;
-    fs::create_dir_all(data_dir)?;
-    let temp = atomic::temp_builder().tempdir_in(data_dir)?;
+    let temp = project_folder(service)?;
     fill(temp.path())?;
+    name_project(service, name, temp)
+}
+
+/// A temporary folder in the library to make a project in, which `name_project` then names.
+pub(crate) fn project_folder(service: &Service) -> Result<TempDir, CoreError> {
+    fs::create_dir_all(&service.data_dir)?;
+    Ok(atomic::temp_builder().tempdir_in(&service.data_dir)?)
+}
+
+/// Gives the project made in `temp` the first free name from `name`.
+pub(crate) fn name_project(
+    service: &Service,
+    name: &str,
+    temp: TempDir,
+) -> Result<ProjectInfo, CoreError> {
+    let (name, data_dir) = (sanitize_name(name)?, &service.data_dir);
     let id: String = project_names(&name)
         .find_map(
             |id| match sys::rename_exclusive(temp.path(), &data_dir.join(&id)) {

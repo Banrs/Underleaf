@@ -14,7 +14,7 @@ use crate::error::CoreError;
 use crate::messages;
 use crate::paths::{Project, safe_rel_file};
 use crate::process::{self, Processes, Tree, drive};
-use crate::settings::{granted, read_settings};
+use crate::settings::{StoredSettings, granted, read_settings};
 use crate::stamp::Stamp;
 use crate::sys;
 
@@ -119,9 +119,23 @@ pub fn start(
     project: &Project,
     path_env: &str,
 ) -> Result<Started, CoreError> {
-    let request_started = Instant::now();
-    let root = &project.root;
     let (settings, trusted) = (read_settings(&project.settings), granted(project));
+    let (root, build) = (&project.root, &project.build);
+    start_in(processes, None, root, build, &settings, trusted, path_env)
+}
+
+/// Starts latexmk on the main file `settings` name in `root`, building into `build`, with shell escape only if
+/// `trusted`.
+pub(crate) fn start_in(
+    processes: &Processes,
+    owner: Option<u64>,
+    root: &Path,
+    build: &Path,
+    settings: &StoredSettings,
+    trusted: bool,
+    path_env: &str,
+) -> Result<Started, CoreError> {
+    let request_started = Instant::now();
     let main_rel = safe_rel_file(&settings.main_file)?;
     if !shell_safe(&main_rel) {
         return Err(CoreError::bad_request(messages::main_file_shell_name(
@@ -133,7 +147,7 @@ pub fn start(
             main_rel,
         )));
     }
-    let pdf = settings.output(&project.build, "pdf")?;
+    let pdf = settings.output(build, "pdf")?;
     let before = STAMPED
         .into_iter()
         .filter_map(|ext| Some((ext, Stamp::at(&pdf.with_extension(ext)).ok()?)));
@@ -166,13 +180,13 @@ pub fn start(
         command.arg("-e").arg(GLOSSARY_RULES);
         for option in ["-outdir=", "-auxdir="] {
             let mut arg = OsString::from(option);
-            arg.push(&project.build);
+            arg.push(build);
             command.arg(arg);
         }
         command.arg(format!("./{}", run.main_rel));
         command
     });
-    let spawned = command.and_then(|mut command| processes.spawn(None, &mut command));
+    let spawned = command.and_then(|mut command| processes.spawn(owner, &mut command));
     Ok(Started { run, spawned })
 }
 

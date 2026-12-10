@@ -223,7 +223,7 @@ final class ProjectModel {
         switch section {
         case .project(let now):
             if let error = now.problem, error != problem { window?.report(String(localized: "Couldn’t Read the Project’s Settings"), error.text) }
-        case .lifecycle, .buildLog, .liveLog: break
+        case .lifecycle, .buildLog, .liveLog, .comments: break
         case .tree(let nodes): files = nodes.ordered
         case .openFile, .outline:
             if case .openFile(let file?) = section { navigator.opened(file.path) }

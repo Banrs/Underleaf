@@ -1,0 +1,1007 @@
+//! The grid over a table: its columns, rows and cells read from the source, and edits that change only what they must,
+//! in the table's own style. A table the grid can't fully read is refused with the reason, and stays as source.
+
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::edit::{Change, map_selections};
+use super::scan::{Group, Scanner, Visit, braced, tex_space};
+use super::{
+    NEWLINE, SourceDocument, TextEdit, TextRange, clamp, escaped, is, letter, span, splice,
+};
+use crate::message::Message;
+use crate::messages;
+
+const ENVIRONMENTS: [&str; 5] = ["tabular", "tabular*", "tabularx", "array", "longtable"];
+
+/// Commands that make rows, or mark a longtable's head and foot, which the grid can't see.
+const MAKING_ROWS: &str = "input include csvreader DTLforeach foreach pgfplotstabletypeset caption endhead \
+                           endfirsthead endfoot endlastfoot";
+
+static RULE_COLUMNS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\\c(?:line|midrule)\s*(?:\[[^\]]*\])?\s*(?:\([^)]*\))?\s*\{\s*(\d+)\s*-\s*(\d+)\s*\}",
+    )
+    .unwrap()
+});
+
+/// The arguments of a rule that goes between rows, each opening with one of these where it is there.
+fn rule(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "hline" | "morecmidrules" => "",
+        "cline" | "hhline" | "noalign" => "{",
+        "toprule" | "midrule" | "bottomrule" | "addlinespace" => "[",
+        "cmidrule" => "[({",
+        "specialrule" => "{{{",
+        _ => return None,
+    })
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TableGrid {
+    pub(crate) environment: String,
+    // From `\begin` to the end of `\end{…}`.
+    pub(crate) range: TextRange,
+    pub(crate) columns: Vec<TableGridColumn>,
+    // What the column spec has before, between and after its columns, as written: `|`, `@{}`, `!{…}`.
+    pub(crate) rules: Vec<String>,
+    pub(crate) rows: Vec<TableGridRow>,
+    // Rules and comments after the last row.
+    pub(crate) after: Vec<String>,
+    // Why the grid can't edit the table, which then has no columns or rows here.
+    pub(crate) refused: Option<Message>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct TableGridColumn {
+    // None for a paragraph column.
+    pub(crate) align: Option<ColumnAlign>,
+    // A `p`, `m` or `b` column's width as written.
+    pub(crate) width: Option<String>,
+    // Its part of the column spec as written, with any `>{…}` and `<{…}`.
+    pub(crate) spec: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct TableGridRow {
+    // Rules and comments on the lines above it.
+    pub(crate) before: Vec<String>,
+    pub(crate) cells: Vec<TableGridCell>,
+    // Its end as written, `\\` or `\\[2pt]`; empty for a last row without one.
+    pub(crate) end: String,
+    // Rules and comments after its end on its line.
+    pub(crate) after: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct TableGridCell {
+    // Its LaTeX as written, without the spaces around it.
+    pub(crate) text: String,
+    pub(crate) range: TextRange,
+    // More than one for a `\multicolumn`.
+    pub(crate) columns: u32,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ColumnAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Ranges of the source and their new text, and the selection once they are made, if not the old one moved.
+type Rewrite = (Vec<(Range<usize>, String)>, Option<TextRange>);
+
+#[derive(Default)]
+struct Row {
+    before: Vec<Range<usize>>,
+    cells: Vec<Cell>,
+    end: Range<usize>,
+    after: Vec<Range<usize>>,
+}
+
+/// A cell's `raw` text runs from the separator before it to the one after it; an empty one's `text` is after the space
+/// that follows the separator. A `\multicolumn` has the place of its count.
+struct Cell {
+    raw: Range<usize>,
+    text: Range<usize>,
+    columns: usize,
+    count: Option<Range<usize>>,
+}
+
+/// A column spec with any `*{n}{…}` written out, and where each column, and its letter or `p{…}`, is in it.
+struct Spec {
+    text: Vec<u16>,
+    columns: Vec<Range<usize>>,
+    cores: Vec<Range<usize>>,
+}
+
+pub(crate) struct Table<'a> {
+    units: &'a [u16],
+    spec_range: Range<usize>,
+    spec: Spec,
+    rows: Vec<Row>,
+    after: Vec<Range<usize>>,
+    spaced: bool,
+}
+
+struct Found<'a> {
+    environment: String,
+    range: Range<usize>,
+    table: Result<Table<'a>, Message>,
+}
+
+impl SourceDocument {
+    fn table_at(&mut self, selection: TextRange) -> Option<Found<'_>> {
+        let caret = clamp(selection, self.text.len()).start as usize;
+        let units = &self.text.units;
+        let mut scanner = self.scans.resume(&self.text, caret, caret).scanner;
+        scanner.run(units, caret, &[], &mut ());
+        let table = |g: &&Group| g.environment().is_some_and(|e| ENVIRONMENTS.contains(&e));
+        let open = scanner.groups().find(table)?.open;
+        let mut scanner = self.scans.resume(&self.text, open, open).scanner;
+        scanner.run(units, open, &[], &mut ());
+        Some(read(units, scanner))
+    }
+
+    pub(crate) fn table_grid(&mut self, selection: TextRange) -> Option<TableGrid> {
+        self.table_at(selection).map(|found| found.grid())
+    }
+
+    /// An edit to the table at the selection: none outside one, refused with the reason in one the grid can't read.
+    pub(crate) fn edit_table(
+        &mut self,
+        selection: TextRange,
+        edit: impl FnOnce(&Table) -> Option<Rewrite>,
+    ) -> Result<Option<Change>, Message> {
+        let Some(found) = self.table_at(selection) else {
+            return Ok(None);
+        };
+        let table = found.table?;
+        let Some((mut rewrites, selected)) = edit(&table) else {
+            return Ok(None);
+        };
+        rewrites.retain(|(range, text)| table.string(range) != *text);
+        rewrites.sort_by_key(|(range, _)| range.start);
+        let mut edits: Vec<TextEdit> = Vec::new();
+        for (range, text) in rewrites {
+            let start = range.start as u32;
+            match edits.last_mut() {
+                // Removals that meet are one.
+                Some(last)
+                    if text.is_empty()
+                        && last.text.is_empty()
+                        && start <= last.start + last.length =>
+                {
+                    last.length = last.length.max(range.end as u32 - last.start);
+                }
+                _ => edits.push(splice(range.start, range.len(), text)),
+            }
+        }
+        let selection = selected.unwrap_or_else(|| map_selections(&edits, &[selection])[0]);
+        let selections = vec![selection];
+        Ok(Some(Change { edits, selections }))
+    }
+}
+
+struct Closing {
+    open: usize,
+    close: Option<Range<usize>>,
+}
+
+impl Visit for Closing {
+    fn closed(&mut self, group: &Group, close: Range<usize>) {
+        if group.open == self.open {
+            self.close = Some(close);
+        }
+    }
+}
+
+/// Reads the table whose `\begin` the scanner is at a token at a time, so that `&` and `\\` count only where the
+/// table's own group is the innermost: not in braces, maths, comments, verbatim or a nested environment.
+fn read(units: &[u16], mut scanner: Scanner) -> Found<'_> {
+    let open = scanner.i;
+    scanner.run(units, open + 1, &[], &mut ());
+    let depth = scanner.groups().count();
+    let environment = scanner.groups().next().and_then(Group::environment);
+    let environment = environment.unwrap_or_default().to_owned();
+    let mut spec = braced(units, scanner.i);
+    if matches!(environment.as_str(), "tabular*" | "tabularx") {
+        spec = braced(units, spec.1);
+    }
+    let (spec, mut skip) = spec;
+    let (mut closing, mut refused) = (Closing { open, close: None }, None);
+    let mut rows = Building {
+        units,
+        ..Building::default()
+    };
+    let close = loop {
+        let at = scanner.i;
+        if at >= units.len() {
+            break None;
+        }
+        let level = scanner.groups().count();
+        scanner.run(units, at + 1, &[], &mut closing);
+        if let Some(close) = closing.close.take() {
+            if level > depth {
+                refused.get_or_insert_with(messages::table_unbalanced);
+            }
+            break Some(close);
+        }
+        let Some(inside) = scanner.groups().count().checked_sub(depth) else {
+            refused.get_or_insert_with(messages::table_unbalanced);
+            break Some(at..scanner.i);
+        };
+        let word = control_word(units, at);
+        let word = word.as_deref();
+        let mut around = scanner.groups().take(inside);
+        let unseen = |w: &&str| *w == "multirow" || MAKING_ROWS.split(' ').any(|m| m == *w);
+        if let Some(word) = word.filter(unseen)
+            && around.all(|g| g.environment().is_none())
+        {
+            refused.get_or_insert_with(|| match word {
+                "multirow" => messages::table_multirow(),
+                _ => messages::table_rows_made(word),
+            });
+        }
+        if at < skip || level != depth || refused.is_some() {
+            continue;
+        }
+        let u = units[at];
+        let row_end = is(u, '\\') && units.get(at + 1).is_some_and(|&v| is(v, '\\'));
+        if u == NEWLINE {
+            rows.ending = false;
+        } else if is(u, '%') && rows.open.is_none() {
+            rows.item(at..scanner.i);
+        } else if is(u, '&') {
+            rows.separate(at);
+        } else if row_end {
+            let starred = units.get(at + 2).is_some_and(|&v| is(v, '*'));
+            skip = arguments_end(units, scanner.i + starred as usize, "[");
+            rows.end(at, at..skip);
+        } else if let Some(arguments) = word.and_then(rule).filter(|_| rows.open.is_none()) {
+            skip = arguments_end(units, scanner.i, arguments);
+            rows.item(at..skip);
+        } else if !tex_space(u) {
+            rows.content(at);
+        }
+    };
+    let range = open..close.as_ref().map_or(units.len(), |close| close.end);
+    let table = match (close, refused) {
+        (None, _) => Err(messages::never_ended(&environment)),
+        (_, Some(refused)) => Err(refused),
+        (Some(close), None) => table(units, spec.map(|(_, at)| at), rows.finish(close.start)),
+    };
+    Found {
+        environment,
+        range,
+        table,
+    }
+}
+
+fn table(
+    units: &[u16],
+    spec_range: Option<Range<usize>>,
+    (mut rows, after): (Vec<Row>, Vec<Range<usize>>),
+) -> Result<Table<'_>, Message> {
+    let unread = |text: String| messages::table_columns_unread(text);
+    let spec_range = spec_range.unwrap_or_default();
+    let written = String::from_utf16_lossy(&units[spec_range.clone()]);
+    let spec = columns(&units[spec_range.clone()]);
+    let spec = spec.ok_or_else(|| unread(format!("{{{written}}}")))?;
+    for (index, row) in rows.iter_mut().enumerate() {
+        for cell in &mut row.cells {
+            let Some(name_end) = multicolumn(units, cell.text.start) else {
+                continue;
+            };
+            let count = braced(units, name_end).0;
+            let count = count.and_then(|(n, at)| Some((n.trim().parse().ok()?, at)));
+            let name = || String::from_utf16_lossy(&units[cell.text.start..name_end]);
+            let count = count.filter(|&(n, _)| n > 0);
+            let (n, at) = count.ok_or_else(|| unread(name()))?;
+            (cell.columns, cell.count) = (n, Some(at));
+        }
+        if row.width() > spec.columns.len() {
+            return Err(messages::table_row_too_long(index + 1, spec.columns.len()));
+        }
+    }
+    let line_start = |at: usize| units[..at].iter().rposition(|&u| u == NEWLINE);
+    let indent =
+        |cell: &Cell| &units[line_start(cell.raw.start).map_or(0, |n| n + 1)..cell.raw.start];
+    let alone = |indent: &[u16]| indent.iter().all(|&u| is(u, ' ') || is(u, '\t'));
+    let firsts = rows.iter().map(|row| &row.cells[0]);
+    let filled = firsts
+        .filter(|cell| !cell.text.is_empty())
+        .find(|cell| alone(indent(cell)));
+    if let Some(own) = filled.map(|cell| indent(cell).to_vec()) {
+        // An empty first cell's padding is the cell's, not the line's indentation.
+        for cell in rows.iter_mut().map(|row| &mut row.cells[0]) {
+            let blank = indent(cell);
+            let padding = blank.len().saturating_sub(own.len());
+            if cell.text.is_empty() && padding > 0 && alone(blank) && blank.starts_with(&own) {
+                cell.raw.start -= padding;
+                cell.text = cell.raw.start..cell.raw.start;
+            }
+        }
+    }
+    let second = rows.iter().find_map(|row| row.cells.get(1));
+    let blank = |&u: &u16| tex_space(u) || u == NEWLINE;
+    let spaced = second.is_none_or(|c| units.get(c.raw.start).is_some_and(blank));
+    Ok(Table {
+        units,
+        spec_range,
+        spec,
+        rows,
+        after,
+        spaced,
+    })
+}
+
+#[derive(Default)]
+struct Building<'a> {
+    units: &'a [u16],
+    rows: Vec<Row>,
+    items: Vec<Range<usize>>,
+    open: Option<Row>,
+    start: usize,
+    ending: bool,
+}
+
+impl Building<'_> {
+    /// A rule or comment: after the last row while on the line it ends, before the next row otherwise.
+    fn item(&mut self, range: Range<usize>) {
+        match self.rows.last_mut() {
+            Some(row) if self.ending => row.after.push(range),
+            _ => self.items.push(range),
+        }
+    }
+
+    fn content(&mut self, at: usize) -> &mut Row {
+        if self.open.is_none() {
+            self.start = at;
+        }
+        self.ending = false;
+        let before = std::mem::take(&mut self.items);
+        self.open.get_or_insert_with(|| Row {
+            before,
+            ..Row::default()
+        })
+    }
+
+    fn separate(&mut self, at: usize) {
+        let units = self.units;
+        let start = if self.open.is_some() { self.start } else { at };
+        self.content(at).cells.push(cell(units, start..at));
+        self.start = at + 1;
+    }
+
+    fn end(&mut self, at: usize, end: Range<usize>) {
+        self.separate(at);
+        self.rows
+            .extend(self.open.take().map(|row| Row { end, ..row }));
+        self.ending = true;
+    }
+
+    fn finish(mut self, at: usize) -> (Vec<Row>, Vec<Range<usize>>) {
+        if self.open.is_some() {
+            self.separate(at);
+        }
+        if let Some(mut row) = self.open.take() {
+            let last = row.cells.last_mut().expect("a row has a cell");
+            last.raw.end = last.text.end;
+            row.end = last.raw.end..last.raw.end;
+            self.rows.push(row);
+        }
+        (self.rows, self.items)
+    }
+}
+
+fn cell(units: &[u16], raw: Range<usize>) -> Cell {
+    let blank = |u: &u16| tex_space(*u) || *u == NEWLINE;
+    let start = raw.start + units[raw.clone()].iter().take_while(|u| blank(u)).count();
+    let mut end = raw.end;
+    while end > start && blank(&units[end - 1]) && !escaped(units, end - 1) {
+        end -= 1;
+    }
+    let spaced = raw.start < raw.end && matches!(units[raw.start], 0x20 | 0x09);
+    let empty = raw.start + spaced as usize;
+    Cell {
+        text: if start < end {
+            start..end
+        } else {
+            empty..empty
+        },
+        raw,
+        columns: 1,
+        count: None,
+    }
+}
+
+fn control_word(units: &[u16], at: usize) -> Option<String> {
+    let name = units
+        .get(at + 1..)?
+        .iter()
+        .take_while(|&&u| letter(u))
+        .count();
+    (is(units[at], '\\') && name > 0)
+        .then(|| String::from_utf16_lossy(&units[at + 1..at + 1 + name]))
+}
+
+fn multicolumn(units: &[u16], at: usize) -> Option<usize> {
+    let end = at + "\\multicolumn".len();
+    let name = units
+        .get(at..end)?
+        .iter()
+        .copied()
+        .eq("\\multicolumn".encode_utf16());
+    (name && units.get(end).is_none_or(|&u| !letter(u))).then_some(end)
+}
+
+/// Past the `{…}`, `[…]` or `(…)` opening at `at`, braces inside it paired.
+fn past_group(units: &[u16], at: usize) -> Option<usize> {
+    let close = match char::from_u32(u32::from(*units.get(at)?))? {
+        '{' => '}',
+        '[' => ']',
+        '(' => ')',
+        _ => return None,
+    };
+    let mut depth = 0;
+    let closes = |&i: &usize| {
+        let (u, plain) = (units[i], !escaped(units, i));
+        if plain {
+            depth += is(u, '{') as i32 - is(u, '}') as i32;
+        }
+        plain && depth == 0 && is(u, close)
+    };
+    (at..units.len()).find(closes).map(|i| i + 1)
+}
+
+/// Past a command's arguments, each opening with a character of `arguments` where it is there.
+fn arguments_end(units: &[u16], mut end: usize, arguments: &str) -> usize {
+    for open in arguments.chars() {
+        let at = end + units[end..].iter().take_while(|&&u| tex_space(u)).count();
+        if units.get(at).is_some_and(|&u| is(u, open))
+            && let Some(past) = past_group(units, at)
+        {
+            end = past;
+        }
+    }
+    end
+}
+
+/// The columns of a spec: `l`, `c`, `r`, `p{…}`, `m{…}`, `b{…}` and `X`, with `|`, `@{…}` and `!{…}` between them,
+/// `>{…}` before and `<{…}` after one, and `*{n}{…}` as n copies.
+fn columns(spec: &[u16]) -> Option<Spec> {
+    let mut text = spec.to_vec();
+    while let Some(star) = text.iter().position(|&u| is(u, '*')) {
+        let count = past_group(&text, star + 1)?;
+        let n: usize = String::from_utf16_lossy(&text[star + 2..count - 1])
+            .trim()
+            .parse()
+            .ok()?;
+        let end = past_group(&text, count)?;
+        let copies = text[count + 1..end - 1].repeat(n);
+        (copies.len() < 1000).then_some(())?;
+        text.splice(star..end, copies);
+    }
+    let (mut columns, mut cores, mut prefix): (Vec<Range<usize>>, Vec<_>, _) =
+        (vec![], vec![], None);
+    let mut i = 0;
+    while i < text.len() {
+        let group = || past_group(&text, i + 1);
+        let (end, core) = match char::from_u32(u32::from(text[i]))? {
+            ' ' | '\t' | '\n' | '|' => (i + 1, false),
+            '@' | '!' => (group()?, false),
+            '>' => {
+                prefix.get_or_insert(i);
+                (group()?, false)
+            }
+            '<' => {
+                let end = group()?;
+                columns.last_mut()?.end = end;
+                (end, false)
+            }
+            'l' | 'c' | 'r' | 'X' => (i + 1, true),
+            'p' | 'm' | 'b' => (group()?, true),
+            _ => return None,
+        };
+        if core {
+            columns.push(prefix.take().unwrap_or(i)..end);
+            cores.push(i..end);
+        }
+        i = end;
+    }
+    (prefix.is_none() && !columns.is_empty()).then_some(Spec {
+        text,
+        columns,
+        cores,
+    })
+}
+
+impl Spec {
+    fn replaced(&self, range: Range<usize>, with: &[u16]) -> Vec<u16> {
+        let mut text = self.text.clone();
+        text.splice(range, with.iter().copied());
+        text
+    }
+
+    /// What is before column `k`, after the one before it.
+    fn between(&self, k: usize) -> Range<usize> {
+        let start = k.checked_sub(1).map_or(0, |k| self.columns[k].end);
+        start..self.columns.get(k).map_or(self.text.len(), |c| c.start)
+    }
+
+    /// A copy of column `like` put at `k`, kept from the column beside it by the rule between columns nearest it, or
+    /// in a table of one column by its `|`.
+    fn inserted(&self, k: usize, like: usize) -> Vec<u16> {
+        let n = self.columns.len();
+        let rule = match n {
+            1 if self.text[self.between(0)].iter().all(|&u| is(u, '|')) => self.between(0),
+            1 => 0..0,
+            _ => self.between(k.clamp(1, n - 1)),
+        };
+        let (column, rule) = (&self.text[self.columns[like].clone()], &self.text[rule]);
+        match self.columns.get(k) {
+            Some(next) => self.replaced(next.start..next.start, &[column, rule].concat()),
+            None => {
+                let end = self.columns[n - 1].end;
+                self.replaced(end..end, &[rule, column].concat())
+            }
+        }
+    }
+
+    fn removed(&self, k: usize) -> Vec<u16> {
+        let range = match self.columns.get(k + 1) {
+            Some(next) => self.columns[k].start..next.start,
+            None => self.columns[k - 1].end..self.columns[k].end,
+        };
+        self.replaced(range, &[])
+    }
+}
+
+impl Row {
+    fn start(&self) -> usize {
+        self.cells[0].raw.start
+    }
+
+    /// The cell holding `column`, and the first column it holds.
+    fn at(&self, column: usize) -> Option<(usize, usize)> {
+        let mut start = 0;
+        for (i, cell) in self.cells.iter().enumerate() {
+            if column < start + cell.columns {
+                return Some((i, start));
+            }
+            start += cell.columns;
+        }
+        None
+    }
+
+    fn width(&self) -> usize {
+        self.cells.iter().map(|cell| cell.columns).sum()
+    }
+}
+
+impl Found<'_> {
+    fn grid(&self) -> TableGrid {
+        let mut grid = TableGrid {
+            environment: self.environment.clone(),
+            range: span(self.range.start, self.range.len()),
+            columns: vec![],
+            rules: vec![],
+            rows: vec![],
+            after: vec![],
+            refused: self.table.as_ref().err().cloned(),
+        };
+        let Ok(table) = &self.table else {
+            return grid;
+        };
+        let strings = |ranges: &[Range<usize>]| ranges.iter().map(|r| table.string(r)).collect();
+        let spec = &table.spec;
+        let text = |range: Range<usize>| String::from_utf16_lossy(&spec.text[range]);
+        let column = |(column, core): (&Range<usize>, &Range<usize>)| TableGridColumn {
+            align: match char::from_u32(u32::from(spec.text[core.start])) {
+                Some('l') => Some(ColumnAlign::Left),
+                Some('c') => Some(ColumnAlign::Center),
+                Some('r') => Some(ColumnAlign::Right),
+                _ => None,
+            },
+            width: (core.len() > 1).then(|| text(core.start + 2..core.end - 1)),
+            spec: text(column.clone()),
+        };
+        grid.columns = spec.columns.iter().zip(&spec.cores).map(column).collect();
+        grid.rules = (0..=spec.columns.len())
+            .map(|k| text(spec.between(k)))
+            .collect();
+        let cell = |cell: &Cell| TableGridCell {
+            text: table.string(&cell.text),
+            range: span(cell.text.start, cell.text.len()),
+            columns: cell.columns as u32,
+        };
+        let row = |row: &Row| TableGridRow {
+            before: strings(&row.before),
+            cells: row.cells.iter().map(cell).collect(),
+            end: table.string(&row.end),
+            after: strings(&row.after),
+        };
+        grid.rows = table.rows.iter().map(row).collect();
+        grid.after = strings(&table.after);
+        grid
+    }
+}
+
+impl Table<'_> {
+    fn string(&self, range: &Range<usize>) -> String {
+        String::from_utf16_lossy(&self.units[range.clone()])
+    }
+
+    fn gap(&self) -> &'static str {
+        if self.spaced { " " } else { "" }
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        self.units[..at]
+            .iter()
+            .rposition(|&u| u == NEWLINE)
+            .map_or(0, |newline| newline + 1)
+    }
+
+    fn starts_line(&self, at: usize) -> bool {
+        self.units[self.line_start(at)..at]
+            .iter()
+            .all(|&u| is(u, ' ') || is(u, '\t'))
+    }
+
+    /// The place of `at` on its line in characters, or none after a tab.
+    fn place(&self, at: usize) -> Option<usize> {
+        let before = &self.units[self.line_start(at)..at];
+        let low_surrogate = |u: &&u16| (0xDC00..0xE000).contains(*u);
+        let tab = before.iter().any(|&u| is(u, '\t'));
+        (!tab).then(|| before.iter().filter(|u| !low_surrogate(u)).count())
+    }
+
+    fn line_end(&self, row: &Row) -> usize {
+        row.after.last().map_or(row.end.end, |item| item.end)
+    }
+
+    fn indent(&self, row: &Row) -> String {
+        let starts = std::iter::once(row).chain(&self.rows).map(Row::start);
+        let start = starts.into_iter().find(|&start| self.starts_line(start));
+        start.map_or(String::new(), |start| {
+            self.string(&(self.line_start(start)..start))
+        })
+    }
+
+    /// The cells starting column `j` that a separator follows on their line, and the place of those separators, if
+    /// it is the same for all of them.
+    fn ends(&self, j: usize) -> Option<(Vec<&Cell>, usize)> {
+        let (mut cells, mut place) = (Vec::new(), None);
+        for row in &self.rows {
+            let Some((i, start)) = row.at(j) else {
+                continue;
+            };
+            let cell = &row.cells[i];
+            let followed = i + 1 < row.cells.len() || !row.end.is_empty();
+            let one_line = !self.units[cell.raw.clone()].contains(&NEWLINE);
+            if start == j && cell.columns == 1 && followed && one_line {
+                let at = self.place(cell.raw.end)?;
+                (*place.get_or_insert(at) == at).then_some(())?;
+                cells.push(cell);
+            }
+        }
+        Some((cells, place?)).filter(|(cells, _)| cells.len() > 1)
+    }
+
+    /// Column `j`'s cells and the place of their separators, if the table was written with its columns padded into
+    /// alignment: some column's separators line up, some after more than the table's space.
+    fn aligned(&self, j: usize) -> Option<(Vec<&Cell>, usize)> {
+        let padded = |(cells, _): (Vec<&Cell>, usize)| {
+            let mut filled = cells.into_iter().filter(|c| !c.text.is_empty());
+            filled.any(|c| c.raw.end - c.text.end > self.gap().len())
+        };
+        let padded = (0..self.spec.columns.len()).any(|j| self.ends(j).is_some_and(padded));
+        if padded { self.ends(j) } else { None }
+    }
+
+    fn spec_rewrite(&self, spec: &[u16]) -> (Range<usize>, String) {
+        (self.spec_range.clone(), String::from_utf16_lossy(spec))
+    }
+
+    fn recount(&self, cell: &Cell, by: isize) -> (Range<usize>, String) {
+        let count = cell
+            .count
+            .clone()
+            .expect("a cell of several columns has a count");
+        (count, cell.columns.saturating_add_signed(by).to_string())
+    }
+
+    /// The `\cline` and `\cmidrule` ranges mapped, a rule taken out where its range is gone.
+    fn renumbered(
+        &self,
+        map: impl Fn(usize, usize) -> Option<(usize, usize)>,
+    ) -> Vec<(Range<usize>, String)> {
+        let items = self
+            .rows
+            .iter()
+            .flat_map(|row| row.before.iter().chain(&row.after));
+        let renumber = |item: &Range<usize>| {
+            let rule = self.string(item);
+            let found = RULE_COLUMNS.captures(&rule)?;
+            let (from, to) = (found.get(1)?, found.get(2)?);
+            let Some((a, b)) = map(from.as_str().parse().ok()?, to.as_str().parse().ok()?) else {
+                return Some((self.removal(item.clone()), String::new()));
+            };
+            let (head, middle, tail) = (
+                &rule[..from.start()],
+                &rule[from.end()..to.start()],
+                &rule[to.end()..],
+            );
+            Some((item.clone(), format!("{head}{a}{middle}{b}{tail}")))
+        };
+        items.chain(&self.after).filter_map(renumber).collect()
+    }
+
+    /// What taking out `range` takes: its whole line if nothing else is on it, else the spaces before it, or after it
+    /// at a line's start.
+    fn removal(&self, range: Range<usize>) -> Range<usize> {
+        let units = self.units;
+        let spaces =
+            |run: &mut dyn Iterator<Item = &u16>| run.take_while(|&&u| tex_space(u)).count();
+        let start = range.start - spaces(&mut units[..range.start].iter().rev());
+        let end = range.end + spaces(&mut units[range.end..].iter());
+        let alone = start == 0 || units[start - 1] == NEWLINE;
+        match (alone, units.get(end).is_none_or(|&u| u == NEWLINE)) {
+            (true, true) => start..(end + 1).min(units.len()),
+            (true, false) => range.start..end,
+            (false, _) => start..range.end,
+        }
+    }
+
+    /// A cell's text set to `text`, an `&` in it that isn't escaped escaped. Text in a cell that was or becomes empty
+    /// gets the spaces the table puts around a cell; in an aligned column the column is padded again.
+    pub(crate) fn set_cell(&self, row: usize, cell: usize, text: &str) -> Option<Rewrite> {
+        let r = self.rows.get(row)?;
+        let c = r.cells.get(cell)?;
+        let text = ampersands_escaped(text);
+        let column = r.cells[..cell].iter().map(|c| c.columns).sum();
+        let aligned = self
+            .aligned(column)
+            .filter(|(cells, _)| cells.iter().any(|&a| a.raw == c.raw));
+        if let Some((cells, place)) = aligned {
+            let place_of = |at| self.place(at).unwrap_or_default();
+            let written = |a: &Cell| {
+                if a.raw == c.raw {
+                    text.clone()
+                } else {
+                    self.string(&a.text)
+                }
+            };
+            let filled = cells.iter().filter(|a| !a.text.is_empty());
+            let gap = filled
+                .map(|a| place - place_of(a.text.end))
+                .min()
+                .unwrap_or(self.gap().len());
+            let ends = cells
+                .iter()
+                .map(|a| place_of(a.text.start) + written(a).chars().count());
+            let end = ends.max().unwrap_or_default() + gap;
+            let pad = |a: &Cell| {
+                let written = written(a);
+                let pad = end - place_of(a.text.start) - written.chars().count();
+                (
+                    a.text.start..a.raw.end,
+                    format!("{written}{}", " ".repeat(pad)),
+                )
+            };
+            return Some((cells.into_iter().map(pad).collect(), None));
+        }
+        let one_line = !self.units[c.raw.clone()].contains(&NEWLINE);
+        if !(c.text.is_empty() || text.is_empty()) || !one_line {
+            return Some((vec![(c.text.clone(), text)], None));
+        }
+        let followed = cell + 1 < r.cells.len() || !r.end.is_empty();
+        let lead = if cell > 0 { self.gap() } else { "" };
+        let trail = if followed { self.gap() } else { "" };
+        let written = match text.is_empty() {
+            true if lead.is_empty() => String::new(),
+            true => trail.to_owned(),
+            false => format!("{lead}{text}{trail}"),
+        };
+        Some((vec![(c.raw.clone(), written)], None))
+    }
+
+    /// A blank row put above or below a row, at its indentation and ending as the rows do, with the rules every row
+    /// ends with. One put below a last row without `\\` gives that row one and goes without. The selection is its
+    /// first cell.
+    pub(crate) fn insert_row(&self, row: usize, below: bool) -> Option<Rewrite> {
+        let r = self.rows.get(row)?;
+        let unended = r.end.is_empty();
+        let indent = self.indent(r);
+        let line = self.blank_row(&indent, below && unended);
+        let start = r.start();
+        let (at, text, offset) = if below {
+            let end = if unended {
+                format!("{}\\\\", self.gap())
+            } else {
+                String::new()
+            };
+            let offset = end.len() + 1 + indent.len();
+            (self.line_end(r), format!("{end}\n{indent}{line}"), offset)
+        } else if self.starts_line(start) {
+            (
+                self.line_start(start),
+                format!("{indent}{line}\n"),
+                indent.len(),
+            )
+        } else {
+            (start, format!("{line} "), 0)
+        };
+        Some((vec![(at..at, text)], Some(span(at + offset, 0))))
+    }
+
+    /// A row of empty cells, padded to the separators' places in an aligned table.
+    fn blank_row(&self, indent: &str, unended: bool) -> String {
+        let mut line = String::new();
+        for j in 0..self.spec.columns.len() {
+            if j > 0 {
+                line = format!("{line}&{}", self.gap());
+            }
+            if let Some((_, place)) = self.aligned(j) {
+                let width = indent.chars().count() + line.chars().count();
+                line.push_str(&" ".repeat(place.saturating_sub(width)));
+            }
+        }
+        if unended {
+            return line.trim_end().to_owned();
+        }
+        let rules = |row: &Row| {
+            row.after
+                .iter()
+                .map(|item| self.string(item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut ends = self.rows.iter().map(rules);
+        let first = ends.next().unwrap_or_default();
+        match first.is_empty() || !ends.all(|end| end == first) {
+            true => format!("{line}\\\\"),
+            false => format!("{line}\\\\ {first}"),
+        }
+    }
+
+    /// A row taken out with what follows its end on its line. Where rules are both above and below it, those below
+    /// go too, or those above for the last row, so the rows either side keep one rule between them.
+    pub(crate) fn delete_row(&self, row: usize) -> Option<Rewrite> {
+        let r = self.rows.get(row).filter(|_| self.rows.len() > 1)?;
+        let rules = |items: &[Range<usize>]| {
+            let rules = !items.iter().any(|item| is(self.units[item.start], '%'));
+            rules.then_some(items.first()?.start..items.last()?.end)
+        };
+        let below = self
+            .rows
+            .get(row + 1)
+            .map_or(&self.after, |next| &next.before);
+        let gone = match (rules(&r.before), rules(below)) {
+            (Some(above), Some(_)) if row + 1 == self.rows.len() => Some(above),
+            (Some(_), below) => below,
+            _ => None,
+        };
+        let removals = std::iter::once(r.start()..self.line_end(r)).chain(gone);
+        Some((
+            removals
+                .map(|range| (self.removal(range), String::new()))
+                .collect(),
+            None,
+        ))
+    }
+
+    /// A blank column put left or right of a column, with a copy of its spec and an empty cell in every row that
+    /// reaches it. A `\multicolumn`, `\cline` or `\cmidrule` across it spans it too.
+    pub(crate) fn insert_column(&self, column: usize, right: bool) -> Option<Rewrite> {
+        (column < self.spec.columns.len()).then_some(())?;
+        let k = column + right as usize;
+        let mut rewrites = vec![self.spec_rewrite(&self.spec.inserted(k, column))];
+        let separator = format!("&{}", self.gap());
+        for row in &self.rows {
+            let (cells, last) = (&row.cells, &row.cells[row.cells.len() - 1]);
+            let at = match row.at(k) {
+                Some((i, start)) if start < k => {
+                    rewrites.push(self.recount(&cells[i], 1));
+                    continue;
+                }
+                Some((0, _)) => cells[0].raw.start,
+                Some((i, _)) => cells[i - 1].raw.end,
+                None if row.width() != k => continue,
+                None if row.end.is_empty() => {
+                    rewrites.push((last.text.end..last.text.end, format!("{}&", self.gap())));
+                    continue;
+                }
+                None => last.raw.end,
+            };
+            rewrites.push((at..at, separator.clone()));
+        }
+        let shifted = |column: usize| column + (column > k) as usize;
+        rewrites.extend(self.renumbered(|a, b| Some((shifted(a), shifted(b)))));
+        Some((rewrites, None))
+    }
+
+    /// A column taken out of the spec, and out of every row with the separator before it, or after it for a row's
+    /// first cell. A `\multicolumn`, `\cline` or `\cmidrule` across it spans one fewer; a rule over it alone goes.
+    pub(crate) fn delete_column(&self, column: usize) -> Option<Rewrite> {
+        (column < self.spec.columns.len() && self.spec.columns.len() > 1).then_some(())?;
+        let mut rewrites = vec![self.spec_rewrite(&self.spec.removed(column))];
+        for row in &self.rows {
+            let Some((i, _)) = row.at(column) else {
+                continue;
+            };
+            let cells = &row.cells;
+            let unended = i + 1 == cells.len() && row.end.is_empty();
+            let gone = match (cells[i].columns > 1, i.checked_sub(1), cells.get(1)) {
+                (true, ..) => {
+                    rewrites.push(self.recount(&cells[i], -1));
+                    continue;
+                }
+                (_, Some(before), _) if unended => cells[before].text.end..cells[i].raw.end,
+                (_, Some(before), _) => cells[before].raw.end..cells[i].raw.end,
+                (_, None, Some(next)) => cells[0].raw.start..next.text.start,
+                (_, None, None) => cells[0].text.clone(),
+            };
+            rewrites.push((gone, String::new()));
+        }
+        let gone = column + 1;
+        rewrites.extend(self.renumbered(|a, b| {
+            let (a, b) = (a - (a > gone) as usize, b - (b >= gone) as usize);
+            (a <= b).then_some((a, b))
+        }));
+        Some((rewrites, None))
+    }
+
+    /// A column's alignment set in the spec, its rules and `>{…}` kept. A `p{…}`, `m{…}`, `b{…}` or `X` column loses
+    /// its width.
+    pub(crate) fn align_column(&self, column: usize, align: ColumnAlign) -> Option<Rewrite> {
+        let core = self.spec.cores.get(column)?.clone();
+        let letter = match align {
+            ColumnAlign::Left => 'l',
+            ColumnAlign::Center => 'c',
+            ColumnAlign::Right => 'r',
+        };
+        Some((
+            vec![self.spec_rewrite(&self.spec.replaced(core, &[letter as u16]))],
+            None,
+        ))
+    }
+
+    /// The text of the cell `step` cells on from the one at `at`, as the selection; past the last cell, a blank row
+    /// below it.
+    pub(crate) fn next_cell(&self, at: usize, step: i64) -> Option<Rewrite> {
+        let cells: Vec<&Cell> = self.rows.iter().flat_map(|row| &row.cells).collect();
+        let next = match cells.iter().rposition(|cell| cell.raw.start <= at) {
+            Some(here) => here as i64 + step,
+            None => (step > 0).then_some(0)?,
+        };
+        match cells.get(usize::try_from(next).ok()?) {
+            Some(cell) => Some((vec![], Some(span(cell.text.start, cell.text.len())))),
+            None => self.insert_row(self.rows.len().checked_sub(1)?, true),
+        }
+    }
+}
+
+/// `text` with each `&` that would end a cell escaped.
+fn ampersands_escaped(text: &str) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let (mut scanner, mut escaped) = (Scanner::default(), Vec::with_capacity(units.len()));
+    while scanner.i < units.len() {
+        let at = scanner.i;
+        scanner.run(&units, at + 1, &[], &mut ());
+        if is(units[at], '&') && scanner.groups().next().is_none() {
+            escaped.push(u16::from(b'\\'));
+        }
+        escaped.extend_from_slice(&units[at..scanner.i.min(units.len())]);
+    }
+    String::from_utf16_lossy(&escaped)
+}

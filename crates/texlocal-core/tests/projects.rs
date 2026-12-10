@@ -283,7 +283,7 @@ async fn texpressos_install_folder_is_taken_as_its_bin_folder() {
 }
 
 #[tokio::test]
-async fn a_zip_opens_without_its_top_folder_litter_or_escapes() {
+async fn a_zip_opens_without_its_top_folder_litter_repository_or_escapes() {
     use std::io::Write;
     let library = Library::new();
     let path = library.path("Paper.zip");
@@ -293,6 +293,8 @@ async fn a_zip_opens_without_its_top_folder_litter_or_escapes() {
         "Paper/main.tex",
         "Paper/figs/a.png",
         "__MACOSX/Paper/._main.tex",
+        "Paper/.git/config",
+        "Paper/.Git/hooks/post-checkout",
         "Paper/../../escape.tex",
         "../escape.tex",
     ];
@@ -307,6 +309,7 @@ async fn a_zip_opens_without_its_top_folder_litter_or_escapes() {
     assert!(root.join("figs/a.png").is_file());
     assert!(!root.join("Paper").exists());
     assert!(!root.join("__MACOSX").exists());
+    assert!(!root.join(".git").exists() && !root.join(".Git").exists());
     for escaped in [
         root.join("escape.tex"),
         library.path("escape.tex"),

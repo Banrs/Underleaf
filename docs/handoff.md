@@ -4,34 +4,61 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 ## State (2026-12-10)
 
-- Roadmap step 1, AI through MCP, is finished: merged in PR 204, with its follow-ups since. 36 tools, agents' edits
-  written to disk and taken by the editor as an undoable "Agent Edit", versions before an agent's edits and of changes
-  from outside TeXLocal, and the DOI/arXiv lookup in the core. `docs/mcp.md` is the design as built.
-- CI passes on Linux and on the Mac, including the Mac app build, so the Swift compiles.
-- Nothing from step 1 has been seen on screen. Everything that needs the Mac is in `docs/mac-round.md`; leave it there.
+- Roadmap step 1, AI through MCP, is finished (PR 204).
+- PR 205 built the core and MCP parts of much of steps 2 to 8, with tests, on Linux; `docs/roadmap.md` marks each
+  bullet "(built)" or "(core built; the app's part is in `docs/mac-round.md`)". In short:
+  - Step 2: Paste as LaTeX (built, with its menu item); importing any document Pandoc reads as a new project, with
+    Pandoc found or downloaded on request; export to Word.
+  - Step 3: finding a reference by title or author (Crossref, PubMed), from a paper's PDF, from a `.ris`, EndNote,
+    CSL or `.bib` file, from Zotero 7's local API, and tidying a bibliography.
+  - Step 4: the grid for tables (reading a `tabular` into cells and editing it in its own style).
+  - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), refused to agents.
+  - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings.
+  - Step 8: comments written in the source, for the editor and for agents.
+- MCP has 48 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
+- CI passes on Linux and on the Mac, including the Mac app build and the real-TeX job, so the Swift compiles and the
+  `latexdiff` and Pandoc-download tests ran on a Mac.
+- Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
+  Mac is in `docs/mac-round.md`; leave it there.
+
+## Not built
+
+- Step 4: more templates, the first-project tour, the formatting bar.
+- Step 6: word and page limits, the tagged PDF switch.
+- Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
+- Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
+- The signed, notarized download.
+
+## Known gaps in what is built
+
+- Zotero's requests are written from Zotero's and Better BibTeX's source and have never met a real Zotero; the curl
+  lines to check them are in `docs/mac-round.md`. DBLP isn't searched: its bot check refused the container.
+- Pandoc's download is checked only by HTTPS: its version comes from GitHub's release redirect, which gives no digest.
+- An imported document that needs characters pdfLaTeX lacks doesn't switch the project's engine.
+- `CommentAsTodo` doesn't add `\usepackage{todonotes}`.
+- A submission copy leaves `\import` and `\subimport` as written, with a warning.
+- The table grid leaves most `longtable`s as source (`\endhead`, `\caption`), doesn't read `\tabularnewline`, and
+  doesn't re-pad a table indented with tabs.
+- Git: for a project inside a larger repository only its files are listed, but a commit takes whatever is staged in
+  the whole repository. Nothing publishes Git's state; the app asks. The token for Overleaf isn't handled: the core
+  uses the person's own credential helper.
+- A pull or discard also leaves a "Changed Outside TeXLocal" version beside its own, as it arrives by the watch path.
 
 ## Where the next session runs
 
-The same restricted Linux cloud container: Rust builds and tests, no Mac, no Swift toolchain, no screen. Swift changes
-are checked only by CI's Mac app job (typecheck and build), so keep app changes small and look-free; anything that
-needs seeing goes on `docs/mac-round.md` instead. TeX and Poppler can be installed with apt for local tests.
-
-## Next: the rest of the roadmap
-
-`docs/roadmap.md`, in order, starting with step 2. Each needs the user's decision or a picture agreed with them before
-it is built:
-
-1. Importing (step 2): decide Pandoc (run, not bundled; GPL) against `.docx` in the crates. Rich-text paste as LaTeX
-   needs no decision and can go first, in `texlocal-latex`.
-2. References (step 3): Crossref search by title and author in `citations.rs` beside the DOI lookup; Zotero 7's local
-   API; a bibliography tidy shown as a change to accept.
-3. Templates and a formatting bar (step 4), Git with Overleaf as a remote (step 5), latexdiff and submission (step 6),
-   on-device AI (step 7), comments (step 8).
+The work above was done in the restricted Linux cloud container: Rust builds and tests, no Mac, no Swift toolchain, no
+screen. Swift changes are checked only by CI's Mac app job (typecheck and build), so app changes there stay small and
+look-free. A new session section needs its case in `ProjectModel.apply`'s switch, or the app doesn't compile. The
+next useful session is on the Mac, working down `docs/mac-round.md` one picture at a time.
 
 ## Working notes
 
 - Two core tests fail in a Linux container running as root, on `main` too: `a_close_or_a_failed_open…` and
-  `a_library_that_cant_be_listed…`.
+  `a_library_that_cant_be_listed…`. With TeX installed in the container, two MCP bridge tests that expect no TeX
+  fail too (`an_agent_reads_the_open_project_through_the_helper`, `an_agent_on_the_stateless_protocol_reads_it_too`).
 - `cargo test -p texlocal-core --no-fail-fast`, or a unit-test failure hides every later test binary.
 - After a change to a request, run `cargo run -p texlocal-wire -- --write`; after a change to a tool,
   `TEXLOCAL_WRITE_OFFLINE=1 cargo test -p texlocal-mcp`.
+- Every `#[ignore]`d core test runs in the real-TeX job on a Mac with TinyTeX; a TeX Live package one needs goes in
+  `TEX_PACKAGES` in `.github/workflows/tex-check.yml`.
+- Pandoc 3, Poppler, TeX Live and `latexdiff` install with apt in the container for local runs.

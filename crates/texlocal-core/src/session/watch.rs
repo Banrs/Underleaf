@@ -9,7 +9,7 @@ use notify::RecursiveMode::{NonRecursive, Recursive};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, Watcher};
 use texlocal_latex::logparse::LogItem;
-use texlocal_latex::project::{self, Analysis, Scan};
+use texlocal_latex::project::{self, Analysis, FileThreads, Scan};
 use tokio::sync::mpsc;
 
 use super::Msg;
@@ -125,10 +125,11 @@ impl Tree {
         &self,
         seq: u64,
         result: Result<Box<(Scan, Vec<LogItem>, Analysis)>, CoreError>,
-    ) -> Option<(Vec<LogItem>, Analysis)> {
+    ) -> Option<(Vec<LogItem>, Analysis, Vec<FileThreads>)> {
         let (scan, checks, outline) = *result.ok().filter(|_| seq == self.scans)?;
+        let threads = project::threads(&scan.facts);
         *self.scan.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(scan);
-        Some((checks, outline))
+        Some((checks, outline, threads))
     }
 }
 
