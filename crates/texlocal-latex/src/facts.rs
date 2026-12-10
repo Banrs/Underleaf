@@ -208,11 +208,7 @@ impl Facts {
             let units = unit..unit + utf16::len(&source[at]);
             named(text, SymbolKind::Citation, units)
         };
-        for (entry, body) in bib::entries(source) {
-            let kind = entry[1].to_ascii_lowercase();
-            if matches!(kind.as_str(), "comment" | "string" | "preamble") {
-                continue;
-            }
+        for (entry, body) in bib::references(source) {
             let start = entry.get_match().end();
             defined.citations.push(Named {
                 detail: bib::detail(&bib::fields(body)),

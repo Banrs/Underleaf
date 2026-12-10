@@ -47,6 +47,13 @@ crate::messages! {
     no_citation(name) = "No citation “{name}” is defined.";
     no_file(name) = "No file “{name}” is in the project.";
 
+    same_work(key, kept, line, file) = "“{key}” is the same work as “{kept}”, on line {line} of {file}.";
+    missing_fields(kind, key, fields) = "The @{kind} “{key}” has no {fields}.";
+    missing_fields_doi(kind, key, fields, doi) = "The @{kind} “{key}” has no {fields}. Looking up its DOI, {doi}, gives what is missing.";
+    key_unlike_most(key, like) = "“{key}” isn’t written like most keys here, such as “{like}”.";
+    never_cited(key) = "“{key}” is never cited.";
+    not_same_work(remove, keep) = "“{remove}” and “{keep}” aren’t the same work, so nothing was merged. Tidy the bibliography again to see what it proposes now.";
+
     unreadable_tree(error) = "Pandoc’s reading of the document couldn’t be understood: {error}";
     old_pandoc(version) = "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version {version}.";
     raw(format) = "Raw {format}";

@@ -13,6 +13,7 @@ pub mod search;
 pub mod synctex;
 pub mod syntax;
 pub mod templates;
+pub mod tidy;
 pub mod utf16;
 pub mod wordmatch;
 

@@ -1,14 +1,17 @@
-//! Citations fetched by DOI or arXiv identifier: where to ask, and the entry laid out for a project's `.bib`.
+//! Citations fetched by DOI or arXiv identifier: where to ask, and the entry laid out for a project's `.bib`. Also the
+//! entries another reference manager's library adds to it.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::bib::{entries, field, fields, raw_fields, surnames, year};
+use crate::bib::{self, entries, field, fields, raw_fields, references, surnames, year};
 use crate::lookup::Candidate;
 use crate::percent_encoded;
+use crate::tidy::KeyRename;
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CitationSource {
@@ -149,7 +152,30 @@ pub fn tidy(source: &str, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
     });
     let parsed = fields(body);
     let field = |name: &str| field(&parsed, name).map(|value| value.trim().to_owned());
-    let surname = surnames(&parsed).first().map(|surname| ascii_word(surname));
+    let made = key_parts(&parsed).into_iter().flatten().collect::<String>();
+    let base = [made, ascii_key(&entry[2])]
+        .into_iter()
+        .find(|base| !base.is_empty())
+        .unwrap_or_else(|| "ref".into());
+    let key = free(&base, taken);
+    let lines: Vec<String> = raw
+        .iter()
+        .map(|(name, at)| format!("  {name} = {}", &body[at.clone()]))
+        .collect();
+    let entry = format!("@{kind}{{{key},\n{}\n}}\n", lines.join(",\n"));
+    Some(Tidied {
+        key,
+        entry,
+        doi: field("doi"),
+        eprint: field("eprint"),
+    })
+}
+
+/// What a key is made of: the first author's surname, the year, and the title's first word that isn't a small one, each
+/// in lower-case ASCII.
+pub(crate) fn key_parts(fields: &[(String, String)]) -> [Option<String>; 3] {
+    let field = |name: &str| field(fields, name).map(str::trim);
+    let surname = surnames(fields).first().map(|surname| ascii_word(surname));
     let year = field("year").or_else(|| field("date")).and_then(|year| {
         year.get(..4)
             .filter(|year| year.bytes().all(|b| b.is_ascii_digit()))
@@ -163,30 +189,49 @@ pub fn tidy(source: &str, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
             .filter(|word| !word.is_empty())
             .find(|word| !STOP_WORDS.contains(&word.as_str()))
     });
-    let made = [surname, year, word]
-        .into_iter()
-        .flatten()
-        .collect::<String>();
-    let base = [made, ascii_key(&entry[2])]
-        .into_iter()
-        .find(|base| !base.is_empty())
-        .unwrap_or_else(|| "ref".into());
-    let key = std::iter::once(base.clone())
+    [surname.filter(|surname| !surname.is_empty()), year, word]
+}
+
+/// `base`, else `base` with a letter added, else with a number, whichever `taken` says is free first.
+pub(crate) fn free(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    std::iter::once(base.to_owned())
         .chain((b'a'..=b'z').map(|letter| format!("{base}{}", char::from(letter))))
         .chain((2..).map(|n| format!("{base}{n}")))
         .find(|key| !taken(key))
-        .expect("a free key");
-    let lines: Vec<String> = raw
-        .iter()
-        .map(|(name, at)| format!("  {name} = {}", &body[at.clone()]))
-        .collect();
-    let entry = format!("@{kind}{{{key},\n{}\n}}\n", lines.join(",\n"));
-    Some(Tidied {
-        key,
-        entry,
-        doi: field("doi"),
-        eprint: field("eprint"),
-    })
+        .expect("a free key")
+}
+
+/// An entry's DOI, from its `doi` field or a link to it.
+fn doi(fields: &[(String, String)]) -> Option<String> {
+    let linked = || Some(DOI.find(field(fields, "url")?)?.as_str().to_owned());
+    (field(fields, "doi").map(|doi| doi.trim().to_owned())).or_else(linked)
+}
+
+/// What tells one work from another: its DOI, and its title made plain with its year.
+pub(crate) struct Work {
+    doi: Option<String>,
+    titled: Option<(String, Option<u16>)>,
+}
+
+impl Work {
+    pub(crate) fn of(fields: &[(String, String)]) -> Self {
+        let title = field(fields, "title").map(ascii_word);
+        let year = year(fields).and_then(|year| year.parse().ok());
+        Self {
+            doi: doi(fields).map(|doi| doi.to_ascii_lowercase()),
+            titled: title
+                .filter(|title| !title.is_empty())
+                .map(|title| (title, year)),
+        }
+    }
+
+    /// The same DOI, or the same title and year when one has no DOI.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        match (&self.doi, &other.doi) {
+            (Some(doi), Some(other)) => doi == other,
+            _ => self.titled.is_some() && self.titled == other.titled,
+        }
+    }
 }
 
 /// The key of an entry in `source` with the same DOI, ignoring case, in its `doi` field or its link, or the same arXiv
@@ -205,14 +250,12 @@ pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Opti
     };
     entries(source).find_map(|(entry, body)| {
         let fields = fields(body);
-        let field = |name: &str| field(&fields, name).map(|value| value.trim().to_owned());
-        let linked = field("url").and_then(|url| Some(DOI.find(&url)?.as_str().to_owned()));
         let same_doi = doi
-            .zip(field("doi").or(linked))
+            .zip(self::doi(&fields))
             .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
         let same_eprint = eprint
-            .zip(field("eprint"))
-            .is_some_and(|(a, b)| bare(a) == bare(&b));
+            .zip(field(&fields, "eprint"))
+            .is_some_and(|(a, b)| bare(a) == bare(b));
         (same_doi || same_eprint).then(|| entry[2].to_owned())
     })
 }
@@ -221,15 +264,117 @@ pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Opti
 /// and year.
 pub fn entry_for(source: &str, found: &Candidate) -> Option<String> {
     let title = ascii_word(&found.title);
-    let same = |body: &str| {
-        let fields = fields(body);
-        let year = year(&fields).and_then(|year| year.parse().ok());
-        let same_title = field(&fields, "title").is_some_and(|other| ascii_word(other) == title);
-        same_title && !title.is_empty() && year == found.year
-    };
+    let titled = Some((title, found.year)).filter(|(title, _)| !title.is_empty());
+    let same = |body: &str| titled.is_some() && Work::of(&fields(body)).titled == titled;
     let titled =
         || entries(source).find_map(|(entry, body)| same(body).then(|| entry[2].to_owned()));
     find_entry(source, Some(&found.id), None).or_else(titled)
+}
+
+/// EndNote's records, which Pandoc writes without a key.
+static KEYLESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(@[0-9A-Za-z_]+\s*\{)\s*,").unwrap());
+
+/// A library as Pandoc writes it in BibTeX, with a key for each of EndNote's records, and with the DOIs its BibLaTeX
+/// writer keeps and its BibTeX writer leaves out. Both are written from the same library, entry for entry.
+pub fn converted(bibtex: &str, biblatex: &str) -> String {
+    let bibtex = KEYLESS.replace_all(bibtex, "${1}ref,");
+    let biblatex = KEYLESS.replace_all(biblatex, "${1}ref,");
+    let is_doi = |(name, _): &&(&str, Range<usize>)| name.eq_ignore_ascii_case("doi");
+    let (mut with, mut copied) = (String::new(), 0);
+    for ((entry, body), (_, other)) in entries(&bibtex).zip(entries(&biblatex)) {
+        let (fields, others) = (raw_fields(body), raw_fields(other));
+        let doi = others.iter().find(is_doi);
+        if let (Some((_, doi)), Some((_, last)), None) =
+            (doi, fields.last(), fields.iter().find(is_doi))
+        {
+            let after = entry.get_match().end() + last.end;
+            with.push_str(&bibtex[copied..after]);
+            with.push_str(&format!(",\n  doi = {}", &other[doi.clone()]));
+            copied = after;
+        }
+    }
+    with.push_str(&bibtex[copied..]);
+    with
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Library {
+    // The entries to add, one after another.
+    #[serde(skip)]
+    pub entries: String,
+    // Their keys.
+    pub added: Vec<String>,
+    // The library's keys that were taken, and what they became.
+    pub renamed: Vec<KeyRename>,
+    pub skipped: Vec<Skipped>,
+}
+
+// An entry of the library that the bibliography has already.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    pub key: String,
+    // The key the bibliography has the same work under.
+    pub in_bibliography: String,
+}
+
+/// The entries of another reference manager's library to add to a bibliography: each that `bibliographies` hasn't the
+/// same work as already, as it is under its own key, unless that isn't plain or `keyed` is false: then keyed and laid
+/// out as `tidy` does a fetched entry. A letter is added to a key while `taken` says it is used.
+pub fn library(
+    source: &str,
+    keyed: bool,
+    bibliographies: &[&str],
+    taken: impl Fn(&str) -> bool,
+) -> Library {
+    let mut had: Vec<(String, Work)> = (bibliographies.iter())
+        .flat_map(|bib| {
+            references(bib).map(|(entry, body)| (entry[2].to_owned(), Work::of(&fields(body))))
+        })
+        .collect();
+    let (mut library, mut entries) = (Library::default(), Vec::new());
+    for (entry, body) in references(source) {
+        let (key, work) = (&entry[2], Work::of(&fields(body)));
+        if let Some((had, _)) = had.iter().find(|(_, other)| other.same(&work)) {
+            library.skipped.push(Skipped {
+                key: key.to_owned(),
+                in_bibliography: had.clone(),
+            });
+            continue;
+        }
+        let added = &library.added;
+        let taken = |key: &str| taken(key) || added.iter().any(|added| added == key);
+        let start = entry.get_match().start();
+        let text = &source[start..entry.get_match().end() + bib::end(body)];
+        let (added, text) = if keyed && ascii_key(key) == key {
+            let added = free(key, taken);
+            if added != key {
+                library.renamed.push(KeyRename {
+                    from: key.to_owned(),
+                    to: added.clone(),
+                });
+            }
+            let at = entry.get(2).expect("an entry has a key").range();
+            let text = format!(
+                "{}{added}{}\n",
+                &source[start..at.start],
+                &text[at.end - start..]
+            );
+            (added, text)
+        } else {
+            let Some(tidied) = tidy(text, taken) else {
+                continue;
+            };
+            (tidied.key, tidied.entry)
+        };
+        had.push((added.clone(), work));
+        library.added.push(added);
+        entries.push(text);
+    }
+    library.entries = entries.join("\n");
+    library
 }
 
 const STOP_WORDS: [&str; 15] = [
@@ -510,5 +655,55 @@ mod tests {
         ] {
             assert_eq!(title(left), None, "{left}");
         }
+    }
+
+    #[test]
+    fn pandocs_bibtex_gets_a_key_for_each_keyless_record_and_the_doi_its_biblatex_keeps() {
+        // Pandoc 3.1.3's answers for a RIS file and for an EndNote XML library.
+        let bibtex = "@article{Watson_Crick_1953,\n  author = {Watson, J. D. and Crick, F. H. C.},\n  \
+                      year = {1953}\n}\n@book{,\n  title = {The {TeXbook}},\n  year = {1984}\n}\n";
+        let biblatex = "@article{Watson_Crick_1953,\n  author = {Watson, J. D. and Crick, F. H. C.},\n  \
+                        date = {1953},\n  doi = {10.1038/171737a0}\n}\n@book{,\n  title = {The {TeXbook}},\n  \
+                        date = {1984}\n}\n";
+        assert_eq!(
+            converted(bibtex, biblatex),
+            "@article{Watson_Crick_1953,\n  author = {Watson, J. D. and Crick, F. H. C.},\n  year = {1953},\n  \
+             doi = {10.1038/171737a0}\n}\n@book{ref,\n  title = {The {TeXbook}},\n  year = {1984}\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_library_adds_what_the_bibliography_hasnt_under_a_free_key() {
+        let bib = "@article{watson, doi = {10.1038/171737A0}}\n@book{knuth1984, title = {Other}}\n";
+        let library = "@article{w, title = {Molecular Structure}, doi = {10.1038/171737a0}}\n\
+                       @book{knuth1984, author = {Knuth, Donald}, title = {The {TeXbook}}, year = {1984}}\n\
+                       @book{again, title = {The TeXbook}, year = {1984}}\n\
+                       @misc{http://example.org/items/1, title = {Link}}\n";
+        let taken = |key: &str| key == "knuth1984";
+        let kept = super::library(library, true, &[bib], taken);
+        assert_eq!(kept.added, ["knuth1984a", "link"]);
+        assert_eq!(
+            kept.renamed,
+            [KeyRename {
+                from: "knuth1984".into(),
+                to: "knuth1984a".into()
+            }]
+        );
+        let skipped = |key: &str, had: &str| Skipped {
+            key: key.into(),
+            in_bibliography: had.into(),
+        };
+        assert_eq!(
+            kept.skipped,
+            [skipped("w", "watson"), skipped("again", "knuth1984a")]
+        );
+        assert_eq!(
+            kept.entries,
+            "@book{knuth1984a, author = {Knuth, Donald}, title = {The {TeXbook}}, year = {1984}}\n\n\
+             @misc{link,\n  title = {Link}\n}\n"
+        );
+        let made = super::library(library, false, &[], |_| false);
+        assert_eq!(made.added, ["molecular", "knuth1984texbook", "link"]);
+        assert_eq!(made.skipped, [skipped("again", "knuth1984texbook")]);
     }
 }

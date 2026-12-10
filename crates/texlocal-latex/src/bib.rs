@@ -20,8 +20,25 @@ pub(crate) fn entries(source: &str) -> impl Iterator<Item = (regex::Captures<'_>
     })
 }
 
+/// The entries that are references: not `@comment`, `@string` or `@preamble`.
+pub(crate) fn references(source: &str) -> impl Iterator<Item = (regex::Captures<'_>, &str)> {
+    entries(source).filter(|(entry, _)| {
+        let kind = entry[1].to_ascii_lowercase();
+        !matches!(kind.as_str(), "comment" | "string" | "preamble")
+    })
+}
+
 /// Fields as written, so a month left as a macro (`month = jan`) stays one.
 pub(crate) fn raw_fields(body: &str) -> Vec<(&str, Range<usize>)> {
+    split(body).0
+}
+
+/// Where in its body an entry ends, just after its closing brace, or the body's end when it isn't closed.
+pub(crate) fn end(body: &str) -> usize {
+    split(body).1
+}
+
+fn split(body: &str) -> (Vec<(&str, Range<usize>)>, usize) {
     let (mut found, mut depth, mut quoted, mut from) = (Vec::new(), 0_usize, false, 0);
     let mut push = |part: Range<usize>| {
         if let Some((name, value)) = body[part.clone()].split_once('=') {
@@ -37,7 +54,7 @@ pub(crate) fn raw_fields(body: &str) -> Vec<(&str, Range<usize>)> {
             '{' => depth += 1,
             '}' | ')' if depth == 0 && (c == '}' || !quoted) => {
                 push(from..i);
-                return found;
+                return (found, i + 1);
             }
             '}' => depth -= 1,
             '"' if depth == 0 => quoted = !quoted,
@@ -49,7 +66,7 @@ pub(crate) fn raw_fields(body: &str) -> Vec<(&str, Range<usize>)> {
         }
     }
     push(from..body.len());
-    found
+    (found, body.len())
 }
 
 pub(crate) fn fields(body: &str) -> Vec<(String, String)> {

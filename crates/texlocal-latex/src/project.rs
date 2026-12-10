@@ -412,6 +412,16 @@ pub fn index(scan: &Scan, kind: SymbolKind) -> Vec<Indexed> {
     names.into_values().collect()
 }
 
+/// Every citation key the project's sources cite, `*` among them when one cites every entry.
+pub fn cited(scan: &Scan) -> HashSet<String> {
+    let uses = scan
+        .facts
+        .values()
+        .flat_map(|facts| read(facts, &facts.uses));
+    let cited = uses.filter(|used| used.kind == SymbolKind::Citation);
+    cited.map(|used| used.name.clone()).collect()
+}
+
 fn indexed<'a, 'n>(names: &'a mut BTreeMap<&'n str, Indexed>, name: &'n str) -> &'a mut Indexed {
     names.entry(name).or_insert_with(|| Indexed {
         name: name.to_owned(),
