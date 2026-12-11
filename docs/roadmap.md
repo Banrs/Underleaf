@@ -58,6 +58,10 @@ import and any later reader give the same LaTeX.
     download the official release (about 36 MB), as it offers TinyTeX.
   - What carries over: headings, lists, emphasis, tables, footnotes, links, images (into a figures folder) and
     equations. Citations go to a `.bib` where the citation tool that made them left them recoverable.
+  - A document with characters pdfLaTeX's fonts lack becomes a project that compiles with XeLaTeX, or with LuaLaTeX
+    when it has Hebrew or Arabic letters, which babel orders there. Its main file loads `fontspec`, breaks lines of
+    Chinese, Japanese and Korean, and takes FreeSerif where that font is installed, since Latin Modern has no Greek,
+    Cyrillic, Hebrew or Arabic letters. The import says which engine it chose and where a font is still to name.
   - What doesn't: tracked changes, comments, text boxes and page layout. Each import ends with a list of what was left
     out, and the project as converted is saved as a version.
   - Our own `.docx` reader is built only if the download proves a barrier. It would replace one reader and nothing

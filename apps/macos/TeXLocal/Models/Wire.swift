@@ -1096,6 +1096,7 @@ nonisolated struct Imported: Decodable, Hashable, Sendable {
 nonisolated struct ImportedDocument: Decodable, Hashable, Sendable {
     var project: ProjectInfo
     var leftOut: [LeftOut]
+    var notes: [Message]
 }
 
 nonisolated struct ImportedReferences: Decodable, Hashable, Sendable {
@@ -1668,6 +1669,10 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case comments
     case textBoxes = "text_boxes"
     case importedFrom = "imported_from"
+    case importedForXelatex = "imported_for_xelatex"
+    case importedForLualatex = "imported_for_lualatex"
+    case importedFontTried = "imported_font_tried"
+    case importedFontNeeded = "imported_font_needed"
     case notALibrary = "not_a_library"
     case libraryTooLarge = "library_too_large"
     case noReferences = "no_references"

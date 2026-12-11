@@ -35,7 +35,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
   lines to check them are in `docs/mac-round.md`. DBLP isn't searched: its bot check refused the container.
 - Pandoc's download is checked against the digest GitHub's API gives, as TinyTeX's is, and that API answers a
   network 60 times an hour: past that an install is refused until later, and the Mac job's download test checks nothing.
-- An imported document that needs characters pdfLaTeX lacks doesn't switch the project's engine.
+- An imported document with characters pdfLaTeX lacks compiles with XeLaTeX or LuaLaTeX, and its letters come out
+  where FreeSerif is installed (seen here for Greek, Cyrillic, Hebrew and Arabic). No font of the Mac's own is tried,
+  as none could be seen here, and a font for Chinese, Japanese or Korean is the person's to name. The import's test
+  through Pandoc ran nowhere here: the container's Pandoc is 3.1.3.
 - A submission copy reads in what the `import` package's commands bring in, and names a graphic or a package of an
   imported file from the project's folder. Inside an imported file it leaves as written a path a command builds, a
   file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there; a

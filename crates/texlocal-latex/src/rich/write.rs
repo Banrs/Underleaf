@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
 
+pub use super::glyphs::Script;
+use super::glyphs::{in_pdflatex, lacking};
 use super::{Block, Document, Inline};
 use crate::syntax::INDENT;
 use crate::syntax::catalog::CATALOG;
@@ -90,9 +92,33 @@ pub fn latex(blocks: &[Block], options: &Options) -> String {
     self::blocks(blocks, &writer)
 }
 
+/// The engine a main file is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Pdflatex,
+    Xelatex,
+    Lualatex,
+}
+
+pub struct MainFile {
+    pub text: String,
+    pub engine: Engine,
+    /// What its characters that Latin Modern has no glyph for are part of, each once. Latin Modern is the font
+    /// XeLaTeX and LuaLaTeX start with.
+    pub lacking: Vec<Script>,
+}
+
+/// The font a main file takes where it is installed, for what Latin Modern lacks. It has Greek, Cyrillic, Hebrew
+/// and Arabic letters and many symbols, and no Chinese, Japanese or Korean characters.
+pub const FALLBACK_FONT: &str = "FreeSerif";
+
 /// A document as a main file: the packages it uses, its title, its abstract and its body, and when it cites and
 /// `bibliography` is so, the bibliography in `references.bib`.
-pub fn document(document: &Document, bibliography: bool) -> String {
+///
+/// It is written for pdfLaTeX while pdfLaTeX's fonts have every character in it. Otherwise it is written for
+/// XeLaTeX, or for LuaLaTeX when it has Hebrew or Arabic letters, which babel puts in their order there: it loads
+/// `fontspec`, breaks lines of Chinese, Japanese and Korean, and takes `FALLBACK_FONT` where that is installed.
+pub fn document(document: &Document, bibliography: bool) -> MainFile {
     let writer = Writer {
         booktabs: true,
         ..Writer::default()
@@ -119,8 +145,20 @@ pub fn document(document: &Document, bibliography: bool) -> String {
     if bibliography && w.uses.citations.get() {
         body.push("\\bibliographystyle{plain}\n\\bibliography{references}".to_owned());
     }
+    let written = || front.iter().chain(&body).flat_map(|part| part.chars());
+    let mut scripts: Vec<Script> = Vec::new();
+    let mut engine = Engine::Pdflatex;
+    if !written().all(in_pdflatex) {
+        scripts = written().filter_map(lacking).collect();
+        scripts.sort();
+        scripts.dedup();
+        let leftward = |script: &Script| matches!(script, Script::Hebrew | Script::Arabic);
+        engine = match scripts.iter().any(leftward) {
+            true => Engine::Lualatex,
+            false => Engine::Xelatex,
+        };
+    }
     let packages = [
-        (true, "[T1]{fontenc}"),
         (w.uses.maths.get(), "{amsmath, amssymb}"),
         (w.uses.graphics.get(), "{graphicx}"),
         (w.uses.tables.get(), "{booktabs}"),
@@ -128,6 +166,7 @@ pub fn document(document: &Document, bibliography: bool) -> String {
     ];
     let packages = packages.iter().filter(|(used, _)| *used);
     let mut preamble = vec!["\\documentclass{article}".to_owned()];
+    preamble.extend(fonts(engine, &scripts));
     preamble.extend(packages.map(|(_, package)| format!("\\usepackage{package}")));
     let mut parts = vec![preamble.join("\n")];
     if !front.is_empty() {
@@ -136,7 +175,59 @@ pub fn document(document: &Document, bibliography: bool) -> String {
     parts.push("\\begin{document}".to_owned());
     parts.extend(body.into_iter().filter(|part| !part.is_empty()));
     parts.push("\\end{document}\n".to_owned());
-    parts.join("\n\n")
+    MainFile {
+        text: parts.join("\n\n"),
+        engine,
+        lacking: scripts,
+    }
+}
+
+/// The preamble's lines that set up the engine's fonts for a text that lacks glyphs for `scripts` in Latin Modern.
+fn fonts(engine: Engine, scripts: &[Script]) -> Vec<String> {
+    if engine == Engine::Pdflatex {
+        return vec!["\\usepackage[T1]{fontenc}".to_owned()];
+    }
+    let has = |script: Script| scripts.contains(&script);
+    let mut lines = vec!["\\usepackage{fontspec}".to_owned()];
+    // The language whose rules break lines of text written without spaces: Japanese when there is kana, as it
+    // is written with Chinese characters too.
+    let unspaced = [
+        (Script::Kana, "ja", "japanese"),
+        (Script::Hangul, "ko", "korean"),
+        (Script::Han, "zh", "chinese"),
+    ];
+    let unspaced = unspaced.iter().find(|(script, ..)| has(*script));
+    if engine == Engine::Lualatex {
+        // babel orders text written from right to left among the rest, and changes language at its letters.
+        lines.push("\\usepackage[bidi=basic]{babel}".to_owned());
+        let named = [(Script::Hebrew, "hebrew"), (Script::Arabic, "arabic")];
+        let named = named.iter().filter(|(script, _)| has(*script));
+        let languages = named.map(|(_, name)| *name);
+        for language in languages.chain(unspaced.map(|(.., name)| *name)) {
+            lines.push(format!(
+                "\\babelprovide[import, onchar=ids fonts]{{{language}}}"
+            ));
+        }
+    } else if let Some((_, locale, _)) = unspaced {
+        lines.push(format!("\\XeTeXlinebreaklocale \"{locale}\""));
+        lines.push("\\XeTeXlinebreakskip = 0pt plus 1pt".to_owned());
+    }
+    let spaced = |script: &Script| !matches!(script, Script::Han | Script::Kana | Script::Hangul);
+    if scripts.iter().any(spaced) {
+        lines.push(
+            "% Latin Modern lacks some of this text's characters: name a font that has them."
+                .to_owned(),
+        );
+        lines.push(format!(
+            "\\IfFontExistsTF{{{FALLBACK_FONT}}}{{\\setmainfont{{{FALLBACK_FONT}}}}}{{}}"
+        ));
+    } else if !scripts.is_empty() {
+        lines.push(
+            "% Latin Modern lacks this text's characters: name a font that has them.".to_owned(),
+        );
+        lines.push("% \\setmainfont{}".to_owned());
+    }
+    lines
 }
 
 fn blocks(blocks: &[Block], w: &Writer) -> String {
@@ -360,6 +451,13 @@ pub(crate) fn escaped(text: &str) -> String {
             '^' => escaped.push_str("\\textasciicircum{}"),
             '\\' => escaped.push_str("\\textbackslash{}"),
             '\u{a0}' => escaped.push('~'),
+            // Spaces and breaks no font has a glyph for, as the commands that make them.
+            '\u{ad}' => escaped.push_str("\\-"),
+            '\u{2002}' => escaped.push_str("\\enspace{}"),
+            '\u{2003}' => escaped.push_str("\\quad{}"),
+            '\u{2009}' | '\u{202f}' => escaped.push_str("\\,"),
+            '\u{200b}' => escaped.push_str("\\hspace{0pt}"),
+            '\u{feff}' => {}
             c => escaped.push(c),
         }
     }

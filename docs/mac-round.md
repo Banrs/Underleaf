@@ -36,9 +36,13 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
 - Import (roadmap step 2, core built): Open takes the formats Pandoc reads as well as folders, `.tex` and `.zip`, and
   sends `ImportDocument`; `.tex` still opens where it is. When it answers that Pandoc is missing, offer
   `InstallPandoc` (as TinyTeX is offered) and try again; `CheckPandoc` says whether one is found. After an import,
-  show the left-out list (`leftOut`: what and how many) with the new project. An old `.doc` goes through textutil in
-  the core: check it on a real `.doc`. Acceptance: a real Word file with equations, footnotes, images and Zotero
-  citations imports, compiles, and lists what it left out.
+  show the left-out list (`leftOut`: what and how many) with the new project, and under it the answer's `notes`: the
+  engine the project compiles with when it isn't pdfLaTeX, and where a font is still to name. An old `.doc` goes
+  through textutil in the core: check it on a real `.doc`. Acceptance: a real Word file with equations, footnotes,
+  images and Zotero citations imports, compiles, and lists what it left out. Import a Word file with Greek, Cyrillic,
+  Hebrew, Arabic and Chinese text on a Mac and look at the PDF: the main file takes FreeSerif only where it is
+  installed, so see which of the Mac's own fonts XeLaTeX and LuaLaTeX find by name (Times New Roman, PingFang SC) and
+  whether the main file should try one.
 - File › Export as Word…: a save panel for a `.docx` beside Export as Zip…, sending `ExportDocx`; offer
   `InstallPandoc` when Pandoc is missing, and show the answer's `warnings` (what didn't convert) when there are any.
   Open the result in Word or Pages: headings, citations and the bibliography, footnotes, equations and figures.

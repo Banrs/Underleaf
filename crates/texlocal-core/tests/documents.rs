@@ -165,6 +165,54 @@ async fn markdowns_references_become_the_bibliography_its_citations_name() {
 }
 
 #[tokio::test]
+async fn a_document_with_characters_pdflatex_lacks_becomes_a_project_on_an_engine_that_has_them() {
+    if !pandoc() {
+        return;
+    }
+    let library = Library::new();
+    let import = |name: &str, text: &str| {
+        let path = library.path(name);
+        fs::write(&path, text).unwrap();
+        library.call("ImportDocument", json!({ "path": path }))
+    };
+    let settings = |project: &str| {
+        let stored = fs::read(library.project_root(project).join(".texlocal.json")).unwrap();
+        serde_json::from_slice::<Value>(&stored).unwrap()
+    };
+    let notes = |imported: &Value| -> Vec<String> {
+        let notes = imported["notes"].as_array().unwrap().iter();
+        notes
+            .map(|note| note["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let imported = import("Plain.md", "Café “quoted” – naïve.\n").await;
+    assert!(notes(&imported).is_empty());
+    assert!(settings("Plain")["engine"].is_null());
+
+    let imported = import("Greek.md", "Ελληνικά and Привет.\n").await;
+    assert_eq!(
+        notes(&imported),
+        ["imported_for_xelatex", "imported_font_tried"]
+    );
+    assert_eq!(settings("Greek")["engine"], "xelatex");
+    let main = fs::read_to_string(library.project_root("Greek").join("main.tex")).unwrap();
+    assert!(
+        main.contains("\\usepackage{fontspec}") && !main.contains("fontenc"),
+        "{main}"
+    );
+
+    let imported = import("Mixed.md", "שלום and 日本語.\n").await;
+    let said = [
+        "imported_for_lualatex",
+        "imported_font_tried",
+        "imported_font_needed",
+    ];
+    assert_eq!(notes(&imported), said);
+    assert_eq!(settings("Mixed")["engine"], "lualatex");
+}
+
+#[tokio::test]
 async fn what_isnt_a_document_pandoc_reads_is_refused() {
     let library = Library::new();
     let file = |name: &str| {
