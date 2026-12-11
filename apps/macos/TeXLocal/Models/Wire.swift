@@ -455,6 +455,16 @@ nonisolated struct ChangesPdf: SessionRequest {
     var to: String
 }
 
+nonisolated struct CheckForUpdate: LibraryRequest {
+    typealias Reply = UpdateCheck
+    static let command = "CheckForUpdate"
+}
+
+nonisolated struct CheckForUpdateByItself: LibraryRequest {
+    typealias Reply = UpdateCheck?
+    static let command = "CheckForUpdateByItself"
+}
+
 nonisolated struct CheckPandoc: LibraryRequest {
     typealias Reply = PandocStatus?
     static let command = "CheckPandoc"
@@ -1294,6 +1304,7 @@ nonisolated enum LibrarySection: Decodable, Hashable, Sendable {
     case projects([ProjectInfo])
     case tex(TexStatus)
     case agents(AgentsState)
+    case updates(UpdatesState)
 
     enum CodingKeys: String, CodingKey { case type, value }
 }
@@ -1305,6 +1316,7 @@ nonisolated extension LibrarySection {
         case "projects": self = .projects(try wire.decode([ProjectInfo].self, forKey: .value))
         case "tex": self = .tex(try wire.decode(TexStatus.self, forKey: .value))
         case "agents": self = .agents(try wire.decode(AgentsState.self, forKey: .value))
+        case "updates": self = .updates(try wire.decode(UpdatesState.self, forKey: .value))
         case let type: throw DecodingError.dataCorruptedError(forKey: .type, in: wire, debugDescription: "No case \(type)")
         }
     }
@@ -1710,6 +1722,8 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case githubTurnedAway = "github_turned_away"
     case downloadStalled = "download_stalled"
     case downloadFailed = "download_failed"
+    case noReleaseYet = "no_release_yet"
+    case updateCheckFailed = "update_check_failed"
     case noTinytexTlmgr = "no_tinytex_tlmgr"
     case noPandoc = "no_pandoc"
     case oldPandocInstalled = "old_pandoc_installed"
@@ -2077,6 +2091,13 @@ nonisolated struct Region: Codable, Hashable, Sendable {
     var height: Double
 }
 
+nonisolated struct Released: Decodable, Hashable, Sendable {
+    var version: String
+    var name: String
+    var notes: String
+    var page: String
+}
+
 nonisolated struct ReloadProjects: LibraryRequest {
     typealias Reply = Done
     static let command = "ReloadProjects"
@@ -2373,6 +2394,13 @@ nonisolated struct SetUiState: SessionRequest {
     static let command = "SetUiState"
 
     var patch: UiPatch
+}
+
+nonisolated struct SetUpdateChecks: LibraryRequest {
+    typealias Reply = Done
+    static let command = "SetUpdateChecks"
+
+    var on: Bool
 }
 
 nonisolated struct SettingsPatch: Encodable, Hashable, Sendable {
@@ -2770,6 +2798,20 @@ nonisolated struct UnsupportedPackage: Decodable, Hashable, Sendable {
     var line: Int
 }
 
+nonisolated struct UpdateCheck: Decodable, Hashable, Sendable {
+    var current: String
+    var latest: Released?
+    var newer: Bool
+}
+
+nonisolated enum UpdateChecks: String, Decodable, CaseIterable, Hashable, Sendable {
+    case notAsked, on, off
+}
+
+nonisolated struct UpdatesState: Decodable, Hashable, Sendable {
+    var checks: UpdateChecks
+}
+
 nonisolated struct Usages: Decodable, Hashable, Sendable {
     var name: String
     var groups: [SearchGroup]
@@ -2898,12 +2940,14 @@ final class LibraryStore {
     private(set) var projects: [ProjectInfo] = []
     private(set) var tex: TexStatus?
     private(set) var agents: AgentsState?
+    private(set) var updates: UpdatesState?
 
     func apply(_ section: LibrarySection) {
         switch section {
         case .projects(let value): self.projects = value
         case .tex(let value): self.tex = value
         case .agents(let value): self.agents = value
+        case .updates(let value): self.updates = value
         }
     }
 }

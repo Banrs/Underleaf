@@ -238,3 +238,35 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
     in. Then the same with a zip from TeXLocal's own Export as Zip, with a folder compressed in Finder (a wrapping
     folder and `__MACOSX`), with a project whose files have CRLF line endings, and with a file whose name has an
     accent, which the zip and the Mac's disk may spell with different bytes.
+- Checking for an update (the roadmap's download, core built; the app has none of it yet). The library's `updates`
+  section has `checks`: `notAsked`, `on` or `off`. Until it is `on`, TeXLocal sends nothing by itself. A check is one
+  request for this repository's latest release, with nothing of the project, the person or the Mac in it, and the
+  core downloads nothing and runs nothing for an update. Each of these is a picture to agree:
+  - The first-launch notice, shown while `checks` is `notAsked`, with two buttons sending `SetUpdateChecks` (`on`
+    true or false). Whether it is a sheet over the Home window or a line in it, and what closing it without choosing
+    does: `checks` stays `notAsked`, so nothing is sent and the notice shows at the next launch. Proposed wording:
+    "Check for updates automatically? Once a day TeXLocal can ask GitHub whether a newer version has been released.
+    This is the only thing TeXLocal sends by itself. The request is for TeXLocal's public release page and says
+    nothing about you, your Mac or your projects. You can change this in Settings." with "Check Automatically" and
+    "Don't Check".
+  - The switch in Settings, "Check for updates automatically", on when `checks` is `on`, sending `SetUpdateChecks`.
+    Which pane it is in, and the line under it that says what is sent.
+  - At launch, `CheckForUpdateByItself` with no arguments, whatever `checks` is: the core keeps the rule. It answers
+    nothing when checks aren't on, when it asked within the day, when there is no release yet, and when GitHub can't
+    be reached or has turned the request away. An error from it goes to the log and never to an alert.
+  - "Check for Updates…" in the app menu, sending `CheckForUpdate`, which asks whatever the switch says. It refuses
+    with a message to show: `no_release_yet`, `github_unreachable`, `github_turned_away`, `update_check_failed` and
+    `answer_unread`.
+  - What an answer shows. Both requests answer `current` (the running version), `newer` and `latest`, which is absent
+    when the latest release is a draft, a pre-release or has a tag that isn't a version. `latest` has `version`,
+    `name`, `notes` and `page`. With `newer` true: the two versions, the name, the notes as plain text (Markdown is
+    not rendered and a link in them is not made clickable) and one button that opens `page` in the browser. With
+    `newer` false, to a person who asked: "TeXLocal 0.2.0 is the latest version." Whether an update found at launch
+    is a sheet or a quiet line in the Home window, and whether it can be skipped until the next version.
+  - Replacing the running app is not built and waits for two things: a signed, notarized download, and a decision on
+    how it is installed, with Sparkle or with the app's own code. Until then the button opens the release's page.
+  - The real request has never been made: the core's tests ask a server of their own. On a Mac, see what GitHub
+    answers with `curl --disable --fail --location --silent --show-error --proto =https --proto-redir =https
+    https://api.github.com/repos/Banrs/Underleaf/releases/latest`. It is 404 until a release is published, which
+    Check for Updates reports as "TeXLocal has no release yet". Then, once a release exists: the notice at a first
+    launch, a check at launch with the switch on and none at the next launch the same day, and none with it off.

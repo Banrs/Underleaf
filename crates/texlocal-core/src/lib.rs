@@ -26,6 +26,7 @@ mod sys;
 mod tex;
 mod texpresso;
 mod tinytex;
+mod update;
 mod zipchanges;
 mod zipexport;
 

@@ -13,6 +13,7 @@ use crate::atomic::{self, Flush};
 use crate::error::CoreError;
 use crate::messages;
 use crate::paths::{Project, identity, safe_rel_file};
+use crate::update::UpdateChecks;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -304,6 +305,11 @@ pub(crate) struct AppSettings {
     pub agent_access: AgentAccess,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agent_grants: Vec<AgentGrant>,
+    #[serde(skip_serializing_if = "UpdateChecks::is_not_asked")]
+    pub update_checks: UpdateChecks,
+    // When TeXLocal last asked for its latest release, in milliseconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_update_check: Option<u64>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }

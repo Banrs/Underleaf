@@ -96,8 +96,22 @@ A signed, notarized download that updates itself, so the people steps 4 to 8 are
 `tools/release.sh` already makes the zip, but today TeXLocal can only be built from source. TeX is already handled:
 TeXLocal offers TinyTeX and installs missing packages when asked.
 
-- Checking for an update is the one thing TeXLocal sends by itself. It says so at first launch and has a switch.
-  There is no other telemetry and no crash reporting to a server.
+- Checking for an update (core built; the app's part is in `docs/mac-round.md`) is the one thing TeXLocal sends by
+  itself. It says so at first launch and has a switch, and until the person has answered that notice nothing is sent.
+  With the switch on it asks at most once a day; Check for Updates asks whenever the person chooses it. There is no
+  other telemetry and no crash reporting to a server.
+  - What is sent is one request to GitHub's API for this repository's latest release,
+    `https://api.github.com/repos/Banrs/Underleaf/releases/latest`, made by the Mac's own `curl` with nothing added:
+    no project, no file name, no version of TeXLocal, and no identifier of the person or the Mac. GitHub sees what
+    any HTTPS request carries: the network address it comes from, and curl's name and version.
+  - The answer is read for the release's version, name and notes. A version is compared by its numbers, so 0.10.0 is
+    newer than 0.9.2, and a draft, a pre-release or a tag that isn't a version is never offered. The name and notes
+    are shown as text, cut short, and the page to open is always the tag's page among this repository's releases.
+  - No release yet, no network, or GitHub's hourly limit: a check TeXLocal makes by itself then says nothing, and one
+    the person asked for says which.
+- Not built: signing and notarizing a release, which need the author's Apple Developer ID and a Mac; publishing one;
+  the first-launch notice and the switch, which are the app's; and installing an update. The check answers with a
+  page to open: TeXLocal downloads nothing and runs nothing for an update until a signed download exists.
 
 ## 4. Templates and a formatting bar
 

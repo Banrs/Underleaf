@@ -22,6 +22,7 @@ use crate::protocol::requests;
 use crate::settings::{AppSettings, Engine};
 use crate::tex::{self, TexStatus};
 use crate::texpresso;
+use crate::update::{self, UpdateCheck, UpdatesState};
 use crate::{CoreError, git, import, lock, tinytex};
 
 pub struct Service {
@@ -39,6 +40,10 @@ pub struct Service {
     pub(crate) agents: Agents,
     zotero_port: AtomicU16,
     git_config: OnceLock<PathBuf>,
+    // Held while TeXLocal asks for its latest release, so each check sees when the one before it asked.
+    pub(crate) update_check: tokio::sync::Mutex<()>,
+    // The port of the loopback where a test's server stands in for GitHub's API, or 0 for GitHub.
+    update_stand_in: AtomicU16,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -47,6 +52,7 @@ pub(crate) enum LibrarySection {
     Projects(Vec<ProjectInfo>),
     Tex(TexStatus),
     Agents(AgentsState),
+    Updates(UpdatesState),
 }
 
 pub(crate) struct InSession {
@@ -111,6 +117,9 @@ requests! {
         SetAgentAccess { access: AgentAccess } -> () = service.set_agent_access(access),
         AnswerAgent { id: u64, answer: AgentAnswer } -> () = service.answer_agent(id, answer),
         ForgetAgentGrants {} -> () = service.forget_agent_grants(),
+        SetUpdateChecks { on: bool } -> () = service.set_update_checks(on),
+        CheckForUpdate {} -> UpdateCheck = update::check(service).await,
+        CheckForUpdateByItself {} -> Option<UpdateCheck> = update::check_by_itself(service).await,
     }
 }
 
@@ -134,6 +143,8 @@ impl Service {
             agents,
             zotero_port: AtomicU16::new(23119),
             git_config: OnceLock::new(),
+            update_check: tokio::sync::Mutex::default(),
+            update_stand_in: AtomicU16::new(0),
         }
     }
 
@@ -145,6 +156,16 @@ impl Service {
     /// Runs git with `file` as the person's own config and without the system's, where a test's stands in for them.
     pub fn use_git_config(&self, file: PathBuf) {
         let _ = self.git_config.set(file);
+    }
+
+    /// Asks a server at a port of the loopback for TeXLocal's latest release, where a test's stands in for GitHub's
+    /// API.
+    pub fn ask_for_updates_at(&self, port: u16) {
+        self.update_stand_in.store(port, Ordering::Relaxed);
+    }
+
+    pub(crate) fn update_stand_in(&self) -> Option<u16> {
+        Some(self.update_stand_in.load(Ordering::Relaxed)).filter(|port| *port != 0)
     }
 
     pub(crate) fn git_config(&self) -> Option<PathBuf> {
