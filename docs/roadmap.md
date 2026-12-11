@@ -126,7 +126,8 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 
 - A Git panel (core built; the app's part is in `docs/mac-round.md`): status, diff, stage, commit, push and pull, with
   conflicts shown in the editor. It also shows what an agent changed as a diff. TeXLocal runs the system's `git`; a
-  token is kept in the Keychain and never written into the remote's URL.
+  token is kept in the Keychain and never written into the remote's URL. A project inside a larger repository lists
+  its own files, and a commit from it takes what is staged under its folder and leaves the rest staged.
 - Cloning from a URL (core built; the app's part is in `docs/mac-round.md`). A version is saved before every pull,
   discard and aborted merge, so a bad one can be undone from History.
 - Overleaf as a Git remote. Overleaf's Git integration follows the project owner's plan: a free collaborator can use

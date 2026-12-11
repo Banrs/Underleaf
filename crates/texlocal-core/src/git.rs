@@ -21,6 +21,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::diff::{DiffLine, compare};
 
+use crate::atomic::temp_builder;
 use crate::error::CoreError;
 use crate::packages::said;
 use crate::paths::{Project, RelPath, relative, sanitize_name};
@@ -99,6 +100,7 @@ impl GitState {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Git {
     processes: Arc<Processes>,
     owner: Option<u64>,
@@ -108,6 +110,8 @@ pub(crate) struct Git {
     root: PathBuf,
     // The project's build folder, when it is in the project.
     build: Option<String>,
+    // An index for git to read and write in place of the repository's own.
+    index: Option<PathBuf>,
 }
 
 impl Git {
@@ -140,6 +144,7 @@ impl Git {
             global: service.git_config(),
             root: root.to_owned(),
             build,
+            index: None,
         })
     }
 
@@ -167,6 +172,9 @@ impl Git {
             command
                 .env("GIT_CONFIG_GLOBAL", global)
                 .env("GIT_CONFIG_NOSYSTEM", "1");
+        }
+        if let Some(index) = &self.index {
+            command.env("GIT_INDEX_FILE", index);
         }
         if let Some(top) = top {
             // Named, so that a config's core.worktree can't move the work tree.
@@ -226,11 +234,7 @@ impl Git {
         let paths = "rev-parse --git-path info/exclude --git-path MERGE_HEAD".split(' ');
         let paths = self.local(top, paths).await?;
         let mut paths = paths.lines().map(|path| self.root.join(path));
-        let inside = relative(top, &self.root).unwrap_or_default();
-        let prefix = match inside.as_str() {
-            "" => String::new(),
-            inside => format!("{inside}/"),
-        };
+        let prefix = self.prefix(top);
         if let Some(exclude) = paths.next() {
             self.exclude(&exclude, &prefix)?;
         }
@@ -244,6 +248,14 @@ impl Git {
         let url = remote.and_then(|remote| config.get(&format!("remote.{remote}.url")));
         state.remote = url.map(without_credentials);
         Ok(state)
+    }
+
+    /// The project's folder as the repository names it, with the `/` after it: empty when it is the repository's own.
+    fn prefix(&self, top: &Path) -> String {
+        match relative(top, &self.root).unwrap_or_default().as_str() {
+            "" => String::new(),
+            inside => format!("{inside}/"),
+        }
     }
 
     /// Keeps TeXLocal's own files out of the repository through its `info/exclude`, which is none of the project's
@@ -360,7 +372,9 @@ impl Git {
         self.state(&top, &config).await
     }
 
-    /// Commits what is staged, or concludes a merge, answering with the commit's short id.
+    /// Commits what is staged, or concludes a merge, answering with the commit's short id. In a larger repository
+    /// the commit takes what is staged under the project's folder, and what is staged elsewhere stays staged; a merge
+    /// is the whole repository's to conclude.
     pub async fn commit(&self, message: &str) -> Result<String, CoreError> {
         let message = message.trim();
         if message.is_empty() {
@@ -374,10 +388,83 @@ impl Git {
         if !state.merging && state.files.iter().all(|file| file.staged.is_none()) {
             return Err(CoreError::bad_request(messages::nothing_staged()));
         }
-        let commit = ["commit", "--quiet", "--no-verify", "--message", message];
-        self.local(&top, commit).await?;
+        let prefix = self.prefix(&top);
+        let own = !state.merging && self.staged_elsewhere(&top, &prefix).await?;
+        if own {
+            self.commit_folder(&top, &config, &prefix, message).await?;
+        } else {
+            let commit = ["commit", "--quiet", "--no-verify", "--message", message];
+            self.local(&top, commit).await?;
+        }
         let id = self.local(&top, ["rev-parse", "--short", "HEAD"]).await?;
         Ok(id.trim().to_owned())
+    }
+
+    /// Whether something is staged outside the project's folder. Not while a file anywhere has conflicts, when git
+    /// commits nothing and says so.
+    async fn staged_elsewhere(&self, top: &Path, prefix: &str) -> Result<bool, CoreError> {
+        if prefix.is_empty() {
+            return Ok(false);
+        }
+        let status = "status --porcelain=v2 -z --untracked-files=no".split(' ');
+        let whole = parse(&self.local(top, status).await?, "");
+        let elsewhere = |file: &GitFile| {
+            let mut paths = std::iter::once(&file.path).chain(&file.from);
+            file.staged.is_some() && paths.any(|path| !path.starts_with(prefix))
+        };
+        Ok(!whole.conflicted() && whole.files.iter().any(elsewhere))
+    }
+
+    /// Commits the project's folder as the index has it over the last commit, whose other files the new commit keeps
+    /// as they were. Its tree is put together in an index of its own, so the repository's index keeps what it holds
+    /// and what is staged elsewhere stays staged. `git commit` takes the whole index, or with paths what the files
+    /// hold rather than what is staged.
+    async fn commit_folder(
+        &self,
+        top: &Path,
+        config: &Config,
+        prefix: &str,
+        message: &str,
+    ) -> Result<(), CoreError> {
+        let git_dir = self.local(top, ["rev-parse", "--git-dir"]).await?;
+        let scratch = temp_builder().tempdir_in(self.root.join(git_dir.trim_end()))?;
+        let index = Some(scratch.path().join("index"));
+        let apart = Self {
+            index,
+            ..self.clone()
+        };
+        let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+        let head = self.run(Some(top), head, LOCAL).await?;
+        let head = (head.code == 0).then(|| lossy_string(head.out).trim().to_owned());
+        let last = head.as_deref().unwrap_or("--empty");
+        apart.local(top, ["read-tree", last]).await?;
+        let forget = "rm -r --cached --force --quiet --ignore-unmatch -- .".split(' ');
+        apart.local(top, forget).await?;
+        let folder = format!("--prefix={prefix}");
+        let staged = "ls-files --cached -z -- .".split(' ');
+        if !self.local(top, staged).await?.is_empty() {
+            let tree = self.local(top, ["write-tree", &folder]).await?;
+            apart
+                .local(top, ["read-tree", &folder, tree.trim()])
+                .await?;
+        }
+        let tree = apart.local(top, ["write-tree"]).await?;
+        let mut commit = vec!["commit-tree", "-m", message];
+        commit.extend(head.iter().flat_map(|head| ["-p", head.as_str()]));
+        // `commit-tree` signs only when told to, where `commit` goes by the person's setting.
+        commit.extend(config.is_true("commit.gpgsign").then_some("-S"));
+        commit.push(tree.trim());
+        let commit = self.local(top, commit).await?;
+        let subject = message.lines().next().unwrap_or_default();
+        let log = match &head {
+            Some(_) => format!("commit: {subject}"),
+            None => format!("commit (initial): {subject}"),
+        };
+        // Refused if the branch moved meanwhile: its last commit is named, or that there was none.
+        let was = head.as_deref().unwrap_or_default();
+        let moved = ["update-ref", "-m", &log, "HEAD", commit.trim(), was];
+        self.local(top, moved).await?;
+        Ok(())
     }
 
     /// Makes the project's folder a repository, with no commit.
@@ -513,6 +600,11 @@ impl Config {
         entries
             .find(|(k, _)| k == key)
             .map(|(_, value)| value.as_str())
+    }
+
+    fn is_true(&self, key: &str) -> bool {
+        let value = self.get(key).map(str::to_ascii_lowercase);
+        matches!(value.as_deref(), Some("true" | "yes" | "on" | "1"))
     }
 
     /// The remote of `branch`'s upstream, else the only remote.
