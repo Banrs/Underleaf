@@ -60,6 +60,20 @@ pub fn citation_source(text: &str) -> Option<CitationSource> {
             accept: "text/plain".into(),
         });
     }
+    let (doi, in_url) = doi_in(text)?;
+    let mut encoded = percent_encoded(doi.as_bytes());
+    if in_url {
+        encoded = ESCAPED_TWICE.replace_all(&encoded, "%$1").into_owned();
+    }
+    Some(CitationSource {
+        id: doi.to_owned(),
+        url: format!("https://doi.org/{encoded}"),
+        accept: "application/x-bibtex; charset=utf-8".into(),
+    })
+}
+
+/// The DOI in `text`, without a link's query or the punctuation prose puts after it, and whether it is in a link.
+fn doi_in(text: &str) -> Option<(&str, bool)> {
     let found = DOI.find(text)?;
     let mut doi = found.as_str();
     let in_url = text[..found.start()]
@@ -80,15 +94,7 @@ pub fn citation_source(text: &str) -> Option<CitationSource> {
             break;
         }
     }
-    let mut encoded = percent_encoded(doi.as_bytes());
-    if in_url {
-        encoded = ESCAPED_TWICE.replace_all(&encoded, "%$1").into_owned();
-    }
-    Some(CitationSource {
-        id: doi.to_owned(),
-        url: format!("https://doi.org/{encoded}"),
-        accept: "application/x-bibtex; charset=utf-8".into(),
-    })
+    Some((doi, in_url))
 }
 
 /// What a PDF gives to look the paper up by: an identifier marked as one on its first page, else on its second, else
@@ -171,7 +177,7 @@ pub fn tidy(source: &str, keyed: bool, taken: impl Fn(&str) -> bool) -> Option<T
     Some(Tidied {
         key,
         entry,
-        doi: field("doi"),
+        doi: doi(&parsed),
         eprint: field("eprint"),
     })
 }
@@ -206,35 +212,50 @@ pub(crate) fn free(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("a free key")
 }
 
-/// An entry's DOI, from its `doi` field or a link to it.
+/// An entry's DOI, from its `doi` field, bare or written as a link, or from a link to it.
 fn doi(fields: &[(String, String)]) -> Option<String> {
-    let linked = || Some(DOI.find(field(fields, "url")?)?.as_str().to_owned());
-    (field(fields, "doi").map(|doi| doi.trim().to_owned())).or_else(linked)
+    let found = |name: &str| Some(doi_in(field(fields, name)?)?.0.to_owned());
+    let written = || field(fields, "doi").map(|doi| doi.trim().to_owned());
+    (found("doi").or_else(written).filter(|doi| !doi.is_empty())).or_else(|| found("url"))
 }
 
-/// What tells one work from another: its DOI, and its title made plain with its year.
+/// What tells one work from another: its DOI, its title made plain with its year, and its fields when it has neither.
 pub(crate) struct Work {
     doi: Option<String>,
     titled: Option<(String, Option<u16>)>,
+    written: Option<Vec<(String, String)>>,
 }
 
 impl Work {
     pub(crate) fn of(fields: &[(String, String)]) -> Self {
-        let title = field(fields, "title").map(ascii_word);
+        let title = field(fields, "title").map(work_title);
         let year = year(fields).and_then(|year| year.parse().ok());
+        let doi = doi(fields).map(|doi| doi.to_ascii_lowercase());
+        let titled = title
+            .filter(|title| !title.is_empty())
+            .map(|title| (title, year));
+        let written = (doi.is_none() && titled.is_none()).then(|| {
+            let spaced = |(name, value): &(String, String)| {
+                let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+                (name.clone(), value)
+            };
+            let mut written: Vec<_> = fields.iter().map(spaced).collect();
+            written.sort();
+            written
+        });
         Self {
-            doi: doi(fields).map(|doi| doi.to_ascii_lowercase()),
-            titled: title
-                .filter(|title| !title.is_empty())
-                .map(|title| (title, year)),
+            doi,
+            titled,
+            written,
         }
     }
 
-    /// The same DOI, or the same title and year when one has no DOI.
+    /// The same DOI, or the same title and year when one has no DOI, or the same fields when neither has a title.
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (&self.doi, &other.doi) {
             (Some(doi), Some(other)) => doi == other,
-            _ => self.titled.is_some() && self.titled == other.titled,
+            _ if self.titled.is_some() => self.titled == other.titled,
+            _ => self.written.is_some() && self.written == other.written,
         }
     }
 }
@@ -253,6 +274,7 @@ pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Opti
             _ => id,
         }
     };
+    let doi = doi.map(|doi| doi_in(doi).map_or(doi.trim(), |(doi, _)| doi));
     entries(source).find_map(|(entry, body)| {
         let fields = fields(body);
         let same_doi = doi
@@ -265,10 +287,19 @@ pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Opti
     })
 }
 
+/// The key of an entry in `source` that is the same work as the first entry of `fetched`, for one that has no
+/// identifier to find it by.
+pub fn find_work(source: &str, fetched: &str) -> Option<String> {
+    let (_, body) = entries(fetched).next()?;
+    let work = Work::of(&fields(body));
+    let same = |body: &str| Work::of(&fields(body)).same(&work);
+    references(source).find_map(|(entry, body)| same(body).then(|| entry[2].to_owned()))
+}
+
 /// The key of an entry in `source` for a reference found by words: one with its DOI, else one with the same title
 /// and year.
 pub fn entry_for(source: &str, found: &Candidate) -> Option<String> {
-    let title = ascii_word(&found.title);
+    let title = work_title(&found.title);
     let titled = Some((title, found.year)).filter(|(title, _)| !title.is_empty());
     let same = |body: &str| titled.is_some() && Work::of(&fields(body)).titled == titled;
     let titled =
@@ -327,7 +358,8 @@ pub struct Skipped {
 
 /// The entries of another reference manager's library to add to a bibliography: each that `bibliographies` hasn't the
 /// same work as already, as it is under its own key, unless that isn't plain or `keyed` is false: then keyed and laid
-/// out as `tidy` does a fetched entry. A letter is added to a key while `taken` says it is used. The library's
+/// out as `tidy` does a fetched entry. A letter is added to a key while `taken` says it is used or an entry added
+/// before it has it in any case, as BibTeX reads `Smith2000` and `smith2000` as one key. The library's
 /// `@string` definitions that the entries use and the bibliographies lack come first; the name of one they define
 /// otherwise is the error, and nothing is added.
 pub fn library(
@@ -354,7 +386,8 @@ pub fn library(
             continue;
         }
         let added = &library.added;
-        let taken = |key: &str| taken(key) || added.iter().any(|added| added == key);
+        let added_as = |key: &str| added.iter().any(|added| added.eq_ignore_ascii_case(key));
+        let taken = |key: &str| taken(key) || added_as(key);
         let start = entry.get_match().start();
         let text = &source[start..entry.get_match().end() + bib::end(body)];
         let (added, text) = if keyed && ascii_key(key) == key {
@@ -449,8 +482,20 @@ const STOP_WORDS: [&str; 15] = [
     "a", "an", "the", "on", "of", "in", "for", "and", "to", "with", "from", "at", "by", "is", "are",
 ];
 
+/// A title's letters and digits to tell a work by: as `ascii_word` gives them, unless more of them are another
+/// script's, which then stay, in lower case.
+fn work_title(title: &str) -> String {
+    let (ascii, all) = (ascii_word(title), word(title, true));
+    let others = all.chars().filter(|c| !c.is_ascii()).count();
+    if others > ascii.len() { all } else { ascii }
+}
+
 /// Lower-case ASCII letters, with accents dropped, whether written as TeX (`{\"o}`) or as Unicode (`ö`).
 fn ascii_word(text: &str) -> String {
+    word(text, false)
+}
+
+fn word(text: &str, any_script: bool) -> String {
     let mut word = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -473,7 +518,12 @@ fn ascii_word(text: &str) -> String {
                 _ => "",
             });
         } else {
-            word.push_str(&fold(c));
+            let folded = fold(c);
+            if any_script && folded.is_empty() && c.is_alphanumeric() {
+                word.extend(c.to_lowercase());
+            } else {
+                word.push_str(&folded);
+            }
         }
     }
     word
@@ -663,6 +713,44 @@ mod tests {
     }
 
     #[test]
+    fn a_doi_written_as_a_link_or_left_empty_is_read_as_the_doi_it_gives() {
+        let bib = "@misc{linked, doi = {https://doi.org/10.1000/X}}\n@misc{marked, doi = {doi:10.1000/y}}\n\
+                   @misc{empty, doi = {}, url = {https://dx.doi.org/10.1000/z?download=1}}\n";
+        let found = |doi| find_entry(bib, Some(doi), None);
+        assert_eq!(found("10.1000/x").as_deref(), Some("linked"));
+        assert_eq!(
+            found("https://doi.org/10.1000/Y").as_deref(),
+            Some("marked")
+        );
+        assert_eq!(found("10.1000/z").as_deref(), Some("empty"));
+        assert_eq!(found(""), None);
+        let library = "@misc{a, doi = {10.1000/x}}\n@misc{b, doi = {}, title = {B}}\n@misc{c, doi = { }, title = {C}}\n";
+        let kept = super::library(library, true, &[bib], |_| false).unwrap();
+        assert_eq!(kept.added, ["b", "c"]);
+        let fetched = "@misc{k, DOI = {https://doi.org/10.1000/X}, title = {Fetched}}";
+        let tidied = tidy(fetched, false, |_| false).unwrap();
+        assert_eq!(tidied.doi.as_deref(), Some("10.1000/X"));
+    }
+
+    #[test]
+    fn an_entry_with_no_identifier_is_found_by_its_title_and_year_or_else_by_its_fields() {
+        let bib = "@book{knuth1984texbook,\n  author = {Knuth, Donald},\n  title = {The {TeXbook}},\n  \
+                   year = {1984}\n}\n@misc{site,\n  howpublished = {\\url{https://example.org}},\n  note = {Seen  2020}\n}\n";
+        let found = |fetched| find_work(bib, fetched);
+        let texbook =
+            "@book{item, title = {The TeXbook}, year = 1984, publisher = {Addison-Wesley}}";
+        assert_eq!(found(texbook).as_deref(), Some("knuth1984texbook"));
+        let site = "@misc{item, note = {Seen 2020}, howpublished = {\\url{https://example.org}}}";
+        assert_eq!(found(site).as_deref(), Some("site"));
+        assert_eq!(
+            found("@book{item, title = {The TeXbook}, year = 1986}"),
+            None
+        );
+        assert_eq!(found("@misc{item, note = {Seen 2021}}"), None);
+        assert_eq!(found("no entry"), None);
+    }
+
+    #[test]
     fn a_reference_found_by_words_is_in_the_bibliography_by_doi_or_by_title_and_year() {
         let bib = "@article{gw, url = {https://doi.org/10.1103/PhysRevLett.116.061102}}\n\
                    @inproceedings{vaswani, title = {Attention is {All} you Need}, year = {2017}}";
@@ -782,6 +870,61 @@ mod tests {
         let made = super::library(library, false, &[], |_| false).unwrap();
         assert_eq!(made.added, ["molecular", "knuth1984texbook", "link"]);
         assert_eq!(made.skipped, [skipped("again", "knuth1984texbook")]);
+    }
+
+    #[test]
+    fn a_key_that_differs_from_one_before_it_only_by_case_gets_a_letter() {
+        let library = "@book{Smith2000, title = {One}}\n@book{smith2000, title = {Two}}\n\
+                       @book{SMITH2000, author = {Smith, A.}, title = {Three}, year = {2000}}\n";
+        let kept = super::library(library, true, &[], |_| false).unwrap();
+        assert_eq!(kept.added, ["Smith2000", "smith2000a", "SMITH2000b"]);
+        let made = super::library(library, false, &[], |key| key == "one").unwrap();
+        assert_eq!(made.added, ["onea", "two", "smith2000three"]);
+    }
+
+    #[test]
+    fn a_library_added_a_second_time_adds_nothing() {
+        let library = "@book{first, title = {Первая книга}, year = {2000}}\n\
+                       @book{second, title = {Вторая книга}, year = {2000}}\n\
+                       @misc{net-a, title = {5G 网络安全研究}, year = {2020}}\n\
+                       @misc{net-b, title = {5G 天线设计方法}, year = {2020}}\n\
+                       @misc{site, howpublished = {\\url{https://example.org}}}\n\
+                       @misc{http://example.org/1, note = {Seen in 2020}}\n\
+                       @article{decay, title = {α-decay of heavy nuclei}, year = {1999}}\n";
+        let once = super::library(library, true, &[], |_| false).unwrap();
+        assert_eq!(
+            once.added,
+            [
+                "first",
+                "second",
+                "net-a",
+                "net-b",
+                "site",
+                "http:example.org1",
+                "decay"
+            ]
+        );
+        assert_eq!(once.skipped, []);
+        let had = "@article{had, title = {$\\alpha$-Decay of Heavy Nuclei}, year = {1999}}\n";
+        let bib = format!("{had}\n{}", once.entries);
+        let taken = |key: &str| once.added.iter().any(|added| added == key);
+        let again = super::library(library, true, &[&bib], taken).unwrap();
+        assert_eq!((again.added, again.entries), (Vec::new(), String::new()));
+        let had: Vec<&str> = (again.skipped.iter())
+            .map(|skipped| skipped.in_bibliography.as_str())
+            .collect();
+        assert_eq!(
+            had,
+            [
+                "first",
+                "second",
+                "net-a",
+                "net-b",
+                "site",
+                "http:example.org1",
+                "had"
+            ]
+        );
     }
 
     #[test]

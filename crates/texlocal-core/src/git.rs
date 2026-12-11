@@ -5,7 +5,9 @@
 //! whose config and hooks can name programs for git to run, so every run turns off hooks and the file system monitor,
 //! allows only https, ssh and local transports, and a repository whose own config names a program in a setting that
 //! can't be turned off for good (a filter, merge or diff driver, a credential helper, a signing program, an ssh
-//! command) is refused, naming the setting. The person's own config and the system's are theirs, and used as they are.
+//! command) is refused, naming the setting. So is one whose own config says which transports git may use, or sets a
+//! proxy or how a server's certificate is checked: a run can't set those back without setting the person's own aside.
+//! The person's own config and the system's are theirs, and used as they are.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -384,9 +386,13 @@ impl Git {
         self.status().await
     }
 
-    /// Merges the upstream's new commits. Stopped by conflicts, the merge is left for the person to resolve.
+    /// Merges the upstream's new commits. Stopped by conflicts, the merge is left for the person to resolve. Refused
+    /// while conflicts are left from before: Git merges nothing then, and conflicts after it wouldn't be this pull's.
     pub async fn pull(&self) -> Result<GitState, CoreError> {
         let (top, config) = self.repository().await?;
+        if self.state(&top, &config).await?.conflicted() {
+            return Err(CoreError::conflict(messages::conflicts_left()));
+        }
         let pull = "pull --no-rebase --no-edit --no-stat --no-recurse-submodules --upload-pack=git-upload-pack";
         let ran = self.run(Some(&top), pull.split(' '), NETWORK).await?;
         let state = self.state(&top, &config).await?;
@@ -490,8 +496,12 @@ impl Config {
         let mut entries = Vec::new();
         while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
             let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-            if matches!(scope, "local" | "worktree") && runs_a_program(key) {
+            let own = matches!(scope, "local" | "worktree");
+            if own && runs_a_program(key) {
                 return Err(CoreError::denied(messages::git_runs_a_program(key)));
+            }
+            if own && changes_the_connection(key) {
+                return Err(CoreError::denied(messages::git_changes_connection(key)));
             }
             entries.push((key.to_owned(), value.to_owned()));
         }
@@ -531,6 +541,32 @@ fn runs_a_program(key: &str) -> bool {
             | ("gpg", "program" | "defaultkeycommand")
             | ("core", "sshcommand" | "alternaterefscommand")
     )
+}
+
+/// Whether a setting, as git lists it, says which transports git may use, which machine it connects through, or how
+/// it checks the server that answers.
+fn changes_the_connection(key: &str) -> bool {
+    let section = key.split('.').next().unwrap_or_default();
+    let name = key.rsplit('.').next().unwrap_or_default();
+    let checks = [
+        "sslverify",
+        "sslcainfo",
+        "sslcapath",
+        "sslversion",
+        "sslcipherlist",
+        "sslbackend",
+        "ssltry",
+        "schannelcheckrevoke",
+        "schannelusesslcainfo",
+        "curloptresolve",
+        "followredirects",
+    ];
+    match section {
+        "protocol" => true,
+        "http" => name.starts_with("proxy") || checks.contains(&name),
+        "remote" => name.starts_with("proxy"),
+        _ => false,
+    }
 }
 
 /// The state `git status --porcelain=v2 -z --branch` gives, with the paths made relative to the project, whose
@@ -688,6 +724,48 @@ mod tests {
         }
         let config = Config::read("local\0user.name\nA\0local\0core.bare\0").unwrap();
         assert_eq!(config.get("user.name"), Some("A"));
+    }
+
+    #[test]
+    fn a_repositorys_own_setting_for_how_git_connects_is_refused_and_the_persons_own_is_used() {
+        let listed = |scope: &str, key: &str| format!("{scope}\0{key}\nvalue\0");
+        let refused = |scope: &str, key: &str| {
+            let read = Config::read(&listed(scope, key));
+            read.err().map(|refused| refused.message.id)
+        };
+        for key in [
+            "http.proxy",
+            "http.https://example.com/.proxy",
+            "http.proxysslcainfo",
+            "http.sslverify",
+            "http.https://example.com/.sslcainfo",
+            "http.curloptresolve",
+            "remote.origin.proxy",
+            "protocol.allow",
+            "protocol.ext.allow",
+        ] {
+            assert_eq!(
+                refused("local", key),
+                Some("git_changes_connection"),
+                "{key}"
+            );
+            assert_eq!(
+                refused("worktree", key),
+                Some("git_changes_connection"),
+                "{key}"
+            );
+            assert_eq!(refused("global", key), None, "{key}");
+        }
+        for key in [
+            "http.postbuffer",
+            "http.version",
+            "http.https://example.com/.extraheader",
+            "remote.origin.url",
+            "remote.proxy.url",
+            "remote.pushdefault",
+        ] {
+            assert_eq!(refused("local", key), None, "{key}");
+        }
     }
 
     #[test]

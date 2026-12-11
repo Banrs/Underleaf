@@ -174,7 +174,7 @@ fn a_tree_from_before_pandoc_3_is_refused_naming_its_version_and_one_nested_with
     let refused = pandoc::read(json, |_| None).unwrap_err();
     assert_eq!(
         refused.text,
-        "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version 1.22.2.1."
+        "Importing needs Pandoc 3.1.6 or later, and this Pandoc gave its document tree as version 1.22.2.1."
     );
     assert!(pandoc::read("[1,", |_| None).is_err());
     let nested = "{\"t\":\"Div\",\"c\":[[\"\",[],[]],[".repeat(100_000);

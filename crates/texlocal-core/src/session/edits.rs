@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
@@ -218,29 +219,44 @@ impl Actor {
         });
     }
 
-    pub(super) fn defined(
-        &mut self,
-        kind: SymbolKind,
-    ) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
+    /// The facts of each of the project's sources, as the open document has its own now.
+    fn facts(&mut self) -> Result<BTreeMap<String, Arc<Facts>>, CoreError> {
         let open = self.text_to_edit()?;
         let texts = open.map(|open| (open.path, open.text));
-        let read = projects::scan_facts(
+        projects::scan_facts(
             &self.core.project,
             &self.tree.facts,
             &texts.into_iter().collect(),
-        )?;
+        )
+    }
+
+    fn defined(&mut self, kind: SymbolKind) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
+        let read = self.facts()?;
         Ok(move |name: &str| {
             let mut files = read.values();
             files.any(|facts| !syntax::definitions(&facts.defined, kind, name).is_empty())
         })
     }
 
+    /// Whether the project has an entry under a key, in any case: BibTeX reads `Smith2000` and `smith2000` as one key.
+    pub(super) fn key_taken(&mut self) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
+        let read = self.facts()?;
+        Ok(move |key: &str| {
+            let mut keys = read.values().flat_map(|facts| &facts.defined.citations);
+            keys.any(|defined| defined.name.eq_ignore_ascii_case(key))
+        })
+    }
+
     fn citation(&mut self, fetched: &str, keyed: bool, agent: bool) -> Result<Citation, CoreError> {
-        let taken = self.defined(SymbolKind::Citation)?;
+        let taken = self.key_taken()?;
         let tidied = cite::tidy(fetched, keyed, taken)
             .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
+        let (doi, eprint) = (tidied.doi.as_deref(), tidied.eprint.as_deref());
         for (bib, text) in self.bibliography_texts() {
-            let had = cite::find_entry(&text, tidied.doi.as_deref(), tidied.eprint.as_deref());
+            let had = match doi.or(eprint) {
+                Some(_) => cite::find_entry(&text, doi, eprint),
+                None => cite::find_work(&text, &tidied.entry),
+            };
             if let Some(key) = had {
                 return Ok(Citation::Had(AddedCitation {
                     key,

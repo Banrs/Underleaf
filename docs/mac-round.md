@@ -101,14 +101,17 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
 - A copy for a journal (roadmap step 6, core built): File › Export › Export for Submission…, a save panel for a `.zip`
   with an Anonymous checkbox, sending `ExportSubmission` (`dest`, `anonymous`). Show the answer's `warnings` (no
   `.bbl`: compile first; an input left as it is) and, for an anonymous one, its `findings` by file and line, each
-  opening its line. The zip is written either way. Agree the picture first.
+  opening its line, but for one in the `.bbl`, which is the zip's file and not the project's. The zip is written
+  either way. Agree the picture first.
 - A grid for tables (roadmap step 4, core built). With the caret in a table, `TableAt` gives its columns (alignment,
   any width, the spec as written), rules between them, rows with their cells (text and range, `\multicolumn` span) and
   what lies between rows; `refused` says why a table stays as source, and the app then shows the source as it is.
   Each edit is one change: `SetTableCell`, `InsertTableRow`, `DeleteTableRow`, `InsertTableColumn`,
-  `DeleteTableColumn`, `AlignTableColumn` (a `p{}` column loses its width) and `NextTableCell` for Tab and ⇧Tab. The
-  grid's look over the source, and how it opens and closes, are pictures to agree on screen first. Try it on tables
-  from real papers: booktabs, ruled, spanned, `tabularx` and `longtable`.
+  `DeleteTableColumn`, `AlignTableColumn` (a `p{}` column loses its width) and `NextTableCell` for Tab and ⇧Tab.
+  `SetTableCell` escapes a `&` or `%` that would end the cell, and refuses text that would end the row or leaves a
+  group or environment open, saying why: show that beside the cell. The grid's look over the source, and how it opens
+  and closes, are pictures to agree on screen first. Try it on tables from real papers: booktabs, ruled, spanned,
+  `tabularx` and `longtable`.
 - Git (roadmap step 5, core built). The core answers `GitStatus` with a `GitState`: whether the project is in a
   repository (`inside` names a larger one it is in), the branch, upstream, `ahead` and `behind`, each changed file's
   staged and unstaged change (`from` for a rename), `merging`, and the remote's URL without credentials. `GitDiff`

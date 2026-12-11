@@ -837,15 +837,19 @@ async fn an_agent_comments_replies_and_resolves_with_a_version_before() {
     client.cancel().await.unwrap();
 }
 
-/// Whether Pandoc 3 or later is installed for the tests that run it; they pass without it.
+/// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
 fn pandoc() -> bool {
     let said = std::process::Command::new("pandoc")
         .arg("--version")
         .output();
     let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
-    let found = said.is_ok_and(|said| said.starts_with("pandoc 3"));
+    let found = said.is_ok_and(|said| {
+        let version = said.split_whitespace().nth(1).unwrap_or_default();
+        let parts = version.split('.').map_while(|part| part.parse().ok());
+        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
+    });
     if !found {
-        eprintln!("Pandoc 3 isn't installed, so this test checks nothing.");
+        eprintln!("Pandoc 3.1.6 or later isn't installed, so this test checks nothing.");
     }
     found
 }

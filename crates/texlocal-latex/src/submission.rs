@@ -269,7 +269,21 @@ pub fn anonymity(source: &str) -> Vec<Finding> {
     for comment in comments(&text) {
         code[comment].fill(u16::from(b' '));
     }
-    for (index, line) in utf16::lossy(&code).lines().enumerate() {
+    findings.extend(written_out(&utf16::lossy(&code)));
+    findings.sort_by_key(|finding| finding.line);
+    findings
+}
+
+/// What in a file the copy takes as it is would give an anonymous submission away, in its comments too, which go
+/// with it: the authors in the PDF's properties and a home folder's name. Its commands aren't read: a class or a
+/// package defines `\author` and `\thanks`, and the authors a bibliography names are those of the works it lists.
+pub fn anonymity_as_is(source: &str) -> Vec<Finding> {
+    written_out(source).collect()
+}
+
+/// The authors in the PDF's properties and a home folder's name, on each line that has one.
+fn written_out(text: &str) -> impl Iterator<Item = Finding> {
+    text.lines().enumerate().flat_map(|(index, line)| {
         let author = PDF_AUTHOR
             .captures_iter(line)
             .map(|found| found[1].to_owned());
@@ -278,10 +292,10 @@ pub fn anonymity(source: &str) -> Vec<Finding> {
         let homes = HOME
             .find_iter(line)
             .map(|home| messages::home_folder(home.as_str()));
-        findings.extend(named.chain(homes).map(|message| finding(index, message)));
-    }
-    findings.sort_by_key(|finding| finding.line);
-    findings
+        named
+            .chain(homes)
+            .map(move |message| finding(index, message))
+    })
 }
 
 fn finding(index: usize, message: Message) -> Finding {

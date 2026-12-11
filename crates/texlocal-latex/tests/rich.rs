@@ -1,5 +1,5 @@
 use texlocal_latex::rich::write::{Options, latex};
-use texlocal_latex::rich::{Block, Inline, html};
+use texlocal_latex::rich::{Block, Inline, Table, html};
 
 fn pasted(html: &str) -> String {
     latex(&html::read(html), &Options { booktabs: false })
@@ -326,6 +326,220 @@ fn the_writer_writes_what_paste_never_reads() {
     assert_eq!(latex(&blocks, &Options { booktabs: false }), expected);
 }
 
+fn written(blocks: &[Block]) -> String {
+    latex(blocks, &Options { booktabs: false })
+}
+
+fn text(text: &str) -> Inline {
+    Inline::Text(text.to_owned())
+}
+
+fn note(note: &str) -> Inline {
+    Inline::Footnote(vec![Block::Paragraph(vec![text(note)])])
+}
+
+#[test]
+fn code_holding_the_end_of_verbatim_doesnt_end_its_verbatim_there() {
+    let code = "\\begin{verbatim}\nx | y\n\\end{verbatim} done\nafter";
+    let expected = lines(&[
+        "\\begin{verbatim}",
+        "\\begin{verbatim}",
+        "x | y",
+        "\\end{verbatim}",
+        "\\noindent\\verb|\\end{verbatim} done|\\par",
+        "\\begin{verbatim}",
+        "after",
+        "\\end{verbatim}",
+    ]);
+    assert_eq!(written(&[Block::Code(code.to_owned())]), expected);
+    let barred = "a|b \\end{verbatim}|";
+    assert_eq!(
+        written(&[Block::Code(barred.to_owned())]),
+        "\\noindent\\verb|a|\\verb+|+\\verb|b \\end{verbatim}|\\verb+|+\\par"
+    );
+}
+
+#[test]
+fn code_in_a_footnote_is_typewriter_lines_as_verbatim_cant_go_in_an_argument() {
+    let code = Block::Code("if x {\n  y()\n\n}".to_owned());
+    let noted = Inline::Footnote(vec![Block::Paragraph(vec![text("Run:")]), code]);
+    let expected = lines(&[
+        "See\\footnote{Run:",
+        "",
+        "\\noindent\\texttt{if~x~\\{}\\\\",
+        "\\mbox{}\\texttt{~~y()}\\\\",
+        "\\mbox{}\\\\",
+        "\\texttt{\\}}}",
+    ]);
+    assert_eq!(
+        written(&[Block::Paragraph(vec![text("See"), noted])]),
+        expected
+    );
+}
+
+#[test]
+fn code_in_a_list_or_a_quote_keeps_its_lines_as_they_are() {
+    let code = || Block::Code("a\n  b".to_owned());
+    let list = Block::List {
+        ordered: false,
+        items: vec![
+            vec![Block::Paragraph(vec![text("Run")]), code()],
+            vec![code()],
+        ],
+    };
+    let expected = lines(&[
+        "\\begin{itemize}",
+        "  \\item Run",
+        "",
+        "    \\begin{verbatim}",
+        "a",
+        "  b",
+        "\\end{verbatim}",
+        "  \\item \\begin{verbatim}",
+        "a",
+        "  b",
+        "\\end{verbatim}",
+        "\\end{itemize}",
+        "",
+        "\\begin{quote}",
+        "  \\begin{verbatim}",
+        "a",
+        "  b",
+        "\\end{verbatim}",
+        "\\end{quote}",
+    ]);
+    assert_eq!(written(&[list, Block::Quote(vec![code()])]), expected);
+    let pasted = pasted("<ul><li>Run<pre>a\n  b</pre></li></ul>");
+    assert!(pasted.contains("\\begin{verbatim}\na\n  b\n\\end{verbatim}"));
+}
+
+#[test]
+fn a_bracket_or_a_star_after_an_item_or_a_line_break_isnt_read_as_its_argument() {
+    let item = |item: &str| vec![Block::Paragraph(vec![text(item)])];
+    let list = Block::List {
+        ordered: true,
+        items: vec![item("[draft] one"), item("*two"), item("three")],
+    };
+    let broken = [
+        text("a"),
+        Inline::LineBreak,
+        text("[b]"),
+        Inline::LineBreak,
+        text("*c"),
+        Inline::LineBreak,
+        text("d"),
+    ];
+    let row = |cells: [&str; 2]| cells.iter().map(|cell| vec![text(cell)]).collect();
+    let table = Block::Table(Table {
+        rows: vec![row(["[1]", "x"]), row(["*", "y"]), row(["", "[z]"])],
+        header: false,
+        caption: Vec::new(),
+    });
+    let expected = lines(&[
+        "\\begin{enumerate}",
+        "  \\item{} [draft] one",
+        "  \\item *two",
+        "  \\item three",
+        "\\end{enumerate}",
+        "",
+        "a\\\\{}",
+        "[b]\\\\{}",
+        "*c\\\\",
+        "d",
+        "",
+        "\\begin{tabular}{ll}",
+        "  \\hline",
+        "  {}[1] & x \\\\",
+        "  {}* & y \\\\",
+        "  & [z] \\\\",
+        "  \\hline",
+        "\\end{tabular}",
+    ]);
+    assert_eq!(
+        written(&[list, Block::Paragraph(broken.to_vec()), table]),
+        expected
+    );
+}
+
+#[test]
+fn a_footnote_in_a_heading_a_caption_or_a_cell_keeps_its_text() {
+    let heading = Block::Heading {
+        level: 1,
+        inlines: vec![text("Aims]"), note("Revised.")],
+    };
+    let table = |caption: Vec<Inline>| {
+        Block::Table(Table {
+            rows: vec![vec![
+                vec![text("a"), note("One.")],
+                vec![text("b"), note("Two.")],
+            ]],
+            header: false,
+            caption,
+        })
+    };
+    let image = Block::Image {
+        path: "plot.pdf".to_owned(),
+        caption: vec![text("A plot"), note("From 2020.")],
+    };
+    let mark = |n: u8| format!("\\footnotemark[\\numexpr\\value{{footnote}}+{n}\\relax]");
+    let expected = [
+        "\\section[{Aims]}]{Aims]\\footnote{Revised.}}".to_owned(),
+        String::new(),
+        "\\begin{tabular}{ll}".to_owned(),
+        "  \\hline".to_owned(),
+        format!("  a{} & b{} \\\\", mark(1), mark(2)),
+        "  \\hline".to_owned(),
+        "\\end{tabular}".to_owned(),
+        "\\stepcounter{footnote}\\footnotetext{One.}".to_owned(),
+        "\\stepcounter{footnote}\\footnotetext{Two.}".to_owned(),
+        String::new(),
+        "\\begin{table}".to_owned(),
+        "  \\centering".to_owned(),
+        format!("  \\caption[{{Counts}}]{{Counts{}}}", mark(1)),
+        "  \\begin{tabular}{ll}".to_owned(),
+        "    \\hline".to_owned(),
+        format!("    a{} & b{} \\\\", mark(2), mark(3)),
+        "    \\hline".to_owned(),
+        "  \\end{tabular}".to_owned(),
+        "\\end{table}".to_owned(),
+        "\\stepcounter{footnote}\\footnotetext{Source.}".to_owned(),
+        "\\stepcounter{footnote}\\footnotetext{One.}".to_owned(),
+        "\\stepcounter{footnote}\\footnotetext{Two.}".to_owned(),
+        String::new(),
+        "\\begin{figure}".to_owned(),
+        "  \\centering".to_owned(),
+        "  \\includegraphics{plot.pdf}".to_owned(),
+        format!("  \\caption[{{A plot}}]{{A plot{}}}", mark(1)),
+        "\\end{figure}".to_owned(),
+        "\\stepcounter{footnote}\\footnotetext{From 2020.}".to_owned(),
+    ];
+    let captioned = table(vec![text("Counts"), note("Source.")]);
+    assert_eq!(
+        written(&[heading, table(Vec::new()), captioned, image]),
+        expected.join("\n")
+    );
+}
+
+#[test]
+fn text_a_page_hides_isnt_pasted() {
+    let html = concat!(
+        "<p>Seen<span style=\"display:none\">a</span><span style='color:red; DISPLAY: None !important'>b</span>",
+        "<span style=\"mso-hide:all\">c</span><span hidden>d</span><b hidden=\"until-found\">e</b>",
+        "<template><i>f</i></template><noscript>g</noscript><span style=\"display:inline\"> too</span>.</p>",
+        "<div hidden><p>h</p></div>",
+    );
+    assert_eq!(pasted(html), "Seen too.");
+}
+
+#[test]
+fn many_style_and_script_blocks_are_passed_without_reading_what_follows_each_again() {
+    let html = format!(
+        "{}<p>text</p>",
+        "<style>p { margin: 0 }</STYLE><script>let a = '<p>';</script>".repeat(40_000)
+    );
+    assert_eq!(pasted(&html), "text");
+}
+
 #[test]
 fn html_with_nothing_to_paste_reads_as_no_blocks() {
     for html in [
@@ -343,6 +557,14 @@ fn html_with_nothing_to_paste_reads_as_no_blocks() {
 fn elements_nested_without_end_are_read_without_exhausting_the_stack() {
     let html = format!("{}deep", "<b><i>".repeat(100_000));
     assert_eq!(pasted(&html), "\\textbf{\\emph{deep}}");
+}
+
+#[test]
+fn word_list_markers_opened_without_end_are_read_without_exhausting_the_stack() {
+    for marker in ["<![if !supportLists]>", "<!--[if !supportLists]-->"] {
+        let html = format!("<p>kept</p>{}marker", marker.repeat(100_000));
+        assert_eq!(pasted(&html), "kept");
+    }
 }
 
 #[test]

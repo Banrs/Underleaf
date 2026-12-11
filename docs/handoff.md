@@ -33,7 +33,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 - Zotero's requests are written from Zotero's and Better BibTeX's source and have never met a real Zotero; the curl
   lines to check them are in `docs/mac-round.md`. DBLP isn't searched: its bot check refused the container.
-- Pandoc's download is checked only by HTTPS: its version comes from GitHub's release redirect, which gives no digest.
+- Pandoc's download is checked against the digest GitHub's API gives, as TinyTeX's is, and that API answers a
+  network 60 times an hour: past that an install is refused until later, and the Mac job's download test checks nothing.
 - An imported document that needs characters pdfLaTeX lacks doesn't switch the project's engine.
 - `CommentAsTodo` doesn't add `\usepackage{todonotes}`.
 - A submission copy leaves `\import` and `\subimport` as written, with a warning.
@@ -61,4 +62,5 @@ next useful session is on the Mac, working down `docs/mac-round.md` one picture 
   `TEXLOCAL_WRITE_OFFLINE=1 cargo test -p texlocal-mcp`.
 - Every `#[ignore]`d core test runs in the real-TeX job on a Mac with TinyTeX; a TeX Live package one needs goes in
   `TEX_PACKAGES` in `.github/workflows/tex-check.yml`.
-- Pandoc 3, Poppler, TeX Live and `latexdiff` install with apt in the container for local runs.
+- Poppler, TeX Live and `latexdiff` install with apt in the container for local runs. So does Pandoc, but apt's there
+  is 3.1.3, older than TeXLocal runs, so the tests that run Pandoc check nothing with it.

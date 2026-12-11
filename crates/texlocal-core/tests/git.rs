@@ -339,6 +339,33 @@ async fn a_pull_reaches_the_open_document_and_a_conflict_is_left_to_resolve_or_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pull_is_refused_while_conflicts_are_left_from_before() {
+    let rig = open(&[("main.tex", "one\n")]).await;
+    rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
+    let remote = remote(&rig);
+    rig.call("GitPush", json!({}));
+    pushed_elsewhere(&rig, &remote, "theirs\n");
+    fs::write(rig.root().join("main.tex"), "ours\n").unwrap();
+    commit_all(&rig, "Ours");
+    let state = rig.call("GitPull", json!({}));
+    assert_eq!(files(&state), ["main.tex - conflicted"]);
+    let conflicted = rig.read("main.tex");
+    pushed_elsewhere(&rig, &remote, "theirs again\n");
+    let again = refused(&rig, "GitPull", json!({}));
+    assert_eq!(
+        (again.kind, &again.message["id"]),
+        (ErrorKind::Conflict, &json!("conflicts_left"))
+    );
+    assert_eq!(rig.read("main.tex"), conflicted);
+    let state = rig.call("GitStatus", json!({}));
+    assert_eq!(
+        (&state["merging"], files(&state)),
+        (&json!(true), vec!["main.tex - conflicted".to_owned()])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_clone_from_a_url_is_a_new_project_and_a_failed_one_leaves_nothing() {
     let library = Library::new();
     configure(&library, false);
@@ -421,6 +448,31 @@ async fn a_repositorys_own_hooks_and_programs_dont_run() {
         !marker.exists(),
         "neither the ssh command nor the filter ran"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repositorys_own_settings_for_how_git_connects_are_refused_until_taken_out() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
+    let root = rig.root();
+    for (key, value) in [
+        ("http.proxy", "http://proxy.invalid:8080"),
+        ("http.sslVerify", "false"),
+        ("remote.origin.proxy", "http://proxy.invalid:8080"),
+        ("protocol.ext.allow", "always"),
+    ] {
+        git(&rig.library, &root, &["config", key, value]);
+        let refused = refused(&rig, "GitStatus", json!({}));
+        assert_eq!(
+            (refused.kind, &refused.message["id"]),
+            (ErrorKind::Denied, &json!("git_changes_connection")),
+            "{key}"
+        );
+        git(&rig.library, &root, &["config", "--unset", key]);
+    }
+    git(&rig.library, &root, &["config", "http.postBuffer", "1m"]);
+    assert_eq!(rig.call("GitStatus", json!({}))["files"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

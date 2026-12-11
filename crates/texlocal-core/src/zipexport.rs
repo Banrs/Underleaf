@@ -11,7 +11,7 @@ use tempfile::TempPath;
 use texlocal_latex::message::Message;
 use texlocal_latex::submission::{self, Finding};
 use texlocal_latex::syntax::comments;
-use texlocal_latex::{FileKind, file_kind};
+use texlocal_latex::{FileKind, file_kind, is_text};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -76,7 +76,8 @@ pub struct ExportedSubmission {
 
 /// Writes a copy for a journal to a zip at `dest`, over a file there only if `replace`: the main file with its inputs
 /// read in and without comments, the last build's `.bbl` beside it, and the project's files it uses. With
-/// `anonymous`, what in the files read in gives an anonymous submission away.
+/// `anonymous`, what gives an anonymous submission away in the files read in, and in the `.bbl` and the text files
+/// that go as they are.
 pub(crate) fn export_submission(
     project: &Project,
     dest: &Path,
@@ -132,6 +133,20 @@ pub(crate) fn export_submission(
             warnings.push(messages::no_bbl());
         }
         Err(_) => {}
+    }
+
+    if anonymous {
+        let texts = used.iter().filter(|rel| is_text(rel));
+        let texts = texts.map(|rel| (rel.as_str(), read(rel).unwrap_or_default()));
+        let bbl = added[1..].iter();
+        let bbl = bbl.map(|(name, bytes)| (name.as_str(), crate::lossy_string(bytes.clone())));
+        for (file, text) in texts.chain(bbl) {
+            let found = submission::anonymity_as_is(&text).into_iter();
+            findings.extend(found.map(|finding| Finding {
+                file: file.to_owned(),
+                ..finding
+            }));
+        }
     }
 
     let folder = dest.parent().unwrap_or(Path::new("."));
