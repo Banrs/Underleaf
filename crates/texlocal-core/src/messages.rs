@@ -179,6 +179,10 @@ texlocal_latex::messages! {
     comments = "Comments";
     text_boxes = "Text boxes";
     imported_from(name) = "Imported from {name}";
+    imported_for_xelatex = "It has characters pdfLaTeX’s fonts lack, so the project compiles with XeLaTeX.";
+    imported_for_lualatex = "It has Hebrew or Arabic letters, which pdfLaTeX’s fonts lack, so the project compiles with LuaLaTeX, where babel puts them in their order.";
+    imported_font_tried(font) = "Latin Modern, the font it starts with, lacks some of its characters, so main.tex takes {font} where that font is installed. If the PDF misses characters, name a font that has them there.";
+    imported_font_needed = r"Latin Modern, the font it starts with, has no Chinese, Japanese or Korean characters. Name a font that has them with \setmainfont in main.tex.";
     not_a_library(name) = "“{name}” isn’t a library TeXLocal reads: export the references as BibTeX (.bib), RIS (.ris), EndNote XML (.xml) or CSL JSON (.json), then import that.";
     library_too_large(name) = "“{name}” is over 50 MB, more than a library of references holds.";
     no_references(name) = "“{name}” holds no references TeXLocal could read.";

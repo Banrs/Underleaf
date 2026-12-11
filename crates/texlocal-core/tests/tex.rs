@@ -178,6 +178,38 @@ async fn a_submission_copy_of_a_document_that_imports_builds_from_its_own_files_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs XeLaTeX and LuaLaTeX with fontspec and babel, and the FreeSerif font"]
+async fn a_main_file_written_for_xelatex_or_lualatex_compiles_there_with_its_letters_in_the_pdf() {
+    use texlocal_latex::rich::write::{self, Engine};
+    use texlocal_latex::rich::{Block, Document, Inline};
+    let cases = [
+        ("Ελληνικά, Привет and ✓.", Engine::Xelatex, "xelatex"),
+        ("שלום עולם and مرحبا بالعالم.", Engine::Lualatex, "lualatex"),
+    ];
+    for (text, engine, setting) in cases {
+        let document = Document {
+            title: Vec::new(),
+            authors: Vec::new(),
+            date: Vec::new(),
+            r#abstract: Vec::new(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(text.to_owned())])],
+            left_out: Vec::new(),
+        };
+        let main = write::document(&document, false);
+        assert_eq!(main.engine, engine);
+        let rig = Rig::open(&[("main.tex", main.text.as_str())]).await;
+        rig.call("SetSettings", json!({ "patch": { "engine": setting } }));
+        rig.call("Compile", json!({}));
+        rig.event("buildFinished", |_| true);
+        let build = rig.section("build", |b| !b["result"].is_null());
+        assert_eq!(build["result"]["ok"], true, "{}", log(&rig, SESSION));
+        let log = std::fs::read(rig.root().join("build/main.log")).unwrap();
+        let log = String::from_utf8_lossy(&log);
+        assert!(!log.contains("Missing character"), "{log}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs TeX and latexdiff"]
 async fn a_pdf_of_what_changed_since_a_version_marks_what_was_added_and_taken_out() {
     let main = "\\documentclass{article}\n\\pdfcompresslevel=0\n\\begin{document}\n\\input{part}\n\\end{document}\n";

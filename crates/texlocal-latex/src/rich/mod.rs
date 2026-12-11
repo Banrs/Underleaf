@@ -1,6 +1,7 @@
 //! Rich text as a small document model, shaped after Pandoc's, between the readers of other formats and the LaTeX
 //! writer.
 
+mod glyphs;
 pub mod html;
 pub mod pandoc;
 pub mod write;

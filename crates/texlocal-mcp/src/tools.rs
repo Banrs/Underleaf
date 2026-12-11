@@ -536,7 +536,9 @@ pub(crate) fn list() -> Vec<Tool> {
              OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes \
              `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to \
              `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; \
-             read `main.tex` and compile to check the rest. Needs Pandoc 3.1.6 or later, which the person using \
+             read `main.tex` and compile to check the rest. A document with characters pdfLaTeX's fonts lack \
+             compiles with XeLaTeX or LuaLaTeX, and the answer's `notes` say so and which of them still need a font \
+             named in `main.tex`. Needs Pandoc 3.1.6 or later, which the person using \
              TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         ),
         tool::<OnProject>(
@@ -1519,8 +1521,15 @@ impl Tools {
         let left_out: Vec<Value> = (imported["leftOut"].as_array().into_iter().flatten())
             .map(|left| json!({ "what": left["what"]["text"], "count": left["count"] }))
             .collect();
-        let said = format!("{opened}\n\n{}", text::left_out(&left_out));
+        let notes = imported["notes"].as_array().into_iter().flatten();
+        let notes: Vec<&str> = notes.filter_map(|note| note["text"].as_str()).collect();
+        let mut said = format!("{opened}\n\n{}", text::left_out(&left_out));
+        for note in &notes {
+            said.push('\n');
+            said.push_str(note);
+        }
         value["leftOut"] = json!(left_out);
+        value["notes"] = json!(notes);
         Ok((said, value))
     }
 

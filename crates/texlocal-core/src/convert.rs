@@ -11,6 +11,7 @@ use serde::Serialize;
 use texlocal_latex::cite;
 use texlocal_latex::facts::Facts;
 use texlocal_latex::message::Message;
+use texlocal_latex::rich::write::Script;
 use texlocal_latex::rich::{pandoc as tree, write};
 use texlocal_latex::{FileKind, file_kind, same_folded};
 use zip::ZipArchive;
@@ -20,7 +21,7 @@ use crate::messages;
 use crate::paths;
 use crate::projects::{self, ProjectInfo, copy_paths};
 use crate::service::Service;
-use crate::settings::{SettingsPatch, write_settings};
+use crate::settings::{Engine, SettingsPatch, write_settings};
 use crate::{SETTINGS_FILE, atomic, pandoc, sys, zipexport};
 
 const MAX_DOCUMENT: u64 = 200 << 20;
@@ -37,6 +38,9 @@ const MAX_SCANNED: u64 = 64 << 20;
 pub struct ImportedDocument {
     pub project: ProjectInfo,
     pub left_out: Vec<LeftOut>,
+    // What the person should know of the project made: the engine it compiles with when that isn't pdfLaTeX, and
+    // what of its text still needs a font named.
+    pub notes: Vec<Message>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -122,11 +126,12 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
     let document =
         tree::read(&fs::read_to_string(&json)?, figure).map_err(CoreError::bad_request)?;
     let main = write::document(&document, !references.trim().is_empty());
+    let (engine, notes) = engine(&main);
     let mut left_out = document.left_out;
     left_out.extend(unread(&input));
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let project = projects::new_project(service, &stem, |root| {
-        fs::write(root.join("main.tex"), &main)?;
+        fs::write(root.join("main.tex"), &main.text)?;
         for (source, rel) in &figures {
             let to = root.join(paths::rel_key(rel)?);
             fs::create_dir_all(to.parent().unwrap_or(root))?;
@@ -135,7 +140,11 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         if !references.trim().is_empty() {
             fs::write(root.join("references.bib"), &references)?;
         }
-        write_settings(&root.join(SETTINGS_FILE), &SettingsPatch::default())
+        let settings = SettingsPatch {
+            engine,
+            ..SettingsPatch::default()
+        };
+        write_settings(&root.join(SETTINGS_FILE), &settings)
     })?;
     // History keeps it quietly or not at all, as it does every version.
     let named = messages::imported_from(&name).text;
@@ -148,7 +157,25 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
     Ok(ImportedDocument {
         project,
         left_out: left_out.collect(),
+        notes,
     })
+}
+
+/// The engine a main file's project compiles with, when it isn't pdfLaTeX, and what to say of it and of its fonts.
+fn engine(main: &write::MainFile) -> (Option<Engine>, Vec<Message>) {
+    let (engine, mut notes) = match main.engine {
+        write::Engine::Pdflatex => return (None, Vec::new()),
+        write::Engine::Xelatex => (Engine::Xelatex, vec![messages::imported_for_xelatex()]),
+        write::Engine::Lualatex => (Engine::Lualatex, vec![messages::imported_for_lualatex()]),
+    };
+    let unspaced = |script: &Script| matches!(script, Script::Han | Script::Kana | Script::Hangul);
+    if !main.lacking.iter().all(unspaced) {
+        notes.push(messages::imported_font_tried(write::FALLBACK_FONT));
+    }
+    if main.lacking.iter().any(unspaced) {
+        notes.push(messages::imported_font_needed());
+    }
+    (Some(engine), notes)
 }
 
 /// A reference manager's library as BibTeX, and whether its keys are its own: a `.bib` as it is, and a RIS file, an
@@ -361,6 +388,7 @@ fn without_fallbacks(xml: &str) -> String {
 mod tests {
     use std::io::Write;
 
+    use texlocal_latex::rich::{Block, Document, Inline};
     use zip::write::SimpleFileOptions;
 
     use super::*;
@@ -417,6 +445,48 @@ mod tests {
         let markdown = dir.path().join("a.md");
         fs::write(&markdown, "<w:ins ").unwrap();
         assert!(counted(&markdown).is_empty());
+    }
+
+    #[test]
+    fn a_main_file_written_for_another_engine_sets_it_and_says_which_fonts_are_still_to_name() {
+        let noted = |text: &str| {
+            let document = Document {
+                title: Vec::new(),
+                authors: Vec::new(),
+                date: Vec::new(),
+                r#abstract: Vec::new(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(text.to_owned())])],
+                left_out: Vec::new(),
+            };
+            let (engine, notes) = engine(&write::document(&document, false));
+            let notes: Vec<&str> = notes.iter().map(|note| note.id).collect();
+            (engine, notes)
+        };
+        assert_eq!(noted("Café “quoted”"), (None, vec![]));
+        assert_eq!(
+            noted("Għajn"),
+            (Some(Engine::Xelatex), vec!["imported_for_xelatex"])
+        );
+        assert_eq!(
+            noted("Ελληνικά"),
+            (
+                Some(Engine::Xelatex),
+                vec!["imported_for_xelatex", "imported_font_tried"]
+            )
+        );
+        assert_eq!(
+            noted("日本語"),
+            (
+                Some(Engine::Xelatex),
+                vec!["imported_for_xelatex", "imported_font_needed"]
+            )
+        );
+        let said = vec![
+            "imported_for_lualatex",
+            "imported_font_tried",
+            "imported_font_needed",
+        ];
+        assert_eq!(noted("שלום and 한국어"), (Some(Engine::Lualatex), said));
     }
 
     #[test]

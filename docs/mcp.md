@@ -163,7 +163,9 @@ path ending in `.zip` where no file is yet. An import that would replace files a
 nothing, until the agent passes `conflict` (`replace`, with a version before it, or `keep_both`).
 
 `import_document` takes a full path, and makes a new project in the library as the app's Open does: Pandoc reads the
-document in its sandbox, never with a filter, so the document can't run code or reach other files. `export_docx`
+document in its sandbox, never with a filter, so the document can't run code or reach other files. Its answer's
+`notes` say when the project compiles with XeLaTeX or LuaLaTeX, for characters pdfLaTeX's fonts lack, and where a font
+is still to name in `main.tex`. `export_docx`
 follows `export_zip`'s rules for its destination, ending in `.docx`, and saves the open documents first. Both need
 Pandoc 3.1.6 or later; when it is missing or older they say so, and installing it is for the person, from the app.
 `export_submission` and `changes_pdf` follow the same rules, ending in `.zip` and `.pdf`. `changes_pdf` builds the

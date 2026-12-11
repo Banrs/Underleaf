@@ -149,7 +149,7 @@
       },
       {
         "name": "import_document",
-        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. Needs Pandoc 3.1.6 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
+        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. A document with characters pdfLaTeX's fonts lack compiles with XeLaTeX or LuaLaTeX, and the answer's `notes` say so and which of them still need a font named in `main.tex`. Needs Pandoc 3.1.6 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
