@@ -129,7 +129,7 @@ struct HomeView: View {
     private var templates: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: TemplateCard.width, maximum: TemplateCard.width), spacing: 4, alignment: .top)],
                   alignment: .leading, spacing: 4) {
-            ForEach(ProjectTemplate.allCases) { template in
+            ForEach(ProjectTemplate.previewed) { template in
                 Button { window.newProject(template) } label: { TemplateCard(template: template) }
                 .buttonStyle(TemplateButtonStyle())
                 .help("Start a project from the \(template.title) template")

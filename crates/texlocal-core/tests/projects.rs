@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 
-use common::{Library, names, write};
+use common::{Library, names, templates, write};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 
@@ -21,6 +21,19 @@ async fn a_new_project_is_listed_with_its_template() {
     let root = library.project_root("Paper");
     assert!(root.join("main.tex").is_file() && root.join("references.bib").is_file());
     assert_eq!(names(&library.projects(), "id"), ["Paper"]);
+}
+
+#[tokio::test]
+async fn a_project_has_every_file_of_its_template_in_the_folder_the_template_names() {
+    let library = Library::new();
+    for (template, files) in templates() {
+        let id = library.create(&template, &template).await;
+        let root = library.project_root(&id);
+        for (file, text) in files {
+            let made = fs::read_to_string(root.join(file)).ok();
+            assert_eq!(made.as_deref(), Some(*text), "{template}: {file}");
+        }
+    }
 }
 
 #[tokio::test]

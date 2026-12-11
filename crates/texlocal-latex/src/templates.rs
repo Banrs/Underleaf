@@ -1,135 +1,27 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-const ARTICLE_BIB: &str = r#"@article{knuth1984,
-  author  = {Knuth, Donald E.},
-  title   = {Literate Programming},
-  journal = {The Computer Journal},
-  year    = {1984},
-  volume  = {27},
-  number  = {2},
-  pages   = {97--111}
-}
-"#;
+type File = (&'static str, &'static str);
 
-const BLANK_MAIN: &str = r#"\documentclass{article}
-\begin{document}
+const ARTICLE_BIB: File = ("references.bib", include_str!("templates/article.bib"));
+const REFERENCES: File = ("references.bib", include_str!("templates/references.bib"));
+/// A small line chart, written as text so a template can carry a figure: a PDF of paths only, with no font to embed.
+const FIGURE: File = ("figures/example.pdf", include_str!("templates/figure.pdf"));
 
-Hello, world!
-
-\end{document}
-"#;
-
-macro_rules! preamble {
-    () => {
-        r"\usepackage[T1]{fontenc}
-\usepackage{amsmath, amssymb}
-\usepackage{graphicx}
-\usepackage[margin=1in]{geometry}
-\usepackage{hyperref}
-"
+macro_rules! main {
+    ($file:literal) => {
+        ("main.tex", include_str!(concat!("templates/", $file)))
+    };
+    ($theme:literal, $slides:literal) => {
+        (
+            "main.tex",
+            concat!(
+                include_str!(concat!("templates/", $theme)),
+                include_str!(concat!("templates/", $slides))
+            ),
+        )
     };
 }
-
-const ARTICLE_MAIN: &str = concat!(
-    "\\documentclass[11pt]{article}\n",
-    preamble!(),
-    r#"
-\title{Your Title Here}
-\author{Your Name}
-\date{\today}
-
-\begin{document}
-
-\maketitle
-
-\begin{abstract}
-A short summary of your work goes here.
-\end{abstract}
-
-\section{Introduction}
-Start writing here. Cite sources like this~\cite{knuth1984}.
-
-\section{Method}
-Inline math like $e^{i\pi} + 1 = 0$, or display math:
-\begin{equation}
-  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
-  \label{eq:gauss}
-\end{equation}
-Reference equations like Equation~\ref{eq:gauss}.
-
-\section{Conclusion}
-Wrap it up.
-
-\bibliographystyle{plain}
-\bibliography{references}
-
-\end{document}
-"#
-);
-
-const REPORT_MAIN: &str = concat!(
-    "\\documentclass[11pt]{report}\n",
-    preamble!(),
-    r#"
-\title{Report Title}
-\author{Your Name}
-\date{\today}
-
-\begin{document}
-
-\maketitle
-\tableofcontents
-
-\chapter{Introduction}
-Start writing here~\cite{knuth1984}.
-
-\chapter{Background}
-More content.
-
-\bibliographystyle{plain}
-\bibliography{references}
-
-\end{document}
-"#
-);
-
-const BEAMER_MAIN: &str = r#"\documentclass{beamer}
-\usetheme{Madrid}
-\usepackage{amsmath}
-
-\title{Presentation Title}
-\author{Your Name}
-\date{\today}
-
-\begin{document}
-
-\begin{frame}
-  \titlepage
-\end{frame}
-
-\begin{frame}{Outline}
-  \tableofcontents
-\end{frame}
-
-\section{First Section}
-
-\begin{frame}{A Slide}
-  \begin{itemize}
-    \item First point
-    \item Second point
-    \item Third point
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{Math}
-  \begin{equation*}
-    \nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}
-  \end{equation*}
-\end{frame}
-
-\end{document}
-"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -142,15 +34,71 @@ pub enum ProjectTemplate {
     Report,
     #[schemars(title = "Presentation")]
     Beamer,
+    #[schemars(title = "Presentation (Plain)")]
+    BeamerPlain,
+    #[schemars(title = "Presentation (Berlin)")]
+    BeamerBerlin,
+    #[schemars(title = "Presentation (Berkeley)")]
+    BeamerBerkeley,
+    #[schemars(title = "Poster")]
+    Poster,
+    #[schemars(title = "Thesis")]
+    Thesis,
+    #[schemars(title = "CV")]
+    Cv,
+    #[schemars(title = "Letter")]
+    Letter,
+    #[schemars(title = "IEEE Article")]
+    Ieee,
+    #[schemars(title = "ACM Article")]
+    Acm,
+    #[schemars(title = "Springer LNCS Article")]
+    Springer,
+    #[schemars(title = "Elsevier Article")]
+    Elsevier,
+    #[schemars(title = "APA Article")]
+    Apa,
+    #[schemars(title = "First Project Tour")]
+    Tour,
 }
 
 impl ProjectTemplate {
-    pub fn files(self) -> &'static [(&'static str, &'static str)] {
+    /// The files a new project starts with, each by its path in the project. The main file comes first.
+    pub fn files(self) -> &'static [File] {
         match self {
-            Self::Blank => &[("main.tex", BLANK_MAIN)],
-            Self::Article => &[("main.tex", ARTICLE_MAIN), ("references.bib", ARTICLE_BIB)],
-            Self::Report => &[("main.tex", REPORT_MAIN), ("references.bib", ARTICLE_BIB)],
-            Self::Beamer => &[("main.tex", BEAMER_MAIN)],
+            Self::Blank => &[main!("blank.tex")],
+            Self::Article => &[main!("article.tex"), ARTICLE_BIB],
+            Self::Report => &[main!("report.tex"), ARTICLE_BIB],
+            Self::Beamer => &[main!("beamer.tex")],
+            Self::BeamerPlain => &[main!("beamer-plain.tex", "slides.tex"), FIGURE],
+            Self::BeamerBerlin => &[main!("beamer-berlin.tex", "slides.tex"), FIGURE],
+            Self::BeamerBerkeley => &[main!("beamer-berkeley.tex", "slides.tex"), FIGURE],
+            Self::Poster => &[main!("poster.tex"), REFERENCES, FIGURE],
+            Self::Thesis => &[
+                main!("thesis.tex"),
+                (
+                    "chapters/introduction.tex",
+                    include_str!("templates/thesis-introduction.tex"),
+                ),
+                (
+                    "chapters/methods.tex",
+                    include_str!("templates/thesis-methods.tex"),
+                ),
+                (
+                    "chapters/conclusion.tex",
+                    include_str!("templates/thesis-conclusion.tex"),
+                ),
+                REFERENCES,
+                FIGURE,
+            ],
+            Self::Cv => &[main!("cv.tex")],
+            Self::Letter => &[main!("letter.tex")],
+            Self::Ieee => &[main!("ieee.tex"), REFERENCES, FIGURE],
+            Self::Acm => &[main!("acm.tex"), REFERENCES, FIGURE],
+            Self::Springer => &[main!("springer.tex"), REFERENCES, FIGURE],
+            Self::Elsevier => &[main!("elsevier.tex"), REFERENCES, FIGURE],
+            Self::Apa => &[main!("apa.tex"), REFERENCES, FIGURE],
+            Self::Tour => &[main!("tour.tex"), REFERENCES, FIGURE],
         }
     }
 }

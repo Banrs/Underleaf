@@ -35,6 +35,9 @@ nonisolated extension AgentGrant {
 
 nonisolated extension ProjectTemplate: Identifiable {
     var id: Self { self }
+
+    /// The templates `PagePreview` has a drawing for.
+    static let previewed: [Self] = [.blank, .article, .report, .beamer]
 }
 
 nonisolated extension TreeNode: Identifiable {

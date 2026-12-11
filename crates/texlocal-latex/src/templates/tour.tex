@@ -1,0 +1,203 @@
+% This is the source of the tour: the text that LaTeX turns into the PDF beside it.
+% A line that starts with a percent sign, like these, is a comment. LaTeX skips it.
+\documentclass[11pt]{article}
+
+% From here to \begin{document} is the preamble. It loads packages, which add commands.
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[margin=1in]{geometry}
+\usepackage{hyperref}
+
+% A command of this document's own: \menu{File > Open} prints the name of a menu item.
+\newcommand{\menu}[1]{\textsf{#1}}
+
+\title{Your First \LaTeX{} Project}
+\author{Your Name}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+This document is a tour that you take by changing it. What you type is the \emph{source}, in
+\texttt{main.tex}, and \LaTeX{} turns it into the PDF beside it. Each section shows one thing and asks you
+to try it. No change is for good: \menu{Edit > Undo} takes one back, and TeXLocal keeps earlier versions of
+the project under \menu{File > Revert To > Browse Version History}.
+
+\section{Change a word and watch the PDF}
+
+Near the top of the source, the line that starts with \verb|\author| says \texttt{Your Name}. Put your own
+name there, then choose \menu{Compile > Compile} or press Command-Return. The PDF now has your name under
+the title.
+
+While \menu{Compile > Compile Automatically} is on, TeXLocal compiles a moment after you stop typing, so
+the PDF follows as you write.
+
+\section{Paragraphs, and words that stand out}
+
+A blank line in the source starts a new paragraph. A single line break does not, and neither do extra
+spaces:     this sentence has several in its source, and the PDF shows one.
+
+\emph{Try it:} put a blank line in the middle of the paragraph above, and it becomes two.
+
+A word is \emph{emphasised} with \verb|\emph| and made \textbf{bold} with \verb|\textbf|, around the word
+in braces. \emph{Try it:} select a word in the source and choose \menu{Format > Font > Bold}, or press
+Command-B.
+
+A few characters mean something to \LaTeX{} and are printed with a backslash before them: \%, \&, \$, \#
+and \_. Quotation marks are two backticks and two apostrophes, ``like this''.
+
+\section{Break it and read the error}
+
+Braces come in pairs. In the source of the next line, delete the brace after \texttt{broken}:
+
+This line is \textbf{not broken} yet.
+
+TeXLocal marks the line before any compile: it checks braces, environments and references as you type.
+Compile anyway, and the Issues navigator (\menu{View > Navigators > Issues}, Command-4) lists what \LaTeX{}
+made of it, with an explanation. Put the brace back and the list is empty again.
+
+\section{Sections, numbered for you}
+\label{sec:sections}
+
+A heading is a command, \verb|\section|, with its title in braces. \LaTeX{} numbers the sections, so when
+one is added or moved the others follow. The Outline navigator (\menu{View > Navigators > Outline},
+Command-2) lists them, and a click on one goes to it.
+
+\subsection{A smaller heading}
+
+This one is a \verb|\subsection|. \emph{Try it:} add a section of your own under this paragraph, compile,
+and see the numbers after it change.
+
+\section{Lists}
+
+\begin{itemize}
+  \item A list is an \emph{environment}: it runs from \verb|\begin{itemize}| to \verb|\end{itemize}|.
+  \item Each point starts with \verb|\item|.
+  \item \emph{Try it:} change \texttt{itemize} to \texttt{enumerate}, at the start and at the end, and the
+    points are numbered.
+\end{itemize}
+
+\section{Maths}
+
+Maths goes between dollar signs inside a sentence, like $e^{i\pi} + 1 = 0$, and in an \texttt{equation}
+environment when it stands on a line of its own:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+With the cursor in either, TeXLocal shows the maths in a small preview as you type. \emph{Try it:} in the
+source of $x^2$, change the \texttt{2} to \verb|{n+1}|, and the whole group is raised. The Insert menu has
+both kinds of maths, \menu{Insert > Inline Math} and \menu{Insert > Equation}, and the Greek letters and
+other symbols.
+
+\section{References that keep count}
+
+The equation above has a \verb|\label|, and so has Section~\ref{sec:sections}. The text refers to them by
+those names, as in Equation~\eqref{eq:gauss}, and \LaTeX{} fills in the numbers when it compiles.
+
+\emph{Try it:} type \verb|\ref{| in this paragraph, and TeXLocal lists the labels to choose from. A
+reference to a label that doesn't exist is marked as you type.
+
+\section{A figure}
+
+A figure is a file in the project. This one is \texttt{example.pdf} in the \texttt{figures} folder, which
+the Files navigator shows (\menu{View > Navigators > Files}, Command-1). \LaTeX{} puts a figure where it
+fits, often at the top of a page, so the text points to Figure~\ref{fig:example} by its number.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.6\textwidth]{figures/example}
+  \caption{A figure has a caption, and a label to refer to it by.}
+  \label{fig:example}
+\end{figure}
+
+\emph{Try it:} change \texttt{0.6} to \texttt{0.3}, and the figure is half as wide. To use a picture of
+your own, add it with \menu{File > Add Files} and write its name in place of \texttt{figures/example}.
+\menu{Insert > Figure} writes the whole block for you.
+
+\section{A table}
+
+In a table, \verb|&| separates the cells of a row and \verb|\\| ends the row. The \verb|{lcc}| after
+\verb|\begin{tabular}| asks for three columns: one aligned left and two centred.
+
+\begin{table}[htbp]
+  \centering
+  \caption{A table has its caption above it.}
+  \label{tab:example}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\emph{Try it:} add a row to Table~\ref{tab:example}. Cells copied from a spreadsheet come in as a table
+with \menu{Edit > Paste as Table}.
+
+\section{Citations}
+
+The sources you cite are kept in \texttt{references.bib}, each under a key. \verb|\cite| with a key puts
+the citation in the text~\cite{knuth1984}, and the list at the end of the document is made from the
+sources you cited.
+
+\emph{Try it:} type \verb|\cite{| after this sentence and choose \texttt{lamport1994} from the list
+TeXLocal offers. Compile, and the book joins the references. To add a source of your own,
+\menu{Insert > Citation from DOI or arXiv} looks it up and writes its entry, so nothing is typed from
+memory.
+
+\section{Comments}
+
+% This line is a comment. It is in the source and not in the PDF.
+Everything after a percent sign is a comment, which \LaTeX{} skips to the end of the line. There is one
+just above this paragraph in the source. \emph{Try it:} select this paragraph and choose
+\menu{Edit > Comment Selection}, or press Command-/. Compile, and the paragraph is gone from the PDF. The
+same command brings it back.
+
+\section{From the PDF to the source and back}
+
+Double-click a word in the PDF, and TeXLocal shows where it is in the source. Double-click a word in the
+source, or choose \menu{Go > Go to PDF Position}, to go the other way.
+
+\section{If you come from Word}
+
+\begin{itemize}
+  \item You write what a piece of text is (a heading, an emphasised word, a caption) and \LaTeX{} decides
+    how it looks. The look of every heading is changed in one place, the preamble.
+  \item The source is plain text. Nothing is hidden in it, and the PDF shows only what is written there.
+  \item Numbers are never typed. Sections, figures, tables, equations, citations and the references to
+    them are counted at each compile.
+  \item A picture stays a file of its own, beside the text.
+  \item Text copied from Word keeps its headings, lists, emphasis and tables with
+    \menu{Edit > Paste as LaTeX}.
+\end{itemize}
+
+\section{If you come from Overleaf}
+
+\begin{itemize}
+  \item A project is a folder on your Mac. New projects go in the \texttt{TeXLocal} folder in your home
+    folder.
+  \item Recompile is \menu{Compile > Compile}. \LaTeX{} runs on your Mac, so it works offline, and a
+    compile you start has no time limit.
+  \item When a document needs a package your Mac doesn't have, the error comes with an Install button.
+  \item History is \menu{File > Revert To > Browse Version History}, and \menu{File > Save Version} names
+    a version to keep.
+  \item To bring a project over, download it from Overleaf as a zip and open the zip with
+    \menu{File > Open}. \menu{File > Export Project as ZIP} makes one to upload.
+\end{itemize}
+
+\section{What next}
+
+Keep this project to try things in. For a document of your own, \menu{File > New Project} starts one from
+a template: an article, a report, a thesis, slides and more.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

@@ -1,0 +1,42 @@
+\chapter{Methods and Results}
+\label{ch:methods}
+
+\section{An Equation}
+
+A numbered equation has a label, like a chapter:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+Equation~\eqref{eq:gauss} is then referred to by that label.
+
+\section{A Figure}
+
+Figure~\ref{fig:example} is a file in the figures folder. \LaTeX{} places a figure where it fits, often at the
+top of a page, so the text refers to it by number and not as ``the figure below''.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.7\textwidth]{figures/example}
+  \caption{What the figure shows.}
+  \label{fig:example}
+\end{figure}
+
+\section{A Table}
+
+Table~\ref{tab:results} has three columns: the first aligned left (\texttt{l}), the others centred (\texttt{c}).
+Cells are separated by \texttt{\&}, and a row ends with \texttt{\textbackslash\textbackslash}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{What the table shows.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}

@@ -1,0 +1,75 @@
+% A paper for Springer's Lecture Notes in Computer Science (LNCS), in Springer's llncs class.
+\documentclass[runningheads]{llncs}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+\begin{document}
+
+\title{Paper Title}
+% A short title and short names for the top of the pages.
+\titlerunning{Short Title}
+
+% \inst gives the number of each author's institute in the list below.
+\author{First Author\inst{1} \and Second Author\inst{2}}
+\authorrunning{F. Author and S. Author}
+
+\institute{Department, First University, City, Country\\
+\email{first.author@example.org}
+\and
+Department, Second University, City, Country\\
+\email{second.author@example.org}}
+
+\maketitle
+
+\begin{abstract}
+A summary of the paper in one paragraph: the problem, what you did, and what you found.
+
+\keywords{First keyword \and Second keyword \and Third keyword}
+\end{abstract}
+
+\section{Introduction}
+Say what problem the paper solves and why it matters. Cite what you build on, a paper~\cite{knuth1984} or
+several sources at once~\cite{lamport1994,shannon1948}; the entries are in \texttt{references.bib}.
+
+\section{Method}
+Describe what you did. A numbered equation has a label:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+and the text refers to it by that label, as in Eq.~(\ref{eq:gauss}).
+
+\section{Results}
+Fig.~\ref{fig:example} has its caption below it, and Table~\ref{tab:results} has its caption above, as LNCS asks.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.8\textwidth]{figures/example}
+  \caption{What the figure shows.}
+  \label{fig:example}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{What the table shows.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+Say what you found and what comes next.
+
+\subsubsection*{Acknowledgements.}
+Thank the people and the funding that helped.
+
+\bibliographystyle{splncs04}
+\bibliography{references}
+
+\end{document}

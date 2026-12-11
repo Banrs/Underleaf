@@ -1,0 +1,81 @@
+% A manuscript to submit to an Elsevier journal, in one column. For the look of the printed journal,
+% use 1p, 3p or 5p in place of preprint; add review for double spacing.
+\documentclass[preprint, 12pt]{elsarticle}
+\usepackage{amsmath}
+\usepackage{booktabs}
+
+% The journal you are submitting to, printed at the foot of the first page.
+\journal{Name of the Journal}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{Article Title}
+
+% The label in brackets ties each author to an affiliation below.
+\author[first]{First Author\corref{cor}}
+\ead{first.author@example.org}
+\author[second]{Second Author}
+\cortext[cor]{Corresponding author}
+
+\affiliation[first]{organization={Department, First University}, city={City}, country={Country}}
+\affiliation[second]{organization={Department, Second University}, city={City}, country={Country}}
+
+\begin{abstract}
+A summary of the article in one paragraph: the problem, what you did, and what you found.
+\end{abstract}
+
+\begin{keyword}
+First keyword \sep Second keyword \sep Third keyword
+\end{keyword}
+
+\end{frontmatter}
+
+\section{Introduction}
+Say what problem the article solves and why it matters. Cite what you build on, a paper~\cite{knuth1984} or
+several sources at once~\cite{lamport1994,shannon1948}; the entries are in \texttt{references.bib}.
+
+\section{Method}
+Describe what you did. A numbered equation has a label:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+and the text refers to it by that label, as in Eq.~\eqref{eq:gauss}.
+
+\section{Results}
+Fig.~\ref{fig:example} is a file in the figures folder, and Table~\ref{tab:results} has its caption above it.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.7\textwidth]{figures/example}
+  \caption{What the figure shows.}
+  \label{fig:example}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{What the table shows.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+Say what you found and what comes next.
+
+\section*{Acknowledgements}
+Thank the people and the funding that helped.
+
+% Numbered references. For author and year, use elsarticle-harv here and add authoryear to the class options.
+\bibliographystyle{elsarticle-num}
+\bibliography{references}
+
+\end{document}

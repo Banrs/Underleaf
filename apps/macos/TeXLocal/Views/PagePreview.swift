@@ -45,6 +45,10 @@ struct PagePreview: View {
                 .overlay { Rectangle().strokeBorder(.separator) }
                 Spacer()
             }
+        // Only the templates in `ProjectTemplate.previewed` are shown as a page.
+        case .beamerPlain, .beamerBerlin, .beamerBerkeley, .poster, .thesis, .cv, .letter, .ieee, .acm, .springer,
+             .elsevier, .apa, .tour:
+            EmptyView()
         }
     }
 

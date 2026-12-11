@@ -141,7 +141,11 @@ pub fn create_project(
 ) -> Result<ProjectInfo, CoreError> {
     new_project(service, name, |root| {
         for (file, content) in template.files() {
-            fs::write(root.join(file), content)?;
+            let path = root.join(file);
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::write(path, content)?;
         }
         let settings = SettingsPatch {
             engine,

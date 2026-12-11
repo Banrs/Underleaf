@@ -1,0 +1,77 @@
+% An A0 poster, upright. Try a1paper or landscape, and 20pt or 17pt for smaller text.
+\documentclass[25pt, a0paper, portrait]{tikzposter}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{booktabs}
+
+\title{Poster Title}
+\author{First Author, Second Author}
+\institute{Your Department, Your University}
+
+% A theme sets the colours and the shape of the blocks. Others: Default, Rays, Basic, Envelope, Wave, Board.
+\usetheme{Simple}
+% Removes the small tikzposter logo from the corner.
+\tikzposterlatexaffectionproofoff
+
+\begin{document}
+
+\maketitle
+
+\begin{columns}
+
+\column{0.5}
+
+\block{Introduction}{
+  Say what question the work answers, and why it matters, in a few sentences. A poster is read standing up,
+  from a step away, so keep each block short and cite what you build on~\cite{knuth1984}.
+}
+
+\block{Method}{
+  Describe what you did. An equation is written as anywhere else in \LaTeX:
+  \begin{equation*}
+    \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \end{equation*}
+  A list keeps the steps apart:
+  \begin{itemize}
+    \item The first step
+    \item The second step
+    \item The third step
+  \end{itemize}
+}
+
+\column{0.5}
+
+\block{Results}{
+  % A figure in a block is a tikzfigure, with its caption in the brackets.
+  \begin{tikzfigure}[What the figure shows.]
+    \includegraphics[width=0.8\linewidth]{figures/example}
+  \end{tikzfigure}
+
+  \vspace{1em}
+  \begin{center}
+    \begin{tabular}{lcc}
+      \toprule
+      Method & Accuracy & Time (s) \\
+      \midrule
+      Baseline & 0.82 & 1.4 \\
+      Ours & 0.91 & 1.1 \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+}
+
+\block{Conclusion}{
+  Say what you found and what comes next.
+}
+
+\block{References}{
+  % The block has the heading already, so the list's own is left out.
+  \renewcommand{\section}[2]{}
+  \bibliographystyle{plain}
+  \bibliography{references}
+}
+
+\end{columns}
+
+\end{document}

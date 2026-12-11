@@ -1,0 +1,71 @@
+% man is a manuscript to submit, double-spaced. Use stu for a student paper (and set \course, \professor
+% and \duedate), jou for the look of a printed journal, or doc for a plain document.
+\documentclass[man, floatsintext]{apa7}
+% The reference list in APA style, made by biber from references.bib.
+\usepackage[style=apa, backend=biber]{biblatex}
+\addbibresource{references.bib}
+
+\title{Paper Title}
+\shorttitle{Short Title}
+
+% The authors, then each affiliation in its own braces. The numbers say which affiliation is whose.
+\authorsnames[1, 2]{First Author, Second Author}
+\authorsaffiliations{{Department, First University}, {Department, Second University}}
+
+\authornote{Correspondence concerning this article should be addressed to First Author, Department,
+First University, Street and Number, Postcode and City. Email: first.author@example.org}
+
+\abstract{A summary of the paper in one paragraph: the problem, what you did, and what you found.}
+
+\keywords{first keyword, second keyword, third keyword}
+
+\begin{document}
+
+\maketitle
+
+% The introduction has no heading of its own: the title above it is its heading.
+Say what question the paper answers and why it matters. A citation in parentheses is written with
+\texttt{\textbackslash parencite} \parencite{knuth1984}, and one that is part of the sentence with
+\texttt{\textbackslash textcite}, as in \textcite{shannon1948}; the entries are in \texttt{references.bib}.
+
+\section{Method}
+
+\subsection{Participants}
+Say who took part, and how they were chosen.
+
+\subsection{Procedure}
+Describe what you did. A numbered equation has a label:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+and the text refers to it by that label, as in Equation~\ref{eq:gauss}.
+
+\section{Results}
+Figure~\ref{fig:example} and Table~\ref{tab:results} each have their title above them, as APA asks.
+
+\begin{figure}[htbp]
+  \caption{What the Figure Shows}
+  \label{fig:example}
+  \includegraphics[width=0.7\textwidth]{figures/example}
+\end{figure}
+
+\begin{table}[htbp]
+  \caption{What the Table Shows}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Discussion}
+Say what you found, what it means, and what limits it.
+
+\printbibliography
+
+\end{document}

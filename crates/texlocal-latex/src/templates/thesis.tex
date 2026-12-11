@@ -1,0 +1,66 @@
+% 12pt text on one side of the paper. Add a4paper or letterpaper to choose the page,
+% and twoside for a thesis printed on both sides.
+\documentclass[12pt]{report}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[margin=1in]{geometry}
+\usepackage{hyperref}
+
+\begin{document}
+
+% The title page. Your university may ask for other lines here, or give you a class of its own.
+\begin{titlepage}
+  \centering
+  \vspace*{3cm}
+  {\LARGE\bfseries Thesis Title\par}
+  \vspace{2cm}
+  {\Large Your Name\par}
+  \vfill
+  A thesis submitted for the degree of\par
+  Name of the Degree\par
+  \vspace{1.5cm}
+  Your Department\par
+  Your University\par
+  \vspace{1.5cm}
+  \today\par
+\end{titlepage}
+
+% The pages before the first chapter are numbered i, ii, iii.
+\pagenumbering{roman}
+
+\begin{abstract}
+A summary of the whole thesis in one or two paragraphs: the question, what you did, and what you found.
+\end{abstract}
+
+\chapter*{Acknowledgements}
+Thank the people who helped.
+
+\tableofcontents
+\listoffigures
+\listoftables
+
+% The chapters are numbered 1, 2, 3 from here, and so are the pages.
+\clearpage
+\pagenumbering{arabic}
+
+% Each chapter is a file of its own in the chapters folder. Add a chapter by adding a file and a line here.
+\input{chapters/introduction}
+\input{chapters/methods}
+\input{chapters/conclusion}
+
+\appendix
+
+\chapter{Additional Material}
+An appendix holds what would interrupt a chapter: long tables, derivations, the full text of a survey.
+
+% The list of what you cited, made from references.bib. This line puts it in the table of contents.
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Bibliography}
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
