@@ -112,11 +112,13 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 - A grid for tables (core built; the app's part is in `docs/mac-round.md`): with the caret in a `tabular`,
   `tabular*`, `tabularx`, `array` or `longtable`, type in cells, add and remove rows and columns, set a column's
   alignment, and move by cell, Tab in the last cell adding a row. It is written back in the table's own style (indent,
-  spacing around `&`, padding of the changed column, row ends) with each cell's LaTeX untouched, rules and spacing
-  between rows kept, and `\multicolumn` spans and `\cline`/`\cmidrule` ranges counted. A table the grid can't fully
-  read stays as source and says why: too many cells in a row, `\multirow`, a column spec it can't read, a brace or
-  environment left open, or rows made or marked by a command (`\input`, `\csvreader`, `\foreach`, a `longtable`'s
-  `\caption` or `\endhead`), so most long tables stay as source for now.
+  tabs included, spacing around `&`, padding of the changed column, row ends, `\\` or `\tabularnewline`) with each
+  cell's LaTeX untouched, rules and spacing between rows kept, and `\multicolumn` spans and `\cline`/`\cmidrule`
+  ranges counted. In a `longtable` a caption's row and the marks that end a head or foot (`\endfirsthead`,
+  `\endhead`, `\endfoot`, `\endlastfoot`) stay where they are between the rows, and a row put beside one in a head
+  or foot is in it too. A table the grid can't fully read stays as source and says why: too many cells in a row,
+  `\multirow`, a column spec it can't read, a brace or environment left open, rows made by a command (`\input`,
+  `\csvreader`, `\foreach`), or a `longtable` row ended by `\kill` or by a mark alone.
 - Not planned: a visual mode that hides markup, like Overleaf's or LyX's. It would be a second editor kept in step
   with the source, and the bar, the grid and the maths preview give a newcomer most of it.
 

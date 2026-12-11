@@ -51,7 +51,7 @@ crate::messages! {
     table_multirow = r"\multirow joins cells across rows, which the grid can't show, so this table stays as source.";
     table_rows_made(command) = r"\{command} makes or marks rows the grid can't see, so this table stays as source.";
     table_unbalanced = "A brace or environment in this table isn't closed inside it, so the grid can't tell where its cells end.";
-    table_cell_ends_row = r"A \\ outside braces ends the row, so this text can't go in one cell.";
+    table_cell_ends_row = r"A \\ or \tabularnewline outside braces ends the row, so this text can't go in one cell.";
     table_cell_unbalanced = "This text opens a brace, maths or an environment it doesn't close, closes one it didn't open, or ends in a command that reads on past it, so it can't go in one cell.";
 
     same_work(key, kept, line, file) = "“{key}” is the same work as “{kept}”, on line {line} of {file}.";
