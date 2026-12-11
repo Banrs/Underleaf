@@ -25,13 +25,11 @@ Where the work stands, for the next session to pick up. Delete this file once it
     the library's `updates` section, in `update.rs`). By itself it sends nothing until the person has turned it on,
     then at most one request a day. It has no MCP tool, and the app doesn't call it yet.
 - MCP has 51 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
-- CI passed on Linux and on the Mac for PR 205, including the Mac app build and the real-TeX job. What was built
-  after it (the templates and tour, limits, the tagging switch, a newer zip, the closed gaps, the update check) was
-  checked in a Linux container only: formatting, clippy, the workspace's tests, the wasm build and a type check for
-  the Mac target pass there, and the new real-TeX tests pass with TeX Live 2023. Its Swift has not been compiled and
-  none of it has run on a Mac. The real-TeX job's `TEX_PACKAGES` gained the packages those tests need, named from
-  what each build read on Debian's TeX Live: a name TinyTeX doesn't know, or one that is missing, fails that job and
-  is fixed in that line.
+- CI passes on Linux and on the Mac for all of it, the Mac app build and the real-TeX job included (PR 214): on the
+  Mac each template builds as it is made and a tagged PDF comes out. That job updates all of TinyTeX's packages when
+  it installs them, since a `latex-lab` newer than LaTeX itself doesn't load, and puts FreeSerif among the Mac's own
+  fonts, since XeLaTeX finds a font by name only there. A package a test's build misses fails that job and is added
+  to its `TEX_PACKAGES`.
 - Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
   Mac is in `docs/mac-round.md`; leave it there.
 
@@ -61,9 +59,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
 - A template's class and packages are offered one at a time as a build misses each `.sty` or `.cls`. The APA
   template also needs `biber` and `biblatex-apa`, which no offer covers: on TinyTeX they are installed with `tlmgr`.
 - An imported document with characters pdfLaTeX lacks compiles with XeLaTeX or LuaLaTeX, and its letters come out
-  where FreeSerif is installed (seen here for Greek, Cyrillic, Hebrew and Arabic). No font of the Mac's own is tried,
-  as none could be seen here, and a font for Chinese, Japanese or Korean is the person's to name. The import's test
-  through Pandoc ran nowhere here: the container's Pandoc is 3.1.3.
+  where FreeSerif is installed (seen here for Greek, Cyrillic, Hebrew and Arabic). On a Mac that means among the
+  Mac's own fonts for XeLaTeX: the real-TeX job showed it doesn't find TeX Live's copy by name. No font of the Mac's
+  own is tried, as none could be seen here, and a font for Chinese, Japanese or Korean is the person's to name. The
+  import's test through Pandoc ran nowhere here: the container's Pandoc is 3.1.3.
 - A submission copy reads in what the `import` package's commands bring in, and names a graphic or a package of an
   imported file from the project's folder. Inside an imported file it leaves as written a path a command builds, a
   file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there; a
@@ -80,10 +79,12 @@ Where the work stands, for the next session to pick up. Delete this file once it
   the report says so in `listThrough`. To finish it, add the rest from
   `https://latex3.github.io/tagging-project/tagging-status/full` and set `LIST_THROUGH` in `tagging.rs` to `None`.
   The list changes as packages are updated, so the copy ages either way; `LIST_READ` is the day it was read.
-- A tagged build hasn't been seen: the container's TeX Live 2023 has the LaTeX of 2023-11-01, and `tagging=on` needs
-  2025-06-01. The real-TeX test (`a_document_with_tagging_switched_on_builds_a_tagged_pdf`) skips there, printing
-  why, and looks for `/StructTreeRoot` in the PDF on a newer LaTeX. The LaTeX release is read from a build's log, so
-  the report names an old LaTeX only once the project has been built.
+- A tagged build is seen only in the real-TeX job on the Mac: the container's TeX Live 2023 has the LaTeX of
+  2023-11-01, and `tagging=on` needs 2025-06-01. The real-TeX test
+  (`a_document_with_tagging_switched_on_builds_a_tagged_pdf`) skips there, printing why, and looks for
+  `/StructTreeRoot` in the PDF on a newer LaTeX. The LaTeX release is read from a build's log, so the report names an
+  old LaTeX only once the project has been built. Where `latex-lab` is newer than LaTeX itself the tagged build fails
+  inside latex-lab's files, and the report doesn't say that updating TeX is the fix.
 - The page count is the one LaTeX writes in the log ("Output written on … (N pages"), so it is known only after a
   build and is dropped by Clean. A page limit counts every page of the PDF, front matter and references included.
 - The word count splits a word at an accent command (`na\"ive` counts as two), counts a `tabular`'s column spec as a
