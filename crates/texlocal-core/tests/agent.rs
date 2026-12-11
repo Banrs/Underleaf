@@ -1179,3 +1179,22 @@ async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
     assert!(refs.contains("doi = {10.1093/comjnl/27.2.97}"), "{refs}");
     assert!(refs.contains("journal = {The Computer Journal}"), "{refs}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_turns_tagging_on_in_the_main_file_on_disk_with_a_version_before() {
+    let rig = project().await;
+    rig.open_document("main.tex");
+    let report = ask(&rig, "TaggingReport", json!({})).await;
+    assert_eq!(report["tagging"], "off");
+    let on = ask(&rig, "AgentSetTagging", json!({ "on": true })).await;
+    assert_eq!(on["edits"], Value::Null);
+    assert_eq!(on["written"], json!([{ "file": "main.tex", "count": 1 }]));
+    let tagged = format!("\\DocumentMetadata{{tagging=on}}\n{MAIN}");
+    assert_eq!(rig.read("main.tex"), tagged);
+    let versions = ask(&rig, "ListVersions", json!({})).await;
+    assert_eq!(versions[0]["reason"], "agent");
+    let again = ask(&rig, "AgentSetTagging", json!({ "on": true })).await;
+    assert_eq!(again["written"], json!([]));
+    ask(&rig, "AgentSetTagging", json!({ "on": false })).await;
+    assert_eq!(rig.read("main.tex"), MAIN);
+}

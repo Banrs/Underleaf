@@ -85,6 +85,23 @@ fn outline_tree(outline: &[Heading]) -> Vec<OutlineNode> {
     nest(outline, &mut 0, None, &mut HashMap::new())
 }
 
+// A limit a person set for a count, and how far the count runs over it: nothing while it is within.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Limit {
+    pub limit: u32,
+    pub over: u32,
+}
+
+impl Limit {
+    pub fn of(limit: u32, count: usize) -> Self {
+        let over = count.saturating_sub(limit as usize);
+        Self {
+            limit,
+            over: u32::try_from(over).unwrap_or(u32::MAX),
+        }
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
@@ -94,28 +111,48 @@ pub struct Analysis {
     pub files: Vec<String>,
     tree: Vec<OutlineNode>,
     words: usize,
+    // The project's word limit beside `words`, when they count the main file's document.
+    word_limit: Option<Limit>,
     heading_styles: Vec<headings::HeadingStyle>,
     packages: Vec<String>,
+    #[serde(skip)]
+    main: bool,
 }
 
 impl Analysis {
     pub fn words(&self) -> usize {
         self.words
     }
+
+    pub fn word_limit(&self) -> Option<Limit> {
+        self.word_limit
+    }
+
+    /// Sets the project's word limit beside the count. The limit is for the document the main file makes, so the
+    /// count of a shown file the main file doesn't reach goes without it.
+    pub fn against(mut self, limit: Option<u32>) -> Self {
+        let limit = limit.filter(|_| self.main);
+        self.word_limit = limit.map(|limit| Limit::of(limit, self.words));
+        self
+    }
 }
 
 pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis {
     let mut walk = Walk::from(scan, main.unwrap_or_default());
+    let mut from_main = true;
     if let Some(shown) = shown
         && !walk.files.iter().any(|(file, _)| *file == shown)
     {
         walk = Walk::from(scan, shown);
+        from_main = false;
     }
     let class = main.and_then(|main| scan.facts.get(main)?.class.as_deref());
     let packages: BTreeSet<&String> = walk.files.iter().flat_map(|(_, f)| &f.packages).collect();
     Analysis {
         tree: outline_tree(&walk.outline),
         words: walk.words,
+        word_limit: None,
+        main: from_main && main.is_some(),
         heading_styles: headings::heading_styles(class),
         packages: packages.into_iter().cloned().collect(),
         files: walk
@@ -125,6 +162,16 @@ pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis
             .collect(),
         outline: walk.outline,
     }
+}
+
+/// The words of the document the main file makes, as the outline counts them.
+pub fn words(scan: &Scan, main: &str) -> usize {
+    Walk::from(scan, main).words
+}
+
+/// The source files the main file reaches, in the order it reads them.
+pub(crate) fn reached<'a>(scan: &'a Scan, main: &str) -> Vec<(&'a str, &'a Facts)> {
+    Walk::from(scan, main).files
 }
 
 pub(crate) const INPUT_DEPTH: usize = 15;

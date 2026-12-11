@@ -64,6 +64,44 @@ async fn a_tex_error_is_on_its_line_and_the_pdf_still_comes() {
     );
 }
 
+/// Tagging by `\DocumentMetadata{tagging=on}` came with LaTeX 2025-06-01, so with an older LaTeX this says so and
+/// checks nothing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs TeX"]
+async fn a_document_with_tagging_switched_on_builds_a_tagged_pdf() {
+    // Without object streams the catalog's entry for the structure tree is in the PDF's bytes as they are.
+    let main = "\\documentclass{article}\n\\pdfobjcompresslevel=0\n\\begin{document}\n\\section{Intro}\nA paragraph of words.\n\\end{document}\n";
+    let has_structure = |pdf: &serde_json::Value| {
+        let bytes = std::fs::read(pdf.as_str().unwrap()).unwrap();
+        bytes.windows(15).any(|at| at == b"/StructTreeRoot")
+    };
+    let rig = Rig::open(&[("main.tex", main)]).await;
+    let doc = rig.open_document("main.tex");
+    rig.call("Compile", json!({}));
+    let plain = rig.section("build", |b| !b["result"].is_null());
+    assert_eq!(plain["result"]["ok"], true, "{}", log(&rig, SESSION));
+    assert!(!has_structure(&plain["result"]["pdf"]));
+
+    let on = rig.call("SetTagging", json!({ "on": true }));
+    let edit = &on["edits"]["edits"][0];
+    assert_eq!(edit["text"], "\\DocumentMetadata{tagging=on}\n");
+    doc.edit(0, 0, edit["text"].as_str().unwrap(), None, false);
+    rig.forget();
+    rig.call("Compile", json!({}));
+    rig.event("buildFinished", |_| true);
+    let tagged = rig.section("build", |b| {
+        b["compiling"] == false && b["outdated"] == false
+    });
+    let report = rig.call("TaggingReport", json!({}));
+    let problems = report["problems"].as_array().unwrap();
+    if let Some(old) = problems.iter().find(|p| p["id"] == "latex_too_old_to_tag") {
+        println!("not checked: {}", old["text"].as_str().unwrap());
+        return;
+    }
+    assert_eq!(tagged["result"]["ok"], true, "{}", log(&rig, SESSION));
+    assert!(has_structure(&tagged["result"]["pdf"]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs TeX"]
 async fn a_glossary_is_built_with_makeglossaries() {

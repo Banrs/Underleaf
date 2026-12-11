@@ -14,6 +14,7 @@ use crate::syntax::headings::plain_title;
 use crate::syntax::prose::Reading;
 use crate::syntax::scan::{Group, Scanner, Visit, braced};
 use crate::syntax::{SymbolKind, Text, headings, is, letter, scan};
+use crate::tagging::{self, GraphicKind};
 use crate::{FileKind, utf16};
 
 static MAGIC_COMMENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -61,7 +62,11 @@ pub struct Facts {
     pub(crate) uses: Vec<Named>,
     pub(crate) class: Option<String>,
     pub packages: Vec<String>,
+    /// The line each of `packages` is loaded on.
+    pub(crate) package_lines: Vec<u32>,
     pub new_package: Option<Place>,
+    /// The graphics with no alternative text, nor a mark that they are decoration.
+    pub(crate) undescribed: Vec<(GraphicKind, Place)>,
     pub(crate) bibliographies: Vec<String>,
     pub(crate) slips: Vec<Slip>,
     pub(crate) end: Option<Place>,
@@ -303,7 +308,12 @@ impl Visit for Reader<'_> {
                 facts.new_package = Some(after_line(text, name_end));
             }
             "usepackage" | "RequirePackage" if active => {
-                facts.packages.extend(names(true));
+                for at in listed(&text.units, name_end, true) {
+                    facts.package_lines.push(Place::of(text, at.clone()).line);
+                    facts
+                        .packages
+                        .push(String::from_utf16_lossy(&text.units[at]));
+                }
                 if name == "usepackage" {
                     facts.new_package = Some(after_line(text, name_end));
                 }
@@ -377,6 +387,10 @@ impl Reader<'_> {
 
     fn used(&mut self, name: &str, start: usize, name_end: usize) {
         let (text, catalog) = (self.text, &*CATALOG);
+        if let Some(graphic) = tagging::undescribed(&text.units, name, name_end) {
+            let place = Place::of(text, start..name_end);
+            self.facts.undescribed.push((graphic, place));
+        }
         let kind = match name {
             "begin" | "end" => SymbolKind::Environment,
             "includegraphics" => SymbolKind::File,

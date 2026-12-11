@@ -173,7 +173,7 @@
       },
       {
         "name": "project",
-        "description": "Describes a project: its main file, engine and settings, its files, its PDF, how its last build went, and which files are open in the editor with unsaved edits.",
+        "description": "Describes a project: its main file, engine and settings, its files, its word count and its PDF's page count, each against the limit the project sets with what is over, how its last build went, and which files are open in the editor with unsaved edits.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -476,7 +476,7 @@
       },
       {
         "name": "outline",
-        "description": "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+        "description": "Gives the document's parts, chapters and sections in order, with where each is, and its word count, against the project's word limit when it has one. The count is of the text a reader sees: running text, headings, captions, footnotes, the abstract and table cells, through the files the main file inputs. Commands, maths, comments, verbatim text, labels, citation keys, file names and the bibliography are left out, so it can differ from a journal's own count.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -1441,7 +1441,7 @@
       },
       {
         "name": "settings",
-        "description": "Changes the project's settings: its main file, its engine, and whether a build stops at its first error. Give only what changes. Shell escape, which lets TeX run programs, is for the person to turn on in TeXLocal, not for an agent.",
+        "description": "Changes the project's settings: its main file, its engine, whether a build stops at its first error, and its word limit and page limit, which `project` and `outline` show the counts against. Give only what changes; 0 takes a limit off. Shell escape, which lets TeX run programs, is for the person to turn on in TeXLocal, not for an agent.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -1480,11 +1480,84 @@
                 "boolean",
                 "null"
               ]
+            },
+            "word_limit": {
+              "description": "The most words the document may have, counted as `outline` counts them. 0 takes the limit off.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "page_limit": {
+              "description": "The most pages the built PDF may have. 0 takes the limit off.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
             }
           }
         },
         "annotations": {
           "title": "Project settings",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "tagging",
+        "description": "Says whether the main file asks LaTeX to tag the PDF, as an accessible PDF needs, and what tagging doesn't cover: a LaTeX too old for it or an engine it doesn't run on, the packages the document loads that the LaTeX Project's tagging-status list says don't work with tagging, and each graphic with no alternative text, by file and line. TeXLocal reports these and repairs none: give a graphic `alt={…}` in its options, or `artifact` if it is decoration.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Tagged PDF report",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "set_tagging",
+        "description": "Turns LaTeX's own PDF tagging on or off in the main file. On writes `\\DocumentMetadata{tagging=on}` on a line above `\\documentclass`, or adds the key to the `\\DocumentMetadata` the file has; off takes the key out again, and the line when the key was all it held. Needs LaTeX 2025-06-01 or later, with pdfLaTeX or LuaLaTeX. Refused when the file sets tagging with its own `testphase` or `tagging-setup` keys, which are left as they are. Compile afterwards, and read `tagging` for what tagging doesn't cover.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "on"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "True to have LaTeX tag the PDF, false to take that back.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Turn tagging on or off",
           "readOnlyHint": false,
           "destructiveHint": false,
           "idempotentHint": true,

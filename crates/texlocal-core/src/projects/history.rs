@@ -55,6 +55,8 @@ pub enum Reason {
     TidyBibliography,
     #[schemars(title = "Before Importing References")]
     ImportReferences,
+    #[schemars(title = "Before Changing Tagging")]
+    Tagging,
     #[schemars(title = "Before an Agent’s Edits")]
     Agent,
     #[schemars(title = "Before a Pull")]

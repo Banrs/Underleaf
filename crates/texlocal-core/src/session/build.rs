@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::logparse::{Fix, LogItem, Severity};
 use texlocal_latex::message::Message;
+use texlocal_latex::project::Limit;
 use texlocal_latex::syntax::TextRange;
 
 use super::actor::{Actor, Core, Later};
@@ -17,7 +18,7 @@ use super::documents::Docs;
 use super::state::SessionSection;
 use super::{Document, Msg, Pending};
 use crate::CoreError;
-use crate::compile::{self, CompileResult, Started};
+use crate::compile::{self, CompileResult, Made, Started};
 use crate::events::{BuildFinished, Event};
 use crate::messages;
 use crate::paths::{Project, disk_spelling};
@@ -52,11 +53,16 @@ impl Compiler for Arc<Service> {
 }
 
 #[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BuildState {
     compiling: bool,
     auto: bool,
     outdated: bool,
     result: Option<CompileResult>,
+    // The pages of the PDF the last build made, as the engine's log counts them.
+    pages: Option<u32>,
+    // The project's page limit beside `pages`, when a limit is set and the pages are known.
+    page_limit: Option<Limit>,
     issues: Vec<LogItem>,
     lines: BTreeMap<String, Vec<IssueLine>>,
 }
@@ -115,6 +121,8 @@ pub(crate) struct Builds {
     pub waiting_for_tex: bool,
     outdated: bool,
     result: Option<CompileResult>,
+    /// What the log beside the built PDF says of it. The LaTeX release stays known once a log has named it.
+    made: Made,
     result_edits: u64,
     checks: Vec<LogItem>,
     checked: u64,
@@ -128,6 +136,30 @@ pub(crate) struct Builds {
 impl Builds {
     pub fn busy(&self) -> bool {
         self.compiling || self.cleaning
+    }
+
+    /// Takes the page count and the LaTeX release from the log beside the PDF an earlier build left.
+    pub fn read_left(&mut self, cx: &Core) {
+        let left = match cx.pdf.built {
+            Some(_) => Made::left(&cx.project),
+            None => Made::default(),
+        };
+        self.made(left);
+    }
+
+    fn made(&mut self, made: Made) {
+        self.made.pages = made.pages;
+        self.made.latex = made.latex.or(self.made.latex.take());
+    }
+
+    /// The release of the LaTeX the project was last built with, once a build's log has named it.
+    pub fn latex(&self) -> Option<&str> {
+        self.made.latex.as_deref()
+    }
+
+    fn page_limit(&self, cx: &Core) -> Option<Limit> {
+        let limit = cx.limits.pages?;
+        Some(Limit::of(limit, self.made.pages? as usize))
     }
 
     pub fn bad_boxes(&self) -> &[LogItem] {
@@ -206,8 +238,13 @@ impl Builds {
                 cx.pdf.built = Some(pdf.clone());
                 cx.pdf.version += u64::from(result.pdf_changed);
                 self.outdated = self.clock != self.built;
+                self.made(std::mem::take(&mut result.made));
             } else {
                 cx.pdf.built = built_pdf(&cx.project);
+                // A build that made no PDF leaves the one before it shown, with the pages it had.
+                let pages = self.made.pages.filter(|_| cx.pdf.built.is_some());
+                let latex = result.made.latex.take();
+                self.made(Made { pages, latex });
             }
             (self.result, self.result_edits) = (Some(result), self.built);
         }
@@ -253,6 +290,8 @@ impl Builds {
             auto: self.compiling && self.auto,
             outdated: self.outdated,
             result: self.result.clone(),
+            pages: self.made.pages,
+            page_limit: self.page_limit(cx),
             lines: lines.collect(),
             issues: listed,
         };
@@ -281,6 +320,7 @@ impl Builds {
     pub fn main_changed(&mut self, cx: &mut Core) {
         self.superseded = true;
         cx.pdf.built = built_pdf(&cx.project);
+        self.read_left(cx);
         cx.publish_pdf();
         let building = self.compiling;
         self.stop();
@@ -317,6 +357,7 @@ impl Builds {
         if result.is_ok() {
             cx.pdf.synctex.forget_built();
             (cx.pdf.built, self.outdated, self.result) = (None, false, None);
+            self.made.pages = None;
             self.publish(cx, docs);
             cx.publish(SessionSection::BuildLog(String::new()));
             cx.publish_pdf();
@@ -331,7 +372,7 @@ impl Builds {
         Some(result.is_ok())
     }
 
-    pub fn summary(&self) -> BuildSummary {
+    pub fn summary(&self, cx: &Core) -> BuildSummary {
         let last = self.result.as_ref().map(|result| LastBuild {
             ok: result.ok,
             stopped: result.stopped,
@@ -344,6 +385,8 @@ impl Builds {
             compiling: self.compiling,
             outdated: self.outdated,
             last,
+            pages: self.made.pages,
+            page_limit: self.page_limit(cx),
         }
     }
 
@@ -355,7 +398,7 @@ impl Builds {
 
     /// The last build's errors, warnings and bad boxes, then the checks on lines the build didn't flag, as `publish`
     /// shows them.
-    pub fn issues(&self) -> AgentIssues {
+    pub fn issues(&self, cx: &Core) -> AgentIssues {
         let covered = self.covered();
         let built = self
             .built()
@@ -366,7 +409,7 @@ impl Builds {
             .filter(|check| !covered(check))
             .map(|item| issue(item, severity(item), AgentIssueFrom::Check));
         AgentIssues {
-            build: self.summary(),
+            build: self.summary(cx),
             issues: built.chain(bad_boxes).chain(checks).collect(),
         }
     }

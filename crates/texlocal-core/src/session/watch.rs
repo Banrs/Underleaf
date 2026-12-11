@@ -13,7 +13,7 @@ use texlocal_latex::project::{self, Analysis, FileThreads, Scan};
 use tokio::sync::mpsc;
 
 use super::Msg;
-use super::actor::{Core, Timer};
+use super::actor::{Core, Later, Timer};
 use super::documents::Docs;
 use super::scans::texts;
 use super::state::{ProjectState, SessionSection};
@@ -70,10 +70,15 @@ impl Tree {
     }
 
     pub fn publish_project(&self, cx: &mut Core) {
+        let settings = settings::shown(&cx.project, self.main.clone());
+        if cx.limits != settings.limits() {
+            cx.limits = settings.limits();
+            cx.later.push_back(Later::Limits);
+        }
         let project = ProjectState {
             name: cx.project.name(),
             root: cx.project.root.to_string_lossy().into_owned(),
-            settings: settings::shown(&cx.project, self.main.clone()),
+            settings,
             problem: settings::problem(&cx.project),
         };
         cx.publish(SessionSection::Project(project));
