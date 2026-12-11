@@ -134,6 +134,8 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
     and Commit, Pull and Push with ahead and behind, the branch and the remote, and Initialize for a project that isn't
     a repository. Errors come with their message: `nothing_staged`, `git_no_identity` (naming `git config --global`),
     `push_rejected` (pull first), `no_upstream`, `git_runs_a_program` (the repository's own config names a program).
+    Where `inside` names a larger repository, Commit takes what is staged under the project and leaves staged what
+    is staged elsewhere in it, while Pull and the commit that ends a merge are the whole repository's: say so there.
   - Conflicts in the editor: after a pull answers with `merging` and `conflicted` files, the markers in each file
     drawn as the two sides to choose between; `GitStage` marks a file resolved, `GitCommit` concludes the merge and
     `GitAbortMerge` restores the files.

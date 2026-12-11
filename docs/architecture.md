@@ -148,7 +148,13 @@ line tools are installed, as until then it only offers to install them. Every ru
   locale is C, paths come after `--`, and git's answers are read in their `-z` and porcelain forms.
 - The repository is the `.git` in the project's folder, else in the nearest folder above it, named to git with
   `--git-dir` and `--work-tree`, so a config's `core.worktree` can't move the work tree. A project inside a larger
-  repository lists only its own files; staging, committing and pulling act on the repository, as git does.
+  repository lists only its own files, and a commit from it takes only what is staged under its folder. While
+  something is staged elsewhere, the commit's tree is put together in an index of its own (`GIT_INDEX_FILE`, in a
+  folder in the git directory that is removed after): the last commit read in, and the project's folder put in its
+  place as the repository's index has it (`read-tree`, `write-tree --prefix`, `commit-tree`, then `update-ref` naming
+  the commit the branch was at). The repository's index keeps what it holds, so what is staged elsewhere stays
+  staged, and the commit is signed when the person's `commit.gpgSign` says so, as `git commit` signs it. A pull, and
+  the commit that concludes a merge, act on the repository, as git does.
 - A project folder can arrive with someone else's `.git`, whose config and hooks name programs. Every run turns hooks
   and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), guesses no identity, and
   allows only https, ssh and local transports (`ext::` runs a command). A setting that names a program and can't be
