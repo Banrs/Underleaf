@@ -96,7 +96,7 @@ with `offset` to read on; a file comes 400 lines at a time.
 | --- | --- |
 | `projects` | Every project TeXLocal knows, where it is, which are open and which is used by default |
 | `open_project` | Opens a project of the library, or a folder or `.tex` file, in its window; never a zip |
-| `new_project` | Makes a project from a template and opens it |
+| `new_project` | Makes a project from one of the app's templates, each described in `template`, and opens it |
 | `import_document` | Makes a project of a document Pandoc reads, such as Word's, and opens it, with what was left out |
 | `project` | Main file, settings, files, PDF, last build, open documents |
 | `read_file` | A file's numbered lines, 400 at a time, up to 2000 |

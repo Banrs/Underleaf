@@ -1,0 +1,86 @@
+% A two-column conference paper. For a journal, use acmsmall or acmlarge in place of sigconf;
+% for a submission to be reviewed, add review and anonymous.
+\documentclass[sigconf]{acmart}
+
+% The rights and the conference printed at the foot of the first page. When a paper is accepted,
+% ACM sends the lines to put here in their place.
+\setcopyright{none}
+\acmConference{Name of the Conference}{Month and Year}{City, Country}
+
+\begin{document}
+
+\title{Paper Title}
+
+% One group for each author: name, affiliation, email.
+\author{First Author}
+\affiliation{%
+  \institution{First University}
+  \city{City}
+  \country{Country}}
+\email{first.author@example.org}
+
+\author{Second Author}
+\affiliation{%
+  \institution{Second University}
+  \city{City}
+  \country{Country}}
+\email{second.author@example.org}
+
+% In this class the abstract comes before \maketitle.
+\begin{abstract}
+A summary of the paper in one paragraph: the problem, what you did, and what you found.
+\end{abstract}
+
+% ACM also asks for CCS concepts, which its tool at https://dl.acm.org/ccs writes out as lines to paste here.
+\keywords{first keyword, second keyword, third keyword}
+
+\maketitle
+
+\section{Introduction}
+Say what problem the paper solves and why it matters. Cite what you build on, a paper~\cite{knuth1984} or
+several sources at once~\cite{lamport1994, shannon1948}; the entries are in \texttt{references.bib}.
+
+\section{Method}
+Describe what you did. A numbered equation has a label:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+and the text refers to it by that label, as in Equation~\ref{eq:gauss}.
+
+\section{Results}
+Figure~\ref{fig:example} is one column wide, and Table~\ref{tab:results} has its caption above it, as ACM asks.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/example}
+  % What a screen reader says in place of the figure.
+  \Description{A line chart with two lines, both rising.}
+  \caption{What the figure shows.}
+  \label{fig:example}
+\end{figure}
+
+\begin{table}[htbp]
+  \caption{What the table shows.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+Say what you found and what comes next.
+
+\begin{acks}
+Thank the people and the funding that helped.
+\end{acks}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}

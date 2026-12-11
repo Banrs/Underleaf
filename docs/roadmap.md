@@ -101,11 +101,15 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 
 ## 4. Templates and a formatting bar
 
-- More templates: thesis, CV, letter, poster, IEEE, ACM, Springer, Elsevier and APA articles, and a few Beamer themes.
+- More templates (built; a gallery for them is in `docs/mac-round.md`): thesis, CV, letter, poster, IEEE, ACM,
+  Springer LNCS, Elsevier and APA articles, and three more Beamer themes, each chosen in the New Project sheet's
+  Template picker or by an agent's `new_project`.
   Publisher classes are in TeX Live or installed on demand, so a template is a short starting file and TeXLocal
   bundles nothing under another licence. University thesis classes vary, so a template can also be opened from a zip
   or a Git URL.
-- A first-project tour: a template that teaches by being edited, for someone arriving from Word or Overleaf.
+- A first-project tour (built; where a newcomer meets it is in `docs/mac-round.md`): a template that teaches by being
+  edited, for someone arriving from Word or Overleaf. Each short section says what to try and names the menu item for
+  it.
 - A formatting bar for people who don't know the commands yet. Bold, italic, underline, headings, blocks, symbols and
   citations are menu commands today; the bar puts them where a newcomer looks, shows the style at the caret, and adds
   inserting a figure from a file and a table by rows and columns. The core has both inserts' calls (the bar is the

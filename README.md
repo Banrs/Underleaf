@@ -7,8 +7,11 @@ TeXLocal is a LaTeX editor for the Mac that works offline, and Underleaf is its 
 ## Features
 
 - Start from a template (blank, article, report or Beamer), or open a folder, a `.tex` file or a
-  `.zip`. A folder opens where it is, and TeXLocal keeps its own settings and build files
-  elsewhere, so a git repository is left as it was.
+  `.zip`. File ▸ New Project… has more templates in its Template menu: a thesis, a CV, a letter, a
+  poster, three more Beamer themes, papers in the IEEE, ACM, Springer LNCS, Elsevier and APA
+  classes, and a first-project tour that teaches LaTeX by being edited. A folder opens where it
+  is, and TeXLocal keeps its own settings and build files elsewhere, so a git repository is left
+  as it was.
 - See the source and the PDF side by side, or either one alone. A project reopens at the same file,
   line and zoom.
 - Open several projects at once, each in its own window, from Window ▸ Projects. Opening a project

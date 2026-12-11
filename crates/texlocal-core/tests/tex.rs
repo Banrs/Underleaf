@@ -3,7 +3,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Rig, SESSION, wait_until, write};
+use common::{Rig, SESSION, templates, wait_until, write};
 use serde_json::json;
 
 const ARTICLE: &str = "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\\label{sec:intro}\nA first paragraph of words.\n\nSee section~\\ref{sec:intro} and \\cite{knuth}.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n";
@@ -45,6 +45,34 @@ async fn latexmk_builds_a_pdf_with_its_bibliography_and_synctex_goes_from_a_line
     let back = rig.call("SynctexInverse", at);
     assert_eq!(back["file"], "main.tex");
     assert_eq!(back["line"], 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs TeX and the classes the templates use"]
+async fn a_project_made_from_each_template_builds_as_it_is_made() {
+    let rig = Rig::open(&[]).await;
+    for (session, (template, _)) in (SESSION + 1..).zip(templates()) {
+        let id = rig.library.create(&template, &template).await;
+        let open = json!({ "id": id, "autoCompile": false });
+        rig.call_to(session, "OpenProject", open);
+        rig.call_to(session, "Compile", json!({}));
+        let build = rig.section_in(session, "build", |b| !b["result"].is_null());
+        let log = || log(&rig, session);
+        assert_eq!(build["result"]["ok"], true, "{template}: {}", log());
+        let pdf = build["result"]["pdf"].as_str().unwrap();
+        assert!(Path::new(pdf).is_file(), "{template}");
+        let wrong = |issue: &&serde_json::Value| {
+            issue["kind"] == "error" || issue["topic"] == "undefinedReference"
+        };
+        let wrong: Vec<_> = build["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(wrong)
+            .collect();
+        assert!(wrong.is_empty(), "{template}: {wrong:#?}\n{}", log());
+        assert_eq!(rig.call_to(session, "CloseProject", json!({})), true);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
