@@ -158,10 +158,15 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
   project's. For an anonymous submission it lists, by file and line, what gives the authors away: names, `\thanks`,
   affiliations and addresses, acknowledgements, the PDF's author field and a home folder's name, the last two also in
   the `.bbl` and in the text files that go as they are.
-- Limits: a word or page limit set per project, shown beside the word count with what is over.
-- A tagged, accessible PDF: a switch that turns on LaTeX's own tagging (`\DocumentMetadata`), with a list of the
-  loaded packages that don't support it and of figures without alternative text. TeXLocal turns tagging on and
-  reports; it doesn't repair what LaTeX can't tag.
+- Limits (core built; the app's part is in `docs/mac-round.md`): a word limit and a page limit set per project, each
+  shown beside its count with what is over. The words are those of the document the main file makes, as a reader sees
+  them: headings, captions, footnotes and the abstract count; commands, maths, comments and the bibliography don't.
+  The pages are those of the last build.
+- A tagged, accessible PDF (core built; the app's part is in `docs/mac-round.md`): a switch that turns on LaTeX's own
+  tagging by writing `\DocumentMetadata{tagging=on}` above `\documentclass`, shown as a change like any other, with
+  a list of the loaded packages that don't support it and of figures without alternative text. Tagging needs the
+  LaTeX release of 2025-06-01 or later, with pdfLaTeX or LuaLaTeX, and the list says when the installed LaTeX is
+  older. TeXLocal turns tagging on and reports; it doesn't repair what LaTeX can't tag.
 
 ## 7. Built-in AI, with no setup
 

@@ -119,6 +119,35 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   dropped picture gets: the file copied into the project, then `IncludeGraphics` (`path`, `into`) for the text to
   insert, which is nothing for a file that isn't a png, jpg, jpeg or pdf. Where the bar sits and how it looks are
   pictures to agree first.
+- Limits (roadmap step 6, core built): two number fields in the inspector, a word limit and a page limit, each empty
+  for none. A change sends `SetSettings` with `wordLimit` or `pageLimit`; 0 takes the limit off, and a field left out
+  of the patch changes nothing. The `project` section's settings carry `wordLimit` and `pageLimit` to fill the fields,
+  absent when there is none. The counts come ready, so the app computes nothing: the `outline` section's `words` with
+  `wordLimit`, and the `build` section's `pages` with `pageLimit`, each limit as `limit` and `over`, with `over` 0
+  when the count is within it. `pages` is the last build's and absent until a build's log has given one; `wordLimit`
+  is absent while the outline shown is of a file the main file doesn't read. Each of these is a picture to agree:
+  - The two fields, and what an empty one and a cleared one look like.
+  - The count beside its limit, where the word count is shown today and for the pages, and how a count over its limit
+    looks ("5,240 of 5,000 words, 240 over").
+- A tagged PDF (roadmap step 6, core built). `TaggingReport` answers with `tagging` (`on`, `off`, or `ownKeys` when
+  the main file's own `testphase` or `tagging-setup` keys decide), `problems` (messages: the installed LaTeX is older
+  than the release of 2025-06-01, known once a build's log names it, or the engine is XeLaTeX), `packages` (each
+  `name`, `status` of `currentlyIncompatible` or `noSupport`, and the `file` and `line` it is first loaded at) and
+  `figures` (each `kind` of `image`, `tikz` or `picture`, with its `file` and `line`). `listRead` is the day the kept
+  copy of the LaTeX Project's list was read, and `listThrough`, while present, the last package name that copy
+  reaches. Nothing publishes the report: ask when its picture shows and after a save. Each of these is a picture to
+  agree:
+  - The switch, in the inspector or the Export menu. It sends `SetTagging` (`on`) and applies the `ProjectEdits` it
+    answers with as a rename's are; an answer with nothing in it means the file was that way already. History then
+    has a "Before Changing Tagging" version. A main file with no `\documentclass`, an unclosed
+    `\DocumentMetadata` or its own tagging keys is refused with a message to show; for `ownKeys` the switch can't be
+    changed, and says the file's own keys decide.
+  - The report: the problems first, then the packages and the figures by file and line, each opening its line, with
+    the list's date and, while `listThrough` is present, a word that packages named after it weren't checked. A
+    figure is fixed by its author with `alt={…}`, or `artifact` for decoration; the app doesn't write either.
+  - On a Mac with a TeX whose LaTeX is 2025-06-01 or later, turn the switch on in a small document, build, and check
+    the PDF is tagged (Acrobat's Tags pane, or `/StructTreeRoot` in its bytes); the real-TeX test does the second
+    and skips, printing why, on an older LaTeX.
 - A grid for tables (roadmap step 4, core built). With the caret in a table, `TableAt` gives its columns (alignment,
   any width, the spec as written), rules between them, rows with their cells (text and range, `\multicolumn` span) and
   what lies between rows; `refused` says why a table stays as source, and the app then shows the source as it is.

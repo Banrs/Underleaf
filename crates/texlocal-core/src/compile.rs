@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::logparse::{
-    LogItem, Severity, latexmk_errors, parse_blg, parse_log, point_to_shell_escape,
+    self, LogItem, Severity, latexmk_errors, parse_blg, parse_log, point_to_shell_escape,
 };
 use tokio::process::Child;
 
@@ -53,6 +53,35 @@ pub struct CompileResult {
     pub bad_boxes: Vec<LogItem>,
     #[serde(skip)]
     pub log: String,
+    #[serde(skip)]
+    pub made: Made,
+}
+
+/// What an engine's log says of what it made.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// The pages of the PDF, where the log says the output was written.
+    pub pages: Option<u32>,
+    /// The release of LaTeX that ran, as `2025-11-01`.
+    pub latex: Option<String>,
+}
+
+impl Made {
+    fn read(log: &str) -> Self {
+        Self {
+            pages: logparse::pages(log),
+            latex: logparse::latex_release(log),
+        }
+    }
+
+    /// What the log beside the PDF an earlier build left says, for a project whose PDF is shown before it is built
+    /// again.
+    pub(crate) fn left(project: &Project) -> Self {
+        let log = read_settings(&project.settings).output(&project.build, "log");
+        let log = log.ok().and_then(|log| std::fs::File::open(log).ok());
+        let log = log.and_then(|log| read_tail(log, LOG_READ_MAX).ok());
+        log.map_or_else(Self::default, |log| Self::read(&crate::lossy_string(log)))
+    }
 }
 
 #[derive(PartialEq)]
@@ -258,6 +287,7 @@ fn finish(run: &CompileRun, end: &End, ok: bool, output: String) -> CompileResul
         }
         _ => {}
     }
+    let made = Made::read(tex_log);
     let log = joined_log(engine_log.as_deref(), output);
     CompileResult {
         ok,
@@ -269,6 +299,7 @@ fn finish(run: &CompileRun, end: &End, ok: bool, output: String) -> CompileResul
         warnings,
         bad_boxes,
         log,
+        made,
     }
 }
 

@@ -2769,3 +2769,207 @@ async fn a_todo_note_in_the_shown_main_file_is_one_edit_of_it_and_a_document_tha
         (&Value::Null, &json!(true))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_are_set_in_settings_and_shown_beside_the_counts_with_what_is_over() {
+    let rig = Rig::open_with(&[("main.tex", MAIN), ("ch.tex", CHAPTER)], stub_tex).await;
+    let outline = rig.section("outline", |o| !o.is_null());
+    assert_eq!(
+        (&outline["words"], &outline["wordLimit"]),
+        (&json!(7), &Value::Null)
+    );
+    rig.forget();
+    let limits = json!({ "patch": { "wordLimit": 5, "pageLimit": 1 } });
+    rig.call("SetSettings", limits);
+    let settings = rig.section("project", |_| true)["settings"].take();
+    assert_eq!(
+        (&settings["wordLimit"], &settings["pageLimit"]),
+        (&json!(5), &json!(1))
+    );
+    let stored = read_json(&rig.root().join(".texlocal.json"));
+    assert_eq!(
+        (&stored["wordLimit"], &stored["pageLimit"]),
+        (&json!(5), &json!(1))
+    );
+    let outline = rig.section("outline", |o| !o["wordLimit"].is_null());
+    assert_eq!(outline["wordLimit"], json!({ "limit": 5, "over": 2 }));
+    // A limit changes nothing a build reads, so setting one starts no build.
+    rig.listen(Duration::from_millis(300));
+    assert!(!rig.heard("build"), "{:?}", rig.said());
+
+    rig.call("Compile", json!({}));
+    let build = rig.section("build", |b| !b["result"].is_null());
+    assert_eq!(build["pages"], 1);
+    assert_eq!(build["pageLimit"], json!({ "limit": 1, "over": 0 }));
+    let summary = rig.call("ProjectSummary", json!({}));
+    assert_eq!(summary["words"], 7);
+    assert_eq!(summary["wordLimit"], json!({ "limit": 5, "over": 2 }));
+    assert_eq!(summary["build"]["pages"], 1);
+    assert_eq!(
+        summary["build"]["pageLimit"],
+        json!({ "limit": 1, "over": 0 })
+    );
+    let headings = rig.call("Headings", json!({}));
+    assert_eq!(headings["wordLimit"], json!({ "limit": 5, "over": 2 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_set_to_nothing_is_cleared_and_the_other_is_left_as_it_is() {
+    let limited = |library: &Library| {
+        let settings = library.project_root("P").join(".texlocal.json");
+        fs::write(settings, r#"{"wordLimit":5,"pageLimit":10}"#).unwrap();
+    };
+    let rig = Rig::open_with(&[("main.tex", MAIN), ("ch.tex", CHAPTER)], limited).await;
+    let outline = rig.section("outline", |o| !o.is_null());
+    assert_eq!(outline["wordLimit"], json!({ "limit": 5, "over": 2 }));
+    rig.call("SetSettings", json!({ "patch": { "wordLimit": 0 } }));
+    let settings =
+        rig.section("project", |p| p["settings"]["wordLimit"].is_null())["settings"].take();
+    assert_eq!(settings["pageLimit"], 10);
+    let stored = read_json(&rig.root().join(".texlocal.json"));
+    assert_eq!(stored.get("wordLimit"), None);
+    assert_eq!(stored["pageLimit"], 10);
+    rig.section("outline", |o| !o.is_null() && o["wordLimit"].is_null());
+    // A patch that leaves a limit out leaves it set.
+    rig.call("SetSettings", json!({ "patch": { "engine": "lualatex" } }));
+    assert_eq!(
+        read_json(&rig.root().join(".texlocal.json"))["pageLimit"],
+        10
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_project_shows_the_pages_of_the_pdf_an_earlier_build_left() {
+    let built = |library: &Library| {
+        let log = "LaTeX2e <2023-11-01> patch level 1\nOutput written on main.pdf (12 pages, 3456 bytes).\n";
+        let files = [
+            ("build/main.pdf", "%PDF-1.4\n"),
+            ("build/main.log", log),
+            (".texlocal.json", r#"{"pageLimit":10}"#),
+        ];
+        write(&library.project_root("P"), &files);
+    };
+    let rig = Rig::open_with(&[("main.tex", MAIN), ("ch.tex", CHAPTER)], built).await;
+    let build = rig.section("build", |_| true);
+    assert_eq!(build["result"], Value::Null);
+    assert_eq!(build["pages"], 12);
+    assert_eq!(build["pageLimit"], json!({ "limit": 10, "over": 2 }));
+    // The log names the LaTeX that made it, which is from before the key that turns tagging on.
+    let report = rig.call("TaggingReport", json!({}));
+    assert_eq!(names(&report["problems"], "id"), ["latex_too_old_to_tag"]);
+    assert_eq!(report["problems"][0]["args"]["release"], "2023-11-01");
+    rig.call("Clean", json!({}));
+    let cleaned = rig.section("build", |b| b["pages"].is_null());
+    assert_eq!(cleaned["pageLimit"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_tagging_on_is_an_edit_to_the_main_file_with_a_version_before_and_off_takes_it_out()
+{
+    let rig = project().await;
+    let doc = rig.open_document("main.tex");
+    assert_eq!(rig.call("TaggingReport", json!({}))["tagging"], "off");
+    let on = rig.call("SetTagging", json!({ "on": true }));
+    assert_eq!(on["edits"]["path"], "main.tex");
+    let line = "\\DocumentMetadata{tagging=on}\n";
+    assert_eq!(
+        on["edits"]["edits"],
+        json!([{ "start": 0, "length": 0, "text": line }])
+    );
+    // The shown document's edit is the editor's to make, as one a person can undo.
+    assert_eq!(on["written"], json!([]));
+    assert_eq!(rig.read("main.tex"), MAIN);
+    let versions = rig.call("ListVersions", json!({}));
+    assert_eq!(versions[0]["reason"], "tagging");
+    assert_eq!(on["snapshot"], versions[0]["id"]);
+    doc.edit(0, 0, line, None, false);
+    assert_eq!(rig.call("TaggingReport", json!({}))["tagging"], "on");
+
+    let again = rig.call("SetTagging", json!({ "on": true }));
+    assert_eq!(
+        (&again["edits"], &again["snapshot"]),
+        (&Value::Null, &Value::Null)
+    );
+    let kept = rig
+        .call("ListVersions", json!({}))
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(kept, versions.as_array().unwrap().len());
+
+    let off = rig.call("SetTagging", json!({ "on": false }));
+    assert_eq!(
+        off["edits"]["edits"],
+        json!([{ "start": 0, "length": line.len(), "text": "" }])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tagging_is_switched_on_disk_in_a_main_file_that_isnt_shown_and_added_to_its_own_metadata()
+{
+    let main = "\\DocumentMetadata{lang=de}\r\n\\documentclass{article}\r\n\\begin{document}\r\n\\input{ch}\r\n\\end{document}\r\n";
+    let rig = Rig::open(&[("main.tex", main), ("ch.tex", CHAPTER)]).await;
+    rig.open_document("ch.tex");
+    let on = rig.call("SetTagging", json!({ "on": true }));
+    assert_eq!(on["edits"], Value::Null);
+    assert_eq!(on["written"], json!([{ "file": "main.tex", "count": 1 }]));
+    let tagged = main.replace("{lang=de}", "{tagging=on, lang=de}");
+    assert_eq!(rig.read("main.tex"), tagged);
+    rig.call("SetTagging", json!({ "on": false }));
+    assert_eq!(rig.read("main.tex"), main);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tagging_isnt_switched_where_the_main_file_sets_it_its_own_way_or_has_no_class() {
+    let own = "\\DocumentMetadata{testphase=phase-III}\n\\documentclass{article}\n";
+    let rig = Rig::open(&[("main.tex", own), ("part.tex", "\\section{Part}\n")]).await;
+    assert_eq!(rig.call("TaggingReport", json!({}))["tagging"], "ownKeys");
+    for on in [true, false] {
+        let refused = rig.refuse("SetTagging", json!({ "on": on }));
+        assert_eq!(refused, ErrorKind::Conflict);
+    }
+    rig.call(
+        "SetSettings",
+        json!({ "patch": { "mainFile": "part.tex" } }),
+    );
+    let refused = rig.refuse("SetTagging", json!({ "on": true }));
+    assert_eq!(refused, ErrorKind::Conflict);
+    assert_eq!(rig.read("main.tex"), own);
+    let versions = rig.call("ListVersions", json!({}));
+    let reasons = versions.as_array().unwrap().iter();
+    assert!(
+        reasons
+            .clone()
+            .all(|version| version["reason"] != "tagging"),
+        "{versions}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tagging_report_lists_unsupported_packages_and_graphics_without_alternative_text() {
+    let main = "\\DocumentMetadata{tagging=on}\n\\documentclass{article}\n\\usepackage{graphicx}\n\\usepackage{caption}\n\\begin{document}\n\\includegraphics{a}\n\\input{ch}\n\\end{document}\n";
+    let ch = "\\includegraphics[alt={A cat}]{b}\n\\begin{tikzpicture}\n\\end{tikzpicture}\n";
+    let rig = Rig::open(&[("main.tex", main), ("ch.tex", ch)]).await;
+    let doc = rig.open_document("main.tex");
+    let report = rig.call("TaggingReport", json!({}));
+    assert_eq!(report["tagging"], "on");
+    assert_eq!(report["problems"], json!([]));
+    let caption = json!({ "name": "caption", "status": "currentlyIncompatible", "file": "main.tex", "line": 4 });
+    assert_eq!(report["packages"], json!([caption]));
+    assert_eq!(
+        report["figures"],
+        json!([
+            { "kind": "image", "file": "main.tex", "line": 6 },
+            { "kind": "tikz", "file": "ch.tex", "line": 2 },
+        ])
+    );
+    assert_eq!(report["listRead"], "2026-12-10");
+
+    // The report reads the editor's text, so an edit not yet saved counts.
+    let at = main.find("{a}").unwrap() as u32;
+    doc.edit(at, 0, "[alt={A dog}]", None, false);
+    rig.call("SetSettings", json!({ "patch": { "engine": "xelatex" } }));
+    let report = rig.call("TaggingReport", json!({}));
+    assert_eq!(names(&report["figures"], "file"), ["ch.tex"]);
+    assert_eq!(names(&report["problems"], "id"), ["engine_cant_tag"]);
+}

@@ -28,6 +28,7 @@ use super::live::Live;
 use super::navigate::{BadBoxArea, QuickHelp, QuickOpenItem};
 use super::scans::Usages;
 use super::state::{Lifecycle, Stopped};
+use super::tagging::TaggingFindings;
 use super::watch::Tree;
 use super::{Compiler, Msg, OnActor, Pending, Preview, Reply, SessionSection, Sessions};
 use crate::CoreError;
@@ -42,7 +43,7 @@ use crate::paths::{Project, RelPath};
 use crate::projects::{self, Job, Reason, RenameResult, SearchGroup, Snapshot};
 use crate::protocol::requests;
 use crate::service::{InSession, Service};
-use crate::settings::{self, SettingsPatch, UiPatch, UiState};
+use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
 use crate::zipexport::ExportedSubmission;
 
@@ -83,6 +84,8 @@ requests! {
             actor.before(Some(Reason::TidyBibliography), fix, pending);
         },
         ImportReferences { path: PathBuf } -> ImportedReferences => actor.import_references(path, false, pending),
+        TaggingReport {} -> TaggingFindings => actor.tagging_report(pending),
+        SetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, false, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
@@ -133,12 +136,12 @@ requests! {
         ProjectSummary {} -> Summary = Ok(actor.summary()),
         ReadText { path: RelPath, from: Option<u32>, to: Option<u32> } -> FileText
             => actor.read_text(path.0, from, to, pending),
-        Issues {} -> AgentIssues = Ok(actor.builds.issues()),
+        Issues {} -> AgentIssues = Ok(actor.builds.issues(&actor.core)),
         BuildAndWait {} -> AgentIssues => actor.build_and_wait(pending),
         LabelIndex { name: Option<String> } -> Vec<Indexed> => actor.tree.indexed(SymbolKind::Label, name, pending),
         CitationIndex { key: Option<String> } -> Vec<Indexed>
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
-        Headings {} -> HeadingList => actor.tree.headings(pending),
+        Headings {} -> HeadingList => actor.tree.headings(actor.core.limits.words, pending),
         Comments { path: Option<RelPath> } -> Vec<FileThreads> => actor.comments(path, pending),
         CommentAsTodo { path: RelPath, line: u32 } -> TodoNotes => actor.comment_as_todo(path, line, false, pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
@@ -155,6 +158,7 @@ requests! {
         AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => actor.agent_tidy_fix(fix, pending),
         AgentImportReferences { path: PathBuf } -> ImportedReferences
             => actor.import_references(path, true, pending),
+        AgentSetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, true, pending),
         AgentAddComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Add { text, author }, pending),
         AgentReplyComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
@@ -226,6 +230,8 @@ impl Session {
 pub(crate) enum Later {
     Compile(bool),
     Rescan,
+    /// The project's limits changed, so what is shown against them is shown again.
+    Limits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -288,6 +294,8 @@ pub(crate) struct Core {
     pub writes_history: Arc<AtomicBool>,
     // When an agent last changed the project, unless the person saved or the disk changed since.
     pub agent_edited: Option<std::time::Instant>,
+    // The limits the project's settings were last shown with.
+    pub limits: Limits,
 }
 
 impl Core {
@@ -358,6 +366,7 @@ impl Actor {
             later.push_back(Later::Compile(true));
         }
         let history = sessions.service.history(&project);
+        let limits = settings::read_settings(&project.settings).limits();
         let core = Core {
             id,
             children: sessions.service.processes.owner(),
@@ -375,11 +384,14 @@ impl Actor {
             history,
             writes_history: Arc::new(AtomicBool::new(true)),
             agent_edited: None,
+            limits,
         };
+        let mut builds = Builds::default();
+        builds.read_left(&core);
         let mut actor = Self {
             core,
             docs,
-            builds: Builds::default(),
+            builds,
             tex: sessions.service.tex_found.subscribe(),
             tree,
             live: Live::default(),
@@ -498,6 +510,7 @@ impl Actor {
             Msg::Symbols { seq, edits, result } => {
                 if let Some((checks, outline, threads)) = self.tree.scanned(seq, result) {
                     self.builds.checks_done(cx, docs, checks, edits);
+                    let outline = outline.against(cx.limits.words);
                     cx.publish(SessionSection::Outline(Some(outline)));
                     cx.publish(SessionSection::Comments(threads));
                 }
@@ -540,6 +553,10 @@ impl Actor {
                     let _ = self.compile(auto);
                 }
                 Later::Rescan => self.live.rescan(),
+                Later::Limits => {
+                    self.builds.publish(&mut self.core, &self.docs);
+                    self.core.soon(Timer::Symbols);
+                }
             }
         }
     }

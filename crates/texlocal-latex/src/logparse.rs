@@ -678,6 +678,30 @@ pub fn aux_inputs(aux: &str) -> impl Iterator<Item = &str> {
     inputs.filter_map(|rest| rest.split_once('}').map(|(file, _)| file))
 }
 
+static PAGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\((\d+) pages?[,)]").unwrap());
+static RELEASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"LaTeX2e <(\d{4})[-/](\d{2})[-/](\d{2})>").unwrap());
+
+/// How many pages the engine wrote, from the log's last `Output written on main.pdf (3 pages, 1234 bytes).`, which
+/// TeX wraps at 79 characters like any other line.
+pub fn pages(log: &str) -> Option<u32> {
+    let written = &log[log.rfind("Output written on ")?..];
+    let mut said = String::new();
+    for line in split_lines(written) {
+        said.push_str(line);
+        if line.len() != 79 && line.chars().count() != 79 {
+            break;
+        }
+    }
+    PAGES.captures_iter(&said).last()?[1].parse().ok()
+}
+
+/// The date of the LaTeX release that made the log, as its first lines give it: `2025-11-01`.
+pub fn latex_release(log: &str) -> Option<String> {
+    let banner = RELEASE.captures(log)?;
+    Some(format!("{}-{}-{}", &banner[1], &banner[2], &banner[3]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,6 +783,43 @@ mod tests {
             Severity::Warning,
         );
         assert_eq!(found[0].line, Some(7));
+    }
+
+    #[test]
+    fn the_page_count_is_read_from_where_the_log_says_the_output_was_written() {
+        let log = "LaTeX2e <2025-11-01>\n(./main.tex [1] [2] [3])\nOutput written on main.pdf (3 pages, 1234 bytes).";
+        assert_eq!(pages(log), Some(3));
+        assert_eq!(
+            pages("Output written on main.xdv (1 page, 520 bytes)."),
+            Some(1)
+        );
+        assert_eq!(pages("(./main.tex)\nNo pages of output."), None);
+        let twice =
+            "Output written on main.pdf (3 pages, 9 bytes).\nOutput written on main.pdf (4 pages).";
+        assert_eq!(pages(twice), Some(4));
+    }
+
+    #[test]
+    fn a_page_count_on_a_wrapped_line_is_still_read() {
+        let folder = "/Users/ada/Library/Application Support/TeXLocal/Projects/A thesis with a long name about typesetting and what it takes to finish one";
+        let said =
+            format!("Output written on {folder}/build/thesis.pdf (128 pages, 1048576 bytes).");
+        let chars: Vec<char> = said.chars().collect();
+        assert!(chars.len() > 2 * 79);
+        let lines: Vec<String> = chars.chunks(79).map(|line| line.iter().collect()).collect();
+        let log = format!("{}\nPDF statistics:\n 12 pages", lines.join("\n"));
+        assert_eq!(pages(&log), Some(128));
+    }
+
+    #[test]
+    fn the_latex_release_is_read_from_the_logs_banner() {
+        let log = "This is pdfTeX, Version 3.141592653\nLaTeX2e <2023-11-01> patch level 1\nL3 programming layer <2024-01-22>";
+        assert_eq!(latex_release(log).as_deref(), Some("2023-11-01"));
+        assert_eq!(
+            latex_release("LaTeX2e <2018/12/01>").as_deref(),
+            Some("2018-12-01")
+        );
+        assert_eq!(latex_release("(./main.tex)"), None);
     }
 
     #[test]

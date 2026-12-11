@@ -98,14 +98,14 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `open_project` | Opens a project of the library, or a folder or `.tex` file, in its window; never a zip |
 | `new_project` | Makes a project from one of the app's templates, each described in `template`, and opens it |
 | `import_document` | Makes a project of a document Pandoc reads, such as Word's, and opens it, with what was left out |
-| `project` | Main file, settings, files, PDF, last build, open documents |
+| `project` | Main file, settings, files, PDF, last build, open documents, and the words and pages against their limits |
 | `read_file` | A file's numbered lines, 400 at a time, up to 2000 |
 | `compile` | Builds, waits up to `wait_seconds` (50), and gives the issues |
 | `diagnostics` | The last build's issues and TeXLocal's own checks |
 | `search` | Matches as `file:line:column: text`, at most 100 |
 | `labels` | Labels, where each is defined and referred to |
 | `citations` | Citation keys with their entries, where defined and cited |
-| `outline` | Headings with their level and place, and the word count |
+| `outline` | Headings with their level and place, and the word count against the word limit |
 | `comments` | The comment threads in the sources: where each is, the line it is about, and its entries |
 | `add_comment` | Writes a comment above a line, or a reply under the thread at a line |
 | `resolve_comment` | Takes a thread's lines out of its file |
@@ -130,7 +130,9 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `compare_version` | A file as a version has it against now, line by line |
 | `save_version` | Saves a named version |
 | `restore_version` | Puts back all or some of a version's files |
-| `settings` | Changes the main file, engine or stop-at-first-error; never shell escape |
+| `settings` | Changes the main file, engine, stop-at-first-error, or the word and page limits (0 takes one off); never shell escape |
+| `tagging` | Whether the main file asks for a tagged PDF, and what tagging doesn't cover: packages and figures by file and line |
+| `set_tagging` | Turns LaTeX's tagging on or off in the main file (`\DocumentMetadata{tagging=on}`) |
 | `stop_compile` | Stops the build |
 | `clean` | Removes the build output and the PDF |
 | `show` | Shows a file in TeXLocal's editor or viewer |
@@ -171,6 +173,19 @@ Pandoc 3.1.6 or later; when it is missing or older they say so, and installing i
 `export_submission` and `changes_pdf` follow the same rules, ending in `.zip` and `.pdf`. `changes_pdf` builds the
 marked-up copy as the project is built, with shell escape only if the person turned it on; when latexdiff is missing
 its answer offers the install fix for `apply_fix`.
+
+`settings` takes `word_limit` and `page_limit`; a number sets one and 0 takes it off. `project` then says the words
+and the last build's pages against them ("5240 words, 240 over the limit of 5000"), and `outline` the words. The count
+is of the text a reader sees in the document the main file makes: headings, captions and footnotes count; commands,
+maths, comments and the bibliography don't. The pages are known once the project has been built.
+
+`set_tagging` edits the main file as `edit_file` would, with a version before it, and changes nothing, saying so, when
+the file is that way already. It is refused for a main file without `\documentclass` or one whose own `testphase` or
+`tagging-setup` keys set tagging. `tagging` lists what the switch doesn't cover and repairs none of it: a LaTeX older
+than the release of 2025-06-01 (known from the last build's log), XeLaTeX as the engine, the loaded packages that
+TeXLocal's copy of the LaTeX Project's tagging-status list marks as not working with tagging, and each graphic with no
+`alt`, `artifact` or `actualtext`. It gives the day that copy was read and, while the copy isn't whole, the last
+package name it reaches.
 
 If the person has turned shell escape on for a project, an agent's `compile` can run programs, as any build of it can.
 An agent can't turn it on: `Sessions::ask` refuses `SetSettings` naming shell escape, `ApplyFix` (the app's own fix
@@ -224,8 +239,11 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   comment, lists it, replies to it and resolves it, with a version before, leaving the file as it was, and turns one
   into a `todonotes` note, which adds the package to the main file.
   `tidy_bibliography` finds a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the
-  citation naming the entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and
-  see a page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
+  citation naming the entry kept. An agent sets a word and a page limit, reads the words against the limit in
+  `project` and `outline`, and takes a limit off with 0. `set_tagging` writes the line above `\documentclass`,
+  `tagging` then lists a package and a figure by file and line, a second `set_tagging` changes nothing, and turning it
+  off takes the line out. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a
+  page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
 - `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
   own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
   review.

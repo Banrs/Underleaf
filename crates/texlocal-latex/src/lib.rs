@@ -13,6 +13,7 @@ pub mod search;
 pub mod submission;
 pub mod synctex;
 pub mod syntax;
+pub mod tagging;
 pub mod templates;
 pub mod tidy;
 pub mod utf16;
