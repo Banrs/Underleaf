@@ -28,7 +28,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       TINYTEX: v2026.10
-      TEX_PACKAGES: glossaries nomencl makeindex koma-script synctex latexdiff ulem listings beamer pgf translator tikzposter a0poster ae extsizes xstring ieeetran cite acmart caption cmap comment environ trimspaces fancyhdr hyperxmp ifmtarg microtype mmap ncctools oberdiek preprint textcase totpages llncs elsarticle apa7 biblatex biblatex-apa biber logreq endfloat scalerel threeparttable upquote cm-super tagpdf latex-lab l3experimental etoolbox todonotes xcolor xkeyval import fontspec babel-hebrew luaotfload gnu-freefont
+      TEX_PACKAGES: glossaries nomencl makeindex koma-script synctex latexdiff ulem listings beamer pgf translator tikzposter a0poster ae extsizes xstring ieeetran cite acmart caption cmap comment environ trimspaces fancyhdr hyperxmp ifmtarg microtype mmap ncctools oberdiek preprint textcase totpages everyshi llncs elsarticle apa7 biblatex biblatex-apa biber logreq endfloat scalerel threeparttable upquote cm-super tagpdf latex-lab l3experimental etoolbox todonotes xcolor xkeyval import fontspec babel-hebrew luaotfload gnu-freefont
       TEXPRESSO: ${{ github.workspace }}/.texpresso
     steps:
       - uses: actions/checkout@v7
@@ -48,9 +48,17 @@ jobs:
       - if: steps.tex.outputs.cache-hit != 'true'
         run: |
           curl -fsSL "https://github.com/rstudio/tinytex-releases/releases/download/$TINYTEX/TinyTeX-1-darwin-$TINYTEX.tar.xz" | tar -xf - -C ~
-          ~/TinyTeX/bin/universal-darwin/tlmgr update --self
+          # Everything is brought up to date, not tlmgr alone: a package installed now is the repository's newest, and
+          # latex-lab's tagging code doesn't load on a LaTeX older than it.
+          ~/TinyTeX/bin/universal-darwin/tlmgr update --self --all
           ~/TinyTeX/bin/universal-darwin/tlmgr install $TEX_PACKAGES
       - run: echo ~/TinyTeX/bin/universal-darwin >> "$GITHUB_PATH"
+      - name: FreeSerif where XeTeX finds a font by name on a Mac, and LuaTeX's list of fonts made before a build waits on it
+        run: |
+          mkdir -p ~/Library/Fonts
+          find ~/TinyTeX/texmf-dist/fonts/opentype -name 'FreeSerif*.otf' -exec cp {} ~/Library/Fonts/ \;
+          ls ~/Library/Fonts/FreeSerif.otf
+          luaotfload-tool --update
       - uses: actions/cache@v6
         id: texpresso
         with:
