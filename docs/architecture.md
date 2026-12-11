@@ -133,8 +133,8 @@ runs outside the sandbox, which would keep it from those files and from its own 
 Another reference manager's library is read by `convert::library`: a `.bib` as it is, and RIS, EndNote XML and CSL
 JSON through Pandoc in its sandbox, written as BibTeX and as biblatex at once, since its BibTeX leaves out the DOI.
 `cite::library` leaves out the entries the bibliography has (`cite::Work`: the same DOI, else the same title and
-year), gives a clashing key a letter, and keys converted RIS and EndNote entries as a fetched reference is keyed. The
-entries are added where `AddReference` would add one.
+year, else the same fields), gives a key that clashes in any case a letter, and keys converted RIS and EndNote entries
+as a fetched reference is keyed. The entries are added where `AddReference` would add one.
 
 ## How Git is run
 
@@ -153,7 +153,8 @@ line tools are installed, as until then it only offers to install them. Every ru
   and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), guesses no identity, and
   allows only https, ssh and local transports (`ext::` runs a command). A setting that names a program and can't be
   turned off for good that way (a filter, merge or diff driver, a credential helper, a signing program,
-  `core.sshCommand`, `core.alternateRefsCommand`) is refused when the repository's own config sets it, naming it; the
+  `core.sshCommand`, `core.alternateRefsCommand`) is refused when the repository's own config sets it, naming it. So
+  is one that says which transports git may use, or sets a proxy or how a server's certificate is checked. The
   person's global config and the system's are theirs, and used as they are. Pulls, pushes and clones name
   `git-upload-pack` and `git-receive-pack`, which a remote's config could replace; diffs are made by
   `texlocal_latex::diff::compare` from what `cat-file` reads, and no command that runs a diff driver is used. A URL
@@ -164,7 +165,8 @@ line tools are installed, as until then it only offers to install them. Every ru
   an Overleaf project too, where they'd be a stray file; a clone finds its main file as a zip does, and a repository
   that tracks them keeps them.
 - A pull, a discard and an abort save a version first, then the session takes what changed as it takes a change on
-  disk: open documents reload, the tree follows, and History keeps the result as a change from outside.
+  disk: open documents reload, the tree follows, and History keeps the result as a change from outside. A pull is
+  refused while conflicts from before are left, since git merges nothing then.
 
 ## What is kept on disk, and how hard it is flushed
 

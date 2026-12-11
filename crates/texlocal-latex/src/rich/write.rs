@@ -1,7 +1,8 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::{Block, Document, Inline};
 use crate::syntax::INDENT;
+use crate::syntax::catalog::CATALOG;
 use crate::syntax::table::tabular;
 
 pub struct Options {
@@ -26,16 +27,65 @@ struct Uses {
     citations: Cell<bool>,
 }
 
+#[derive(Default)]
 struct Writer {
     booktabs: bool,
     uses: Uses,
+    /// Whether what is written goes in a command's argument, where verbatim text can't.
+    argument: Cell<bool>,
+    /// Whether footnotes are left out of what is written, as for the short form of a heading or caption.
+    unnoted: Cell<bool>,
+    /// The texts of the footnotes in the table or float being written, which can hold only their marks.
+    marked: RefCell<Option<Vec<String>>>,
+}
+
+impl Writer {
+    /// What `write` writes where a footnote can only be marked, then a line for each mark's text. The marks are
+    /// numbered from the footnote counter, which they leave alone, as LaTeX may typeset a caption twice.
+    fn marking(&self, write: impl FnOnce() -> String) -> String {
+        let around = self.marked.replace(Some(Vec::new()));
+        let mut written = write();
+        for text in self.marked.replace(around).unwrap_or_default() {
+            written.push_str(&format!(
+                "\n\\stepcounter{{footnote}}\\footnotetext{{{text}}}"
+            ));
+        }
+        written
+    }
+
+    fn footnote(&self, blocks: &[Block]) -> String {
+        if self.unnoted.get() {
+            return String::new();
+        }
+        let (around, argument) = (self.marked.take(), self.argument.replace(true));
+        let text = self::blocks(blocks, self);
+        self.argument.set(argument);
+        let Some(mut marked) = around else {
+            return format!("\\footnote{{{text}}}");
+        };
+        marked.push(text);
+        let mark = format!(
+            "\\footnotemark[\\numexpr\\value{{footnote}}+{}\\relax]",
+            marked.len()
+        );
+        self.marked.replace(Some(marked));
+        mark
+    }
+
+    /// What `write` writes for the contents and running heads, which can't hold a footnote.
+    fn short(&self, write: impl FnOnce() -> String) -> String {
+        let unnoted = self.unnoted.replace(true);
+        let written = write();
+        self.unnoted.set(unnoted);
+        written
+    }
 }
 
 /// Blocks as LaTeX, a blank line between each.
 pub fn latex(blocks: &[Block], options: &Options) -> String {
     let writer = Writer {
         booktabs: options.booktabs,
-        uses: Uses::default(),
+        ..Writer::default()
     };
     self::blocks(blocks, &writer)
 }
@@ -45,7 +95,7 @@ pub fn latex(blocks: &[Block], options: &Options) -> String {
 pub fn document(document: &Document, bibliography: bool) -> String {
     let writer = Writer {
         booktabs: true,
-        uses: Uses::default(),
+        ..Writer::default()
     };
     let w = &writer;
     let mut front = Vec::new();
@@ -98,7 +148,7 @@ fn block(block: &Block, w: &Writer) -> String {
     match block {
         Block::Heading { level, inlines } => {
             let command = HEADINGS[(*level).clamp(1, 5) as usize - 1];
-            format!("\\{command}{{{}}}", self::inlines(inlines, w))
+            titled(command, inlines, w)
         }
         Block::Paragraph(inlines) => self::inlines(inlines, w).trim_matches('\n').to_owned(),
         Block::List { ordered, items } => {
@@ -107,32 +157,88 @@ fn block(block: &Block, w: &Writer) -> String {
             environment(name, &items.collect::<Vec<_>>().join("\n"))
         }
         Block::Quote(blocks) => environment("quote", &self::blocks(blocks, w)),
-        Block::Code(code) => format!("\\begin{{verbatim}}\n{code}\n\\end{{verbatim}}"),
-        Block::Table(table) => {
+        Block::Code(code) if w.argument.get() => typed(code),
+        Block::Code(code) => verbatim(code),
+        Block::Table(table) => w.marking(|| {
             w.uses.tables.set(w.booktabs);
+            let caption = titled("caption", &table.caption, w);
             let cells = |row: &Vec<Vec<Inline>>| row.iter().map(|cell| inlines(cell, w)).collect();
             let rows: Vec<_> = table.rows.iter().map(cells).collect();
             let tabular = tabular(&rows, table.header, w.booktabs);
             if table.caption.is_empty() {
                 return tabular;
             }
-            let caption = format!("\\caption{{{}}}", inlines(&table.caption, w));
             environment("table", &format!("\\centering\n{caption}\n{tabular}"))
-        }
+        }),
         Block::Math(tex) => display(tex, w),
-        Block::Image { path, caption } => {
+        Block::Image { path, caption } => w.marking(|| {
             w.uses.graphics.set(true);
             let mut lines = vec![
                 "\\centering".to_owned(),
                 format!("\\includegraphics{{{path}}}"),
             ];
             if !caption.is_empty() {
-                lines.push(format!("\\caption{{{}}}", inlines(caption, w)));
+                lines.push(titled("caption", caption, w));
             }
             environment("figure", &lines.join("\n"))
-        }
+        }),
         Block::Raw(tex) => tex.clone(),
     }
+}
+
+/// A heading or caption. One with a footnote gives its short form too, without it, as the footnote can't go where
+/// that form does: the contents, a list of figures or a running head.
+fn titled(command: &str, inlines: &[Inline], w: &Writer) -> String {
+    let title = self::inlines(inlines, w);
+    let short = w.short(|| self::inlines(inlines, w));
+    if short == title {
+        format!("\\{command}{{{title}}}")
+    } else {
+        format!("\\{command}[{{{short}}}]{{{title}}}")
+    }
+}
+
+const VERBATIM_END: &str = "\\end{verbatim}";
+
+/// Code as verbatim text. A line holding `\end{verbatim}` would end that text where it stands, so it is set with
+/// `\verb` between two runs of the rest.
+fn verbatim(code: &str) -> String {
+    let lines: Vec<&str> = code.split('\n').collect();
+    let ends = |line: &&str| line.contains(VERBATIM_END);
+    let runs = lines.chunk_by(|a, b| !ends(a) && !ends(b));
+    let written = runs.map(|run| match run {
+        [line] if ends(line) => {
+            let pieces = line.split('|').map(|piece| match piece {
+                "" => String::new(),
+                piece => format!("\\verb|{piece}|"),
+            });
+            let line = pieces.collect::<Vec<_>>().join("\\verb+|+");
+            format!("\\noindent{line}\\par")
+        }
+        run => format!("\\begin{{verbatim}}\n{}\n{VERBATIM_END}", run.join("\n")),
+    });
+    written.collect::<Vec<_>>().join("\n")
+}
+
+/// Code as lines of typewriter text, for a command's argument, where verbatim text can't go.
+fn typed(code: &str) -> String {
+    let lines = code.split('\n').map(|line| {
+        let text = match line {
+            "" => String::new(),
+            line => format!(
+                "\\texttt{{{}}}",
+                escaped(&line.replace([' ', '\t'], "\u{a0}"))
+            ),
+        };
+        // TeX drops the spaces a line starts with after `\\`, and a line with nothing on it is underfull.
+        let held = if line.is_empty() || line.starts_with([' ', '\t']) {
+            "\\mbox{}"
+        } else {
+            ""
+        };
+        format!("{held}{text}")
+    });
+    format!("\\noindent{}", lines.collect::<Vec<_>>().join("\\\\\n"))
 }
 
 /// An item's paragraphs a blank line apart, a list inside it on the next line.
@@ -145,7 +251,9 @@ fn item(blocks: &[Block], w: &Writer) -> String {
         }
         item.push_str(&self::block(block, w));
     }
-    format!("\\item {}", hanging(&item, INDENT))
+    // `\item` would take a `[` after it as the start of its label.
+    let gap = if item.starts_with('[') { "{} " } else { " " };
+    format!("\\item{gap}{}", hanging(&item, INDENT))
 }
 
 fn environment(name: &str, body: &str) -> String {
@@ -158,10 +266,21 @@ fn display(tex: &str, w: &Writer) -> String {
     format!("\\[\n{INDENT}{}\n\\]", hanging(tex.trim(), INDENT))
 }
 
-/// `text` with `indent` before every line after its first, blank lines left empty.
+/// `text` with `indent` before every line after its first, blank lines left empty. Lines of verbatim text, and the
+/// line that ends it, are left as they are, since spaces before them would be set as part of that text.
 pub(crate) fn hanging(text: &str, indent: &str) -> String {
+    let mut literal: Option<String> = None;
     let lines = text.split('\n').enumerate().map(|(index, line)| {
-        if index == 0 || line.is_empty() {
+        let kept = index == 0 || line.is_empty() || literal.is_some();
+        let (from, end) = match literal.take() {
+            Some(end) => (0, Some(end)),
+            None => match verbatim_begun(line) {
+                Some((name, after)) => (after, Some(format!("\\end{{{name}}}"))),
+                None => (0, None),
+            },
+        };
+        literal = end.filter(|end| !line[from..].contains(end.as_str()));
+        if kept {
             line.to_owned()
         } else {
             format!("{indent}{line}")
@@ -170,11 +289,30 @@ pub(crate) fn hanging(text: &str, indent: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// The verbatim environment a line begins, and where in the line its text starts.
+fn verbatim_begun(line: &str) -> Option<(&str, usize)> {
+    let begins = line.match_indices("\\begin{").filter_map(|(at, begin)| {
+        let name = at + begin.len();
+        let length = line[name..].find('}')?;
+        Some((&line[name..name + length], name + length + 1))
+    });
+    let mut verbatim = begins.filter(|(name, _)| CATALOG.verbatim_environments.contains(*name));
+    verbatim.next()
+}
+
+const LINE_BREAK: &str = "\\\\\n";
+
 fn inlines(inlines: &[Inline], w: &Writer) -> String {
-    inlines
-        .iter()
-        .map(|inline| self::inline(inline, w))
-        .collect()
+    let mut written = String::new();
+    for inline in inlines {
+        let next = self::inline(inline, w);
+        // `\\` would take a `*` or a `[` after it, even on the next line, as its own.
+        if written.ends_with(LINE_BREAK) && next.trim_start().starts_with(['*', '[']) {
+            written.insert_str(written.len() - 1, "{}");
+        }
+        written.push_str(&next);
+    }
+    written
 }
 
 fn inline(inline: &Inline, w: &Writer) -> String {
@@ -194,13 +332,13 @@ fn inline(inline: &Inline, w: &Writer) -> String {
                 _ => command(&format!("href{{{}}}", escaped_url(url)), inlines),
             }
         }
-        Inline::Footnote(blocks) => format!("\\footnote{{{}}}", self::blocks(blocks, w)),
+        Inline::Footnote(blocks) => w.footnote(blocks),
         Inline::Math(tex) => {
             w.uses.maths.set(true);
             format!("${tex}$")
         }
         Inline::DisplayMath(tex) => format!("\n{}\n", display(tex, w)),
-        Inline::LineBreak => "\\\\\n".to_owned(),
+        Inline::LineBreak => LINE_BREAK.to_owned(),
         Inline::Cite(keys) => {
             w.uses.citations.set(true);
             format!("\\cite{{{}}}", keys.join(","))

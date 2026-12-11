@@ -141,7 +141,7 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
   and without comments, the last build's `.bbl` beside it, and only the files it uses, the figures keeping their
   paths. What `\import` brings in is left as it is, with a warning. For an anonymous submission it lists, by file and
   line, what gives the authors away: names, `\thanks`, affiliations and addresses, acknowledgements, the PDF's author
-  field and a home folder's name.
+  field and a home folder's name, the last two also in the `.bbl` and in the text files that go as they are.
 - Limits: a word or page limit set per project, shown beside the word count with what is over.
 - A tagged, accessible PDF: a switch that turns on LaTeX's own tagging (`\DocumentMetadata`), with a list of the
   loaded packages that don't support it and of figures without alternative text. TeXLocal turns tagging on and

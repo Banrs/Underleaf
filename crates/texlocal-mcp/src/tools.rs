@@ -530,7 +530,7 @@ pub(crate) fn list() -> Vec<Tool> {
              OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes \
              `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to \
              `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; \
-             read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using \
+             read `main.tex` and compile to check the rest. Needs Pandoc 3.1.6 or later, which the person using \
              TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         ),
         tool::<OnProject>(
@@ -715,8 +715,9 @@ pub(crate) fn list() -> Vec<Tool> {
             Does::Adds,
             "Adds the references of another reference manager's library to the project's bibliography: a BibTeX \
              file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs \
-             Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a \
-             key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
+             Pandoc 3.1.6 or later. Entries the bibliography has already, by DOI, by title and year, or by their fields \
+             when they have neither, are left out, and a key it uses already, in any case, gets a letter added. The \
+             answer gives the keys to cite the new entries by.",
         ),
         tool::<Move>(
             "move",
@@ -845,7 +846,7 @@ pub(crate) fn list() -> Vec<Tool> {
             "Saves the open documents, then converts the project to a new Word file through Pandoc, with its \
              citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom \
              macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs \
-             Pandoc 3 or later, which the person using TeXLocal can install from it.",
+             Pandoc 3.1.6 or later, which the person using TeXLocal can install from it.",
         ),
         tool::<ExportSubmission>(
             "export_submission",
@@ -856,7 +857,7 @@ pub(crate) fn list() -> Vec<Tool> {
              `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so \
              that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the \
              authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written \
-             either way.",
+             either way. A finding in the `.bbl` names the zip's file, which the build writes from the bibliography.",
         ),
         tool::<ChangesPdf>(
             "changes_pdf",

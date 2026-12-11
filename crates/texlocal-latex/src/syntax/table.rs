@@ -137,9 +137,11 @@ fn numeric(cell: &str) -> bool {
         && exponent.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Cells joined by `&`, an empty one leaving no doubled space.
+/// Cells joined by `&`, an empty one leaving no doubled space. A row that starts with `[` or `*` has `{}` before it,
+/// or the `\\` or rule before it would take that as its own argument.
 fn line(row: &[String], width: usize) -> String {
-    let mut line = String::new();
+    let starts = |c| row.first().is_some_and(|cell| cell.starts_with(c));
+    let mut line = String::from(if starts(['[', '*']) { "{}" } else { "" });
     for column in 0..width {
         if column > 0 {
             line.push_str("& ");

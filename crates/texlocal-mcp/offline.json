@@ -149,7 +149,7 @@
       },
       {
         "name": "import_document",
-        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
+        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. Needs Pandoc 3.1.6 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -1162,7 +1162,7 @@
       },
       {
         "name": "import_references",
-        "description": "Adds the references of another reference manager's library to the project's bibliography: a BibTeX file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
+        "description": "Adds the references of another reference manager's library to the project's bibliography: a BibTeX file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs Pandoc 3.1.6 or later. Entries the bibliography has already, by DOI, by title and year, or by their fields when they have neither, are left out, and a key it uses already, in any case, gets a letter added. The answer gives the keys to cite the new entries by.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -1849,7 +1849,7 @@
       },
       {
         "name": "export_docx",
-        "description": "Saves the open documents, then converts the project to a new Word file through Pandoc, with its citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        "description": "Saves the open documents, then converts the project to a new Word file through Pandoc, with its citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs Pandoc 3.1.6 or later, which the person using TeXLocal can install from it.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -1880,7 +1880,7 @@
       },
       {
         "name": "export_submission",
-        "description": "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main file with what it inputs and includes written into it and its comments taken out, the last build's `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written either way.",
+        "description": "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main file with what it inputs and includes written into it and its comments taken out, the last build's `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written either way. A finding in the `.bbl` names the zip's file, which the build writes from the bibliography.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [

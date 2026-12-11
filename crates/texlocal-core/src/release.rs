@@ -1,5 +1,5 @@
 //! A program's latest release on GitHub: its download for this computer, fetched with curl over HTTPS, checked against
-//! the digest GitHub gives where its API is asked, and unpacked with tar, which reads a zip on a Mac.
+//! the digest GitHub's API gives for it, and unpacked with tar, which reads a zip on a Mac.
 
 use std::path::Path;
 
@@ -68,10 +68,16 @@ pub(crate) async fn unpack(
         .ok_or_else(|| CoreError::internal(messages::no_download(program)))?;
     let archive = into.join("download");
     fetch(processes, program, url, &archive, path_env).await?;
-    if crate::sha256(&std::fs::read(&archive)?) != digest {
+    check(program, &archive, digest)?;
+    extract(processes, program, &archive, into, path_env).await
+}
+
+/// Refuses a download that isn't the file its SHA-256 says.
+fn check(program: &str, archive: &Path, digest: &str) -> Result<(), CoreError> {
+    if crate::sha256(&std::fs::read(archive)?) != digest {
         return Err(CoreError::internal(messages::download_mismatch(program)));
     }
-    extract(processes, program, &archive, into, path_env).await
+    Ok(())
 }
 
 pub(crate) async fn extract(
@@ -92,31 +98,7 @@ pub(crate) async fn extract(
     }
 }
 
-/// The tag of a repository's latest release, from where GitHub's `releases/latest` page redirects, without its API,
-/// which allows a computer 60 calls an hour.
-pub(crate) async fn latest_tag(
-    processes: &Processes,
-    program: &str,
-    repository: &str,
-    path_env: &str,
-) -> Result<String, CoreError> {
-    let mut curl = curl(&format!("{repository}/releases/latest"), path_env);
-    curl.args(["--head", "--output", "/dev/null"]);
-    curl.args(["--write-out", "%{url_effective}\n"]);
-    let redirected = fetched(processes, program, curl).await?;
-    tag(&redirected).ok_or_else(|| CoreError::internal(messages::no_download(program)))
-}
-
-/// The tag a release page's URL ends in, if it is only letters, digits, dots and dashes.
-fn tag(url: &str) -> Option<String> {
-    let (_, tag) = url.lines().next()?.trim().rsplit_once("/releases/tag/")?;
-    let plain = tag
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
-    (plain && !tag.is_empty()).then(|| tag.to_owned())
-}
-
-pub(crate) async fn fetch(
+async fn fetch(
     processes: &Processes,
     program: &str,
     url: &str,
@@ -136,6 +118,9 @@ async fn fetched(processes: &Processes, program: &str, curl: Command) -> Result<
             program,
         ))),
         (28, ..) => Err(CoreError::unavailable(messages::download_stalled(program))),
+        (_, out, _) if turned_away(&out) => Err(CoreError::unavailable(
+            messages::github_turned_away(program),
+        )),
         (_, out, _) => {
             // curl's own lines, without what it was asked to write.
             let curl: Vec<&str> = out
@@ -148,6 +133,17 @@ async fn fetched(processes: &Processes, program: &str, curl: Command) -> Result<
             )))
         }
     }
+}
+
+/// Whether curl said the answer was 403 or 429, which GitHub's documentation gives as its API's answers to a network
+/// that has asked more often than it allows one without an account, 60 times an hour. What curl ended with isn't asked,
+/// since curl 8.5.0 ends with 22 after saying so and macOS 26's with 56.
+fn turned_away(out: &str) -> bool {
+    let mut answers = out.lines().filter_map(|line| {
+        let (_, said) = line.strip_prefix("curl: (")?.split_once(") ")?;
+        said.strip_prefix("The requested URL returned error: ")
+    });
+    answers.any(|answer| matches!(answer, "403" | "429"))
 }
 
 fn curl(url: &str, path_env: &str) -> Command {
@@ -168,18 +164,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_latest_tag_is_read_from_the_release_page_github_redirects_to() {
-        let page = "https://github.com/jgm/pandoc/releases/tag/3.8.3";
-        assert_eq!(tag(page).as_deref(), Some("3.8.3"));
-        assert_eq!(
-            tag(&format!("{page}\ncurl: said more")).as_deref(),
-            Some("3.8.3")
-        );
-        assert_eq!(tag("https://github.com/jgm/pandoc/releases/latest"), None);
-        assert_eq!(tag("https://github.com/jgm/pandoc/releases/tag/"), None);
-        assert_eq!(
-            tag("https://github.com/jgm/pandoc/releases/tag/3.8?x=/y"),
-            None
-        );
+    fn a_download_is_refused_unless_it_is_the_file_its_digest_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("download");
+        std::fs::write(&archive, "abc").unwrap();
+        // The SHA-256 of `abc` in FIPS 180-2.
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        check("Pandoc", &archive, digest).unwrap();
+        std::fs::write(&archive, "abd").unwrap();
+        let refused = check("Pandoc", &archive, digest).unwrap_err();
+        assert_eq!(refused.message.id, "download_mismatch");
+    }
+
+    #[test]
+    fn an_answer_of_403_or_429_is_told_apart_from_curls_other_failures() {
+        assert!(turned_away(
+            "curl: (22) The requested URL returned error: 403"
+        ));
+        assert!(turned_away(
+            "curl: (56) The requested URL returned error: 403"
+        ));
+        assert!(turned_away(
+            "{}\ncurl: (22) The requested URL returned error: 429"
+        ));
+        assert!(!turned_away(
+            "curl: (22) The requested URL returned error: 404"
+        ));
+        assert!(!turned_away("curl: (35) error: 403"));
     }
 }

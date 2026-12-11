@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use texlocal_latex::submission::{anonymity, flattened, used_files, without_comments};
+use texlocal_latex::submission::{
+    anonymity, anonymity_as_is, flattened, used_files, without_comments,
+};
 
 fn project(files: &[(&str, &str)]) -> HashMap<String, String> {
     let files = files
@@ -140,6 +142,23 @@ fn what_gives_an_anonymous_submission_away_is_found_on_its_line() {
             (10, "home_folder"),
         ]
     );
+}
+
+#[test]
+fn a_file_taken_as_it_is_is_read_for_a_pdf_author_and_a_home_folder_in_its_comments_too() {
+    let package = "\\def\\thanks{\\protect\\thanks@warning}\n\\newcommand{\\email}[1]{\\texttt{#1}}\n\
+        % Kept in /home/ada/texmf/tex/latex/macros.sty\n\\hypersetup{pdfauthor={Ada Lovelace}}\n";
+    let found = |text| -> Vec<(u32, &str)> {
+        let found = anonymity_as_is(text).into_iter();
+        found
+            .map(|finding| (finding.line, finding.message.id))
+            .collect()
+    };
+    assert_eq!(found(package), [(3, "home_folder"), (4, "pdf_author")]);
+    let bib = "@article{lovelace1843,\n  author = {Ada Lovelace},\n  \
+        file = {C:\\Users\\ada\\Zotero\\storage\\notes.pdf}\n}\n";
+    assert_eq!(found(bib), [(3, "home_folder")]);
+    assert_eq!(found("@book{knuth1984, author = {Donald Knuth}}\n"), []);
 }
 
 #[test]

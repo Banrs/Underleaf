@@ -1159,7 +1159,14 @@ async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
     let said = std::process::Command::new("pandoc")
         .arg("--version")
         .output();
-    if !said.is_ok_and(|said| said.stdout.starts_with(b"pandoc 3")) {
+    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+    // The oldest Pandoc that is run is 3.1.6.
+    let found = said.is_ok_and(|said| {
+        let version = said.split_whitespace().nth(1).unwrap_or_default();
+        let parts = version.split('.').map_while(|part| part.parse().ok());
+        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
+    });
+    if !found {
         assert_eq!(
             refused(&rig, "AgentImportReferences", asked).await,
             ErrorKind::NotFound

@@ -215,6 +215,13 @@ impl Scanner {
         self.stack.iter()
     }
 
+    /// Steps over the character at `i` as the text a backslash before it makes of it.
+    pub(super) fn pass_escaped(&mut self) {
+        self.i += 1;
+        (self.last_command, self.text_argument) = (None, false);
+        self.reach = self.reach.max(self.i + 1);
+    }
+
     pub(crate) fn run(
         &mut self,
         src: &[u16],

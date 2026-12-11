@@ -164,7 +164,7 @@ nothing, until the agent passes `conflict` (`replace`, with a version before it,
 `import_document` takes a full path, and makes a new project in the library as the app's Open does: Pandoc reads the
 document in its sandbox, never with a filter, so the document can't run code or reach other files. `export_docx`
 follows `export_zip`'s rules for its destination, ending in `.docx`, and saves the open documents first. Both need
-Pandoc 3 or later; when it is missing they say so, and installing it is for the person, from the app.
+Pandoc 3.1.6 or later; when it is missing or older they say so, and installing it is for the person, from the app.
 `export_submission` and `changes_pdf` follow the same rules, ending in `.zip` and `.pdf`. `changes_pdf` builds the
 marked-up copy as the project is built, with shell escape only if the person turned it on; when latexdiff is missing
 its answer offers the install fix for `apply_fix`.
@@ -214,12 +214,12 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   `edit_file` with a version before them, and an `edit_file` whose text is found more than once is refused; a move or
   new folder through a link out of the project, a write to `.git/config` and a `settings` call naming shell escape are
   refused. `projects`, `open_project` and `new_project` list, open and make projects, refusing a zip, with the test's
-  app answering `agentOpen` by opening the project. Where Pandoc 3 is installed, `import_document` makes a project of
-  an HTML file and lists the image it left out, and `export_docx` writes a Word file once. An agent adds a comment,
-  lists it, replies to it and resolves it, with a version before, leaving the file as it was. `tidy_bibliography`
-  finds a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the citation naming
-  the entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a page as
-  an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
+  app answering `agentOpen` by opening the project. Where Pandoc 3.1.6 or later is installed, `import_document` makes a
+  project of an HTML file and lists the image it left out, and `export_docx` writes a Word file once. An agent adds a
+  comment, lists it, replies to it and resolves it, with a version before, leaving the file as it was.
+  `tidy_bibliography` finds a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the
+  citation naming the entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and
+  see a page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
 - `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
   own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
   review.

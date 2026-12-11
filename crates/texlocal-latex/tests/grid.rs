@@ -259,6 +259,42 @@ fn tabularx_array_and_repeated_columns_read_too() {
 }
 
 #[test]
+fn repeated_columns_that_would_write_out_too_long_are_refused_before_they_are_written() {
+    let table = |spec: &str| format!("\\begin{{tabular}}{{{spec}}}\na & b \\\\\n\\end{{tabular}}");
+    let nested = |levels: usize, inner: &str| {
+        let mut spec = inner.to_owned();
+        for _ in 0..levels {
+            spec = format!("*{{2}}{{{spec}}}");
+        }
+        spec
+    };
+    for spec in [
+        "*{1000000000000000}{c}".to_owned(),
+        "*{18446744073709551615}{cc}".to_owned(),
+        // Each level alone writes out little, and together they double sixty times.
+        nested(60, "c"),
+        nested(60, "*{0}{c}"),
+        "l*{500}{c}*{500}{c}".to_owned(),
+    ] {
+        assert_eq!(refusal(&table(&spec)), "table_columns_unread", "{spec}");
+    }
+    assert_eq!(
+        grid(&table("*{2}{*{2}{l}}"))["columns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        grid(&table("*{0}{c}l*{1}{r}"))["columns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn a_table_the_grid_cant_fully_read_is_refused_with_the_reason() {
     let table =
         |spec: &str, body: &str| format!("\\begin{{tabular}}{{{spec}}}\n{body}\n\\end{{tabular}}");
@@ -332,6 +368,60 @@ fn setting_a_cell_changes_only_its_text() {
         called(&typing, "SetTableCell", args).0["selections"][0],
         caret(after as u32)
     );
+}
+
+#[test]
+fn text_set_in_a_cell_is_escaped_or_refused_where_it_would_reach_past_the_cell() {
+    let set = |text: &str| {
+        let args = json!({ "row": 1, "cell": 1, "text": text });
+        edited(RULED, "SetTableCell", args)
+    };
+    let written = |text: &str| RULED.replace("36", text);
+    assert_eq!(set("50% & more"), written(r"50\% \& more"));
+    assert_eq!(set(r"\textbf{5%}"), written(r"\textbf{5\%}"));
+    assert_eq!(set("% % 100%"), written(r"\% \% 100\%"));
+    assert_eq!(set("a % one\nb%"), written("a % one\nb\\%"));
+    for kept in [
+        r"5\% of R\&D",
+        r"\url{a.org/x%20y} \href{b.org/%7Ec}{c}",
+        r"\verb|50% & \\|",
+        r"\shortstack{a \\ b} $\begin{array}{c} 1 & 2 \\ 3 & 4 \end{array}$",
+    ] {
+        assert_eq!(set(kept), written(kept));
+        let cells = cells(&set(kept));
+        assert_eq!(cells[1], ["Ada", kept, "London"]);
+        assert_eq!(cells.len(), 3);
+    }
+    let wrapped = "\\begin{tabular}{ll}\nTea % hot\n  & 3 \\\\\nMilk & 1\n\\end{tabular}";
+    let set = |row: u32, text: &str| {
+        let args = json!({ "row": row, "cell": row, "text": text });
+        edited(wrapped, "SetTableCell", args)
+    };
+    assert_eq!(set(0, "Coffee % hot"), wrapped.replace("Tea", "Coffee"));
+    assert_eq!(set(1, "2 % or so"), wrapped.replace("& 1", "& 2 % or so"));
+    let refused = |text: &str| {
+        let (table, at) = placed(RULED);
+        let args = json!({ "selection": caret(at), "row": 1, "cell": 1, "text": text });
+        let refused = Source::call(&mut SourceDocument::new(&table), "SetTableCell", args);
+        refused.unwrap_err().id
+    };
+    for text in [r"a \\ b", r"36 \\", r"\\[2pt] \hline"] {
+        assert_eq!(refused(text), "table_cell_ends_row", "{text}");
+    }
+    for text in [
+        "{",
+        "a}",
+        "$5",
+        r"\(x",
+        r"\begin{center}",
+        r"\end{tabular}",
+        r"{\end{tabular}}",
+        r"\verb|a",
+        r"\begin{verbatim}",
+        "a\\",
+    ] {
+        assert_eq!(refused(text), "table_cell_unbalanced", "{text}");
+    }
 }
 
 #[test]

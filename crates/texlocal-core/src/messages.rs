@@ -162,11 +162,12 @@ texlocal_latex::messages! {
     download_mismatch(program) = "{program}'s download wasn't what GitHub says it is. Try again.";
     unpack_failed(program, output) = "{program} couldn't be unpacked:\n{output}";
     github_unreachable(program) = "GitHub, where {program} comes from, can't be reached. Check the internet connection, then try again.";
+    github_turned_away(program) = "GitHub, where {program} comes from, turned the request away, as it does for the rest of an hour once a network has asked it too often. Try again later.";
     download_stalled(program) = "{program}'s download stalled, and was stopped. Try again later.";
     download_failed(program, output) = "{program} couldn't be downloaded:\n{output}";
     no_tinytex_tlmgr = "TinyTeX's package manager, tlmgr, wasn't found.";
-    no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, which isn't installed. TeXLocal can install it.";
-    old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";
+    no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3.1.6 or later, which isn't installed. TeXLocal can install it.";
+    old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3.1.6 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";
     pandoc_timed_out = "Pandoc took over two minutes, and was stopped.";
     pandoc_failed(output) = "Pandoc couldn't convert it:\n{output}";
     not_a_document(name) = "“{name}” isn’t a kind of document Pandoc reads, so it can’t be imported.";
@@ -193,6 +194,7 @@ texlocal_latex::messages! {
     no_git = "Git isn’t installed. On a Mac it comes with Xcode’s command line tools: run xcode-select --install in Terminal, then try again.";
     no_repository = "The project isn’t in a Git repository.";
     git_runs_a_program(key) = "This repository’s own settings set “{key}”, which names a program for Git to run. TeXLocal doesn’t run a repository’s programs, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
+    git_changes_connection(key) = "This repository’s own settings set “{key}”, which changes how Git connects: by which transport, through which machine, or how it checks the server that answers. TeXLocal takes that only from your own settings, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
     git_not_for_agents = "An agent has its own shell and Git, so TeXLocal’s Git is only for the person using it.";
     git_timed_out = "Git took over five minutes, and was stopped.";
     git_failed(output) = "Git couldn’t do it:\n{output}";

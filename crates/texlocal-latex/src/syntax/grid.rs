@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::edit::{Change, map_selections};
-use super::scan::{Group, Scanner, Visit, braced, tex_space};
+use super::scan::{Group, Scanner, Visit, blank_line, braced, tex_space};
 use super::{
     NEWLINE, SourceDocument, TextEdit, TextRange, clamp, escaped, is, letter, span, splice,
 };
@@ -21,6 +21,9 @@ const ENVIRONMENTS: [&str; 5] = ["tabular", "tabular*", "tabularx", "array", "lo
 /// Commands that make rows, or mark a longtable's head and foot, which the grid can't see.
 const MAKING_ROWS: &str = "input include csvreader DTLforeach foreach pgfplotstabletypeset caption endhead \
                            endfirsthead endfoot endlastfoot";
+
+/// How long the copies a column spec's `*{n}{…}` stand for may be in all, in UTF-16 units.
+const WRITTEN_OUT: usize = 1000;
 
 static RULE_COLUMNS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -158,13 +161,13 @@ impl SourceDocument {
     pub(crate) fn edit_table(
         &mut self,
         selection: TextRange,
-        edit: impl FnOnce(&Table) -> Option<Rewrite>,
+        edit: impl FnOnce(&Table) -> Result<Option<Rewrite>, Message>,
     ) -> Result<Option<Change>, Message> {
         let Some(found) = self.table_at(selection) else {
             return Ok(None);
         };
         let table = found.table?;
-        let Some((mut rewrites, selected)) = edit(&table) else {
+        let Some((mut rewrites, selected)) = edit(&table)? else {
             return Ok(None);
         };
         rewrites.retain(|(range, text)| table.string(range) != *text);
@@ -476,9 +479,11 @@ fn arguments_end(units: &[u16], mut end: usize, arguments: &str) -> usize {
 }
 
 /// The columns of a spec: `l`, `c`, `r`, `p{…}`, `m{…}`, `b{…}` and `X`, with `|`, `@{…}` and `!{…}` between them,
-/// `>{…}` before and `<{…}` after one, and `*{n}{…}` as n copies.
+/// `>{…}` before and `<{…}` after one, and `*{n}{…}` as n copies. A spec whose `*`s would write out longer than
+/// `WRITTEN_OUT` between them isn't read.
 fn columns(spec: &[u16]) -> Option<Spec> {
     let mut text = spec.to_vec();
+    let mut left = WRITTEN_OUT;
     while let Some(star) = text.iter().position(|&u| is(u, '*')) {
         let count = past_group(&text, star + 1)?;
         let n: usize = String::from_utf16_lossy(&text[star + 2..count - 1])
@@ -486,8 +491,12 @@ fn columns(spec: &[u16]) -> Option<Spec> {
             .parse()
             .ok()?;
         let end = past_group(&text, count)?;
-        let copies = text[count + 1..end - 1].repeat(n);
-        (copies.len() < 1000).then_some(())?;
+        let copied = count + 1..end - 1;
+        // Counted before a copy is made, and over every `*`, as one inside another multiplies what it writes. One
+        // that writes nothing counts too, or enough of them nested would never be done.
+        let written = n.checked_mul(copied.len())?.max(1);
+        left = left.checked_sub(written).filter(|&left| left > 0)?;
+        let copies = text[copied].repeat(n);
         text.splice(star..end, copies);
     }
     let (mut columns, mut cores, mut prefix): (Vec<Range<usize>>, Vec<_>, _) =
@@ -762,12 +771,33 @@ impl Table<'_> {
         }
     }
 
-    /// A cell's text set to `text`, an `&` in it that isn't escaped escaped. Text in a cell that was or becomes empty
-    /// gets the spaces the table puts around a cell; in an aligned column the column is padded again.
-    pub(crate) fn set_cell(&self, row: usize, cell: usize, text: &str) -> Option<Rewrite> {
-        let r = self.rows.get(row)?;
-        let c = r.cells.get(cell)?;
-        let text = ampersands_escaped(text);
+    /// A cell's text set to `text` as `contained` writes it, or refused as it refuses it. Text in a cell that was or
+    /// becomes empty gets the spaces the table puts around a cell; in an aligned column the column is padded again.
+    pub(crate) fn set_cell(
+        &self,
+        row: usize,
+        cell: usize,
+        text: &str,
+    ) -> Result<Option<Rewrite>, Message> {
+        let found = self
+            .rows
+            .get(row)
+            .and_then(|r| Some((r, r.cells.get(cell)?)));
+        let Some((r, c)) = found else {
+            return Ok(None);
+        };
+        let line = &self.units[c.text.end..self.line_end_from(c.text.end)];
+        let text = contained(text, if blank_line(line) { '\n' } else { '&' })?;
+        Ok(self.cell_set(r, cell, text))
+    }
+
+    fn line_end_from(&self, at: usize) -> usize {
+        let line = self.units[at..].iter().position(|&u| u == NEWLINE);
+        line.map_or(self.units.len(), |line| at + line)
+    }
+
+    fn cell_set(&self, r: &Row, cell: usize, text: String) -> Option<Rewrite> {
+        let c = &r.cells[cell];
         let column = r.cells[..cell].iter().map(|c| c.columns).sum();
         let aligned = self
             .aligned(column)
@@ -991,17 +1021,56 @@ impl Table<'_> {
     }
 }
 
-/// `text` with each `&` that would end a cell escaped.
-fn ampersands_escaped(text: &str) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let (mut scanner, mut escaped) = (Scanner::default(), Vec::with_capacity(units.len()));
-    while scanner.i < units.len() {
-        let at = scanner.i;
-        scanner.run(&units, at + 1, &[], &mut ());
-        if is(units[at], '&') && scanner.groups().next().is_none() {
-            escaped.push(u16::from(b'\\'));
-        }
-        escaped.extend_from_slice(&units[at..scanner.i.min(units.len())]);
+/// What the scanner read of one token of the text for a cell.
+#[derive(Default)]
+struct Token {
+    comment: bool,
+    closed: bool,
+}
+
+impl Visit for Token {
+    fn comment(&mut self, _from: usize, _to: usize) {
+        self.comment = true;
     }
-    String::from_utf16_lossy(&escaped)
+
+    fn closed(&mut self, _group: &Group, _close: Range<usize>) {
+        self.closed = true;
+    }
+}
+
+/// `text` as one cell holds it, when `follows` comes after it on its line: an `&` that would end the cell is escaped,
+/// and so is a `%` whose comment would take in what follows. Text that would end the row is refused, and so is text
+/// that isn't whole without what is around it: a group it opens and doesn't close or closes and didn't open, or a
+/// last command that would read on past it.
+fn contained(text: &str, follows: char) -> Result<String, Message> {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let length = units.len();
+    units.push(follows as u16);
+    let (mut scanner, mut written) = (Scanner::default(), Vec::with_capacity(length));
+    while scanner.i < length {
+        let (at, before, mut token) = (scanner.i, scanner.clone(), Token::default());
+        scanner.run(&units, at + 1, &[], &mut token);
+        let (u, top) = (units[at], before.groups().next().is_none());
+        if scanner.i > length && token.comment {
+            scanner = before;
+            scanner.pass_escaped();
+            written.extend([u16::from(b'\\'), u]);
+            continue;
+        }
+        let ended = control_word(&units, at).as_deref() == Some("end") && scanner.i > at + 4;
+        if scanner.i > length || (is(u, '}') || ended) && !token.closed {
+            return Err(messages::table_cell_unbalanced());
+        }
+        if top && is(u, '\\') && is(units[at + 1], '\\') {
+            return Err(messages::table_cell_ends_row());
+        }
+        if top && is(u, '&') {
+            written.push(u16::from(b'\\'));
+        }
+        written.extend_from_slice(&units[at..scanner.i]);
+    }
+    if scanner.groups().next().is_some() {
+        return Err(messages::table_cell_unbalanced());
+    }
+    Ok(String::from_utf16_lossy(&written))
 }

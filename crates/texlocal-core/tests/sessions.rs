@@ -1277,6 +1277,49 @@ async fn a_submission_holds_the_flattened_main_file_without_comments_its_bbl_and
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_anonymous_submission_lists_what_its_bbl_and_the_text_files_it_takes_as_they_are_give_away()
+ {
+    let main = "\\documentclass{article}\n\\usepackage{macros}\n\\begin{document}\n\\includegraphics{plot}\n\
+                \\bibliography{refs}\n\\end{document}\n";
+    let rig = Rig::open(&[
+        ("main.tex", main),
+        (
+            "macros.sty",
+            "\\def\\thanks{}\n% \\hypersetup{pdfauthor={Ada Lovelace}}\n",
+        ),
+        ("plot.pdf", "/home/ada/plot.pdf"),
+        (
+            "refs.bib",
+            "@misc{notes,\n  file = {/Users/ada/Zotero/notes.pdf}\n}\n",
+        ),
+        ("build/main.bbl", "\\verb /home/ada/Zotero/notes.pdf\n"),
+    ])
+    .await;
+    let dest = rig.library.path("submission.zip");
+    let exported = rig.call(
+        "ExportSubmission",
+        json!({ "dest": dest, "anonymous": true }),
+    );
+    let found: Vec<(&str, u64, &str)> = (exported["findings"].as_array().unwrap().iter())
+        .map(|finding| {
+            (
+                finding["file"].as_str().unwrap(),
+                finding["line"].as_u64().unwrap(),
+                finding["message"]["id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("macros.sty", 2, "pdf_author"),
+            ("refs.bib", 2, "home_folder"),
+            ("main.bbl", 1, "home_folder"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ui_state_is_written_to_the_state_folder_before_the_close_and_never_to_the_library() {
     let rig = project().await;
     let settings = rig.root().join(".texlocal.json");
@@ -2411,11 +2454,22 @@ async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_e
             "{bib}\n@article{{LIGO2016,\n  title = {{Observation of Gravitational Waves}},\n  year = {{2016}}\n}}\n"
         )
     );
+    let with_both = rig.read("refs.bib");
     rig.library.service.ask_zotero_at(zotero(zotero_alone));
-    let added = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
-    assert_eq!(added["key"], "knuth1984texbook");
+    let had = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
+    assert_eq!(had["key"], "knuth");
+    assert_eq!(rig.read("refs.bib"), with_both);
     let missing = rig.reply(rig.send(SESSION, "AddReference", json!({ "id": "zotero:ZZZZZZZZ" })));
     assert_eq!(missing.unwrap_err().kind, ErrorKind::NotFound);
+
+    let port = zotero(zotero_alone);
+    let files = [("main.tex", "\\bibliography{refs}\n"), ("refs.bib", "")];
+    let rig = Rig::open_with(&files, |library| {
+        library.service.ask_zotero_at(port);
+    })
+    .await;
+    let added = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
+    assert_eq!(added["key"], "knuth1984texbook");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2581,4 +2635,52 @@ async fn importing_a_library_adds_its_new_references_with_a_version_before() {
     );
     let versions = rig.call("ListVersions", json!({}));
     assert_eq!(versions[0]["reason"], "importReferences");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_imported_again_adds_nothing_and_a_key_taken_in_another_case_gets_a_letter() {
+    let rig = Rig::open(&[
+        ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),
+        ("refs.bib", "@book{smith2000, title = {One}}\n"),
+    ])
+    .await;
+    rig.open_document("main.tex");
+    rig.section("outline", |o| !o.is_null());
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("library.bib");
+    fs::write(
+        &library,
+        "@book{Smith2000, title = {Two}}\n@misc{site, howpublished = {Online}}\n",
+    )
+    .unwrap();
+    let imported = rig.call("ImportReferences", json!({ "path": library }));
+    assert_eq!(imported["added"], json!(["Smith2000a", "site"]));
+    let bib = rig.read("refs.bib");
+    let again = rig.call("ImportReferences", json!({ "path": library }));
+    assert_eq!(
+        (again["added"].clone(), again["edits"].is_null()),
+        (json!([]), true)
+    );
+    assert_eq!(rig.read("refs.bib"), bib);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetched_citation_with_no_identifier_is_added_once() {
+    let rig = Rig::open(&[
+        ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),
+        ("refs.bib", ""),
+    ])
+    .await;
+    rig.open_document("main.tex");
+    rig.section("outline", |o| !o.is_null());
+    let fetched = "@misc{item, author={Ada Lovelace}, title={Notes}, year={1843}}";
+    let added = rig.call("AddCitation", json!({ "entry": fetched }));
+    assert_eq!(added["key"], "lovelace1843notes");
+    let bib = rig.read("refs.bib");
+    let again = rig.call("AddCitation", json!({ "entry": fetched }));
+    assert_eq!(
+        (again["key"].as_str(), again["edits"].is_null()),
+        (Some("lovelace1843notes"), true)
+    );
+    assert_eq!(rig.read("refs.bib"), bib);
 }
