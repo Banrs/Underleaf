@@ -112,6 +112,22 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   group or environment open, saying why: show that beside the cell. The grid's look over the source, and how it opens
   and closes, are pictures to agree on screen first. Try it on tables from real papers: booktabs, ruled, spanned,
   `tabularx` and `longtable`.
+- Templates (roadmap step 4, built). The Home window's grid shows the four templates `PagePreview` draws
+  (`ProjectTemplate.previewed`); the other thirteen are only in the New Project sheet's Template picker, a flat list
+  of seventeen, and `PagePreview` draws nothing for them. A gallery for them is a picture to agree: where it opens
+  from, what stands for a template (a drawing like the four, or the first page of its PDF), how the kinds are grouped
+  (documents, presentations, the poster, the CV and letter, publishers' papers, the tour), and whether the picker
+  stays. Then try each template on the Mac, with MacTeX and with the TinyTeX TeXLocal installs: create it, compile,
+  read the PDF. An offer to install covers a missing `.sty` or `.cls`, so on TinyTeX expect one offer for a
+  publisher's class and one for each package it loads (ACM's loads the most), and none for the APA template's `biber`
+  and `biblatex-apa`. Each template built with pdfLaTeX, XeLaTeX and LuaLaTeX on TeX Live 2023 in the container, so
+  try Settings' engine for new projects on each; with the last two, IEEE warned four times that Times has no shape
+  in that encoding and still set Times. ACM warned that `\balance` was called in the second column, and named each
+  of libertine, inconsolata and newtx that wasn't installed.
+- The first-project tour (roadmap step 4, built) is the picker's last entry, First Project Tour. Where a newcomer
+  meets it is a picture to agree: the Home window while the library is empty, the first launch, or a Help menu item.
+  Work through it on the Mac, doing each "Try it": every menu item and shortcut it names is in the app's menus as
+  written, the broken brace is reported on its line, and the PDF follows each edit with Compile Automatically on.
 - Git (roadmap step 5, core built). The core answers `GitStatus` with a `GitState`: whether the project is in a
   repository (`inside` names a larger one it is in), the branch, upstream, `ahead` and `behind`, each changed file's
   staged and unstaged change (`from` for a rename), `merging`, and the remote's URL without credentials. `GitDiff`

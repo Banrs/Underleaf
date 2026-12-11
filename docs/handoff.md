@@ -11,7 +11,9 @@ Where the work stands, for the next session to pick up. Delete this file once it
     Pandoc found or downloaded on request; export to Word.
   - Step 3: finding a reference by title or author (Crossref, PubMed), from a paper's PDF, from a `.ris`, EndNote,
     CSL or `.bib` file, from Zotero 7's local API, and tidying a bibliography.
-  - Step 4: the grid for tables (reading a `tabular` into cells and editing it in its own style).
+  - Step 4: the grid for tables (reading a `tabular` into cells and editing it in its own style); thirteen more
+    templates, the first-project tour among them, chosen in the New Project sheet's Template picker or by
+    `new_project`. Their sources are `crates/texlocal-latex/src/templates/`.
   - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), refused to agents.
   - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings.
   - Step 8: comments written in the source, for the editor and for agents.
@@ -23,7 +25,7 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 ## Not built
 
-- Step 4: more templates, the first-project tour, the formatting bar.
+- Step 4: the formatting bar, and a gallery for the templates the Home window doesn't draw.
 - Step 6: word and page limits, the tagged PDF switch.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
@@ -36,6 +38,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
 - Pandoc's download is checked against the digest GitHub's API gives, as TinyTeX's is, and that API answers a
   network 60 times an hour: past that an install is refused until later, and the Mac job's download test checks nothing.
 - An imported document that needs characters pdfLaTeX lacks doesn't switch the project's engine.
+- A template's class and packages are offered one at a time as a build misses each `.sty` or `.cls`. The APA
+  template also needs `biber` and `biblatex-apa`, which no offer covers: on TinyTeX they are installed with `tlmgr`.
 - `CommentAsTodo` doesn't add `\usepackage{todonotes}`.
 - A submission copy leaves `\import` and `\subimport` as written, with a warning.
 - The table grid leaves most `longtable`s as source (`\endhead`, `\caption`), doesn't read `\tabularnewline`, and
@@ -58,6 +62,8 @@ next useful session is on the Mac, working down `docs/mac-round.md` one picture 
   `a_library_that_cant_be_listed…`. With TeX installed in the container, two MCP bridge tests that expect no TeX
   fail too (`an_agent_reads_the_open_project_through_the_helper`, `an_agent_on_the_stateless_protocol_reads_it_too`).
 - `cargo test -p texlocal-core --no-fail-fast`, or a unit-test failure hides every later test binary.
+- `a_project_made_from_each_template_builds_as_it_is_made` builds all seventeen templates with real TeX, so the TeX
+  it runs on needs each template's class and what the class loads.
 - After a change to a request, run `cargo run -p texlocal-wire -- --write`; after a change to a tool,
   `TEXLOCAL_WRITE_OFFLINE=1 cargo test -p texlocal-mcp`.
 - Every `#[ignore]`d core test runs in the real-TeX job on a Mac with TinyTeX; a TeX Live package one needs goes in

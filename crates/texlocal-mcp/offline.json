@@ -80,7 +80,7 @@
       },
       {
         "name": "new_project",
-        "description": "Makes a project in TeXLocal's library from a template and opens it.",
+        "description": "Makes a project in TeXLocal's library from a template and opens it. A template is a document to start from: `blank`, `article`, `report` or `thesis`; slides, `presentation` or the same in another theme as `presentation_plain`, `presentation_berlin` or `presentation_berkeley`; `poster`, `cv` or `letter`; a paper in a publisher's class, `ieee`, `acm`, `springer` (LNCS), `elsevier` or `apa`; or `tour`, a first project that teaches by being edited. Each builds as it is made where the person's TeX has its class, and `compile` names a class that is missing.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -113,9 +113,74 @@
                       "const": "report"
                     },
                     {
-                      "description": "Beamer slides.",
+                      "description": "Beamer slides in the Madrid theme.",
                       "type": "string",
                       "const": "presentation"
+                    },
+                    {
+                      "description": "Widescreen Beamer slides in Beamer's default theme, with a list, steps, a figure, a table and maths.",
+                      "type": "string",
+                      "const": "presentation_plain"
+                    },
+                    {
+                      "description": "The same slides in the Berlin theme, which shows the sections along the top.",
+                      "type": "string",
+                      "const": "presentation_berlin"
+                    },
+                    {
+                      "description": "The same slides in the Berkeley theme, which lists the sections down the side.",
+                      "type": "string",
+                      "const": "presentation_berkeley"
+                    },
+                    {
+                      "description": "An A0 portrait poster in two columns of blocks, in the `tikzposter` class.",
+                      "type": "string",
+                      "const": "poster"
+                    },
+                    {
+                      "description": "A thesis in the `report` class: a title page, front matter, a file to a chapter, an appendix and a\nbibliography.",
+                      "type": "string",
+                      "const": "thesis"
+                    },
+                    {
+                      "description": "A one-page CV in the `article` class.",
+                      "type": "string",
+                      "const": "cv"
+                    },
+                    {
+                      "description": "A letter in the `letter` class.",
+                      "type": "string",
+                      "const": "letter"
+                    },
+                    {
+                      "description": "A two-column conference paper in the `IEEEtran` class.",
+                      "type": "string",
+                      "const": "ieee"
+                    },
+                    {
+                      "description": "A conference paper in the `acmart` class, in its `sigconf` format.",
+                      "type": "string",
+                      "const": "acm"
+                    },
+                    {
+                      "description": "A paper for Springer's Lecture Notes in Computer Science, in the `llncs` class.",
+                      "type": "string",
+                      "const": "springer"
+                    },
+                    {
+                      "description": "A journal manuscript in the `elsarticle` class.",
+                      "type": "string",
+                      "const": "elsevier"
+                    },
+                    {
+                      "description": "A manuscript in APA 7 style in the `apa7` class, with its reference list made by biber.",
+                      "type": "string",
+                      "const": "apa"
+                    },
+                    {
+                      "description": "A first project for a person new to LaTeX or to TeXLocal, which teaches by being edited.",
+                      "type": "string",
+                      "const": "tour"
                     }
                   ]
                 },

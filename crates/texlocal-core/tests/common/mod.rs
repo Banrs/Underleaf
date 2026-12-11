@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use texlocal_core::service::Service;
 use texlocal_core::session::{LiveEvent, LiveRun, Preview, Project, RunEnd, Sessions, Sink};
 use texlocal_core::{CoreError, ErrorKind};
+use texlocal_latex::templates::ProjectTemplate;
 
 #[derive(Debug, Deserialize)]
 pub struct Refused {
@@ -78,6 +79,17 @@ pub fn names(list: &Value, key: &str) -> Vec<String> {
         .iter()
         .map(|item| item[key].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// Every template by the name a request gives it, with its files.
+pub fn templates() -> Vec<(String, &'static [(&'static str, &'static str)])> {
+    let schema = json!(schemars::schema_for!(ProjectTemplate));
+    let named = schema["oneOf"].as_array().unwrap().iter();
+    let template = |one: &Value| {
+        let template: ProjectTemplate = serde_json::from_value(one["const"].clone()).unwrap();
+        (one["const"].as_str().unwrap().to_owned(), template.files())
+    };
+    named.map(template).collect()
 }
 
 pub fn write(root: &Path, files: &[(&str, &str)]) {

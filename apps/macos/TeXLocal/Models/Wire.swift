@@ -1880,7 +1880,7 @@ nonisolated struct ProjectSummary: SessionRequest {
 }
 
 nonisolated enum ProjectTemplate: String, Encodable, CaseIterable, Hashable, Sendable {
-    case blank, article, report, beamer
+    case blank, article, report, beamer, beamerPlain, beamerBerlin, beamerBerkeley, poster, thesis, cv, letter, ieee, acm, springer, elsevier, apa, tour
 
     var title: String {
         switch self {
@@ -1888,6 +1888,19 @@ nonisolated enum ProjectTemplate: String, Encodable, CaseIterable, Hashable, Sen
         case .article: "Article"
         case .report: "Report"
         case .beamer: "Presentation"
+        case .beamerPlain: "Presentation (Plain)"
+        case .beamerBerlin: "Presentation (Berlin)"
+        case .beamerBerkeley: "Presentation (Berkeley)"
+        case .poster: "Poster"
+        case .thesis: "Thesis"
+        case .cv: "CV"
+        case .letter: "Letter"
+        case .ieee: "IEEE Article"
+        case .acm: "ACM Article"
+        case .springer: "Springer LNCS Article"
+        case .elsevier: "Elsevier Article"
+        case .apa: "APA Article"
+        case .tour: "First Project Tour"
         }
     }
 }

@@ -405,7 +405,7 @@ enum ConflictArg {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 #[schemars(inline)]
 enum TemplateArg {
     /// A main file with an empty document.
@@ -414,9 +414,39 @@ enum TemplateArg {
     Article,
     /// A report with chapters, with a bibliography.
     Report,
-    /// Beamer slides.
+    /// Beamer slides in the Madrid theme.
     #[serde(rename(serialize = "beamer"))]
     Presentation,
+    /// Widescreen Beamer slides in Beamer's default theme, with a list, steps, a figure, a table and maths.
+    #[serde(rename(serialize = "beamerPlain"))]
+    PresentationPlain,
+    /// The same slides in the Berlin theme, which shows the sections along the top.
+    #[serde(rename(serialize = "beamerBerlin"))]
+    PresentationBerlin,
+    /// The same slides in the Berkeley theme, which lists the sections down the side.
+    #[serde(rename(serialize = "beamerBerkeley"))]
+    PresentationBerkeley,
+    /// An A0 portrait poster in two columns of blocks, in the `tikzposter` class.
+    Poster,
+    /// A thesis in the `report` class: a title page, front matter, a file to a chapter, an appendix and a
+    /// bibliography.
+    Thesis,
+    /// A one-page CV in the `article` class.
+    Cv,
+    /// A letter in the `letter` class.
+    Letter,
+    /// A two-column conference paper in the `IEEEtran` class.
+    Ieee,
+    /// A conference paper in the `acmart` class, in its `sigconf` format.
+    Acm,
+    /// A paper for Springer's Lecture Notes in Computer Science, in the `llncs` class.
+    Springer,
+    /// A journal manuscript in the `elsarticle` class.
+    Elsevier,
+    /// A manuscript in APA 7 style in the `apa7` class, with its reference list made by biber.
+    Apa,
+    /// A first project for a person new to LaTeX or to TeXLocal, which teaches by being edited.
+    Tour,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -520,7 +550,12 @@ pub(crate) fn list() -> Vec<Tool> {
             "new_project",
             "New project",
             Does::Adds,
-            "Makes a project in TeXLocal's library from a template and opens it.",
+            "Makes a project in TeXLocal's library from a template and opens it. A template is a document to start \
+             from: `blank`, `article`, `report` or `thesis`; slides, `presentation` or the same in another theme as \
+             `presentation_plain`, `presentation_berlin` or `presentation_berkeley`; `poster`, `cv` or `letter`; a \
+             paper in a publisher's class, `ieee`, `acm`, `springer` (LNCS), `elsevier` or `apa`; or `tour`, a \
+             first project that teaches by being edited. Each builds as it is made where the person's TeX has its \
+             class, and `compile` names a class that is missing.",
         ),
         tool::<ImportDocument>(
             "import_document",
@@ -1667,4 +1702,35 @@ pub(crate) fn listed() -> ListToolsResult {
     ListToolsResult::with_all_items(list())
         .with_ttl_ms(0)
         .with_cache_scope(CacheScope::Private)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(schema: &Value) -> Vec<Value> {
+        let named = schema["oneOf"].as_array().unwrap().iter();
+        named.map(|one| one["const"].clone()).collect()
+    }
+
+    #[test]
+    fn an_agent_can_name_each_of_the_apps_templates_and_is_told_what_each_is() {
+        let asked = json!(schemars::schema_for!(TemplateArg));
+        let said = |one: &Value| {
+            one["description"]
+                .as_str()
+                .is_some_and(|line| !line.is_empty())
+        };
+        assert!(asked["oneOf"].as_array().unwrap().iter().all(said));
+        let sent = |name: Value| json!(serde_json::from_value::<TemplateArg>(name).unwrap());
+        let sent: Vec<Value> = names(&asked).into_iter().map(sent).collect();
+        let protocol = texlocal_core::protocol::protocol();
+        assert_eq!(sent, names(&protocol.inbound["ProjectTemplate"]));
+        let tool = list().into_iter().find(|tool| tool.name == "new_project");
+        let text = tool.unwrap().description.unwrap();
+        for name in names(&asked) {
+            let name = format!("`{}`", name.as_str().unwrap());
+            assert!(text.contains(&name), "{name}");
+        }
+    }
 }
