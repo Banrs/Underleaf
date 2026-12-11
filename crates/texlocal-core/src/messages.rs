@@ -169,6 +169,8 @@ texlocal_latex::messages! {
     github_turned_away(program) = "GitHub, where {program} comes from, turned the request away, as it does for the rest of an hour once a network has asked it too often. Try again later.";
     download_stalled(program) = "{program}'s download stalled, and was stopped. Try again later.";
     download_failed(program, output) = "{program} couldn't be downloaded:\n{output}";
+    no_release_yet = "TeXLocal has no release yet, so there is no update to offer.";
+    update_check_failed(output) = "GitHub couldn’t be asked for TeXLocal’s latest release:\n{output}";
     no_tinytex_tlmgr = "TinyTeX's package manager, tlmgr, wasn't found.";
     no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3.1.6 or later, which isn't installed. TeXLocal can install it.";
     old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3.1.6 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";

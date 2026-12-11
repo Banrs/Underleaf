@@ -2,7 +2,7 @@
 
 Where the work stands, for the next session to pick up. Delete this file once its list is done.
 
-## State (2026-12-10)
+## State (2026-12-11)
 
 - Roadmap step 1, AI through MCP, is finished (PR 204).
 - PR 205 built the core and MCP parts of much of steps 2 to 8, with tests, on Linux; `docs/roadmap.md` marks each
@@ -21,9 +21,17 @@ Where the work stands, for the next session to pick up. Delete this file once it
     word limit and a page limit, each published beside its count with what is over; and the tagged-PDF switch
     (`SetTagging`) with its report of unsupported packages and figures without alternative text (`TaggingReport`).
   - Step 8: comments written in the source, for the editor and for agents.
+  - The download: the check for a newer TeXLocal (`CheckForUpdate`, `CheckForUpdateByItself`, `SetUpdateChecks` and
+    the library's `updates` section, in `update.rs`). By itself it sends nothing until the person has turned it on,
+    then at most one request a day. It has no MCP tool, and the app doesn't call it yet.
 - MCP has 51 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
-- CI passes on Linux and on the Mac, including the Mac app build and the real-TeX job, so the Swift compiles and the
-  `latexdiff` and Pandoc-download tests ran on a Mac.
+- CI passed on Linux and on the Mac for PR 205, including the Mac app build and the real-TeX job. What was built
+  after it (the templates and tour, limits, the tagging switch, a newer zip, the closed gaps, the update check) was
+  checked in a Linux container only: formatting, clippy, the workspace's tests, the wasm build and a type check for
+  the Mac target pass there, and the new real-TeX tests pass with TeX Live 2023. Its Swift has not been compiled and
+  none of it has run on a Mac. The real-TeX job's `TEX_PACKAGES` gained the packages those tests need, named from
+  what each build read on Debian's TeX Live: a name TinyTeX doesn't know, or one that is missing, fails that job and
+  is fixed in that line.
 - Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
   Mac is in `docs/mac-round.md`; leave it there.
 
@@ -31,9 +39,18 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 - Step 4: the formatting bar (the core has the calls for its two inserts, `InsertTable` and `IncludeGraphics`; the
   bar itself is the app's), and a gallery for the templates the Home window doesn't draw.
+- Step 5: signing in to a remote with a token (Overleaf's above all), a clone's URL that carries one, and a template
+  from a Git URL; Git's state published as a section; a PDF of what changed since a Git commit.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
-- The signed, notarized download.
+- The session that built the list above ended while these were being written, with none of them finished or
+  checked. Nothing of them is in this branch. Start each from the roadmap's own sentence.
+- That session was also to say the same in fewer lines across what changed since commit `1ca4600a`, the last such
+  pass. It didn't start, so that pass is still to do, over PRs 204, 205 and 211 and this branch.
+- The signed, notarized download: signing and notarizing need the author's Apple Developer ID and a Mac, and no
+  release is published. Of checking for an update the core's part is built; the first-launch notice, the switch in
+  Settings and Check for Updates are the app's, and installing an update waits for a signed download and a decision
+  on how (Sparkle, or the app's own).
 
 ## Known gaps in what is built
 
@@ -74,6 +91,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
   journal's own counter may differ by a few words.
 - Turning tagging on writes only `tagging=on`. `lang` and `pdfstandard`, which the LaTeX Project's guidelines set
   beside it, are the author's to add, and the report doesn't ask for them.
+- The check for an update has never asked GitHub: its tests ask a server of their own on the loopback, and the
+  repository has no release, so today's real answer is 404, "no release yet". The line to try on a Mac is in
+  `docs/mac-round.md`. A request that got no answer counts as the day's check, so a Mac that was offline when it
+  asked asks again a day later.
 - A newer zip: files and folders whose names begin with `.` aren't compared, as History doesn't keep them. A file
   renamed on Overleaf arrives as one added and one missing. A folder whose files all went to the Trash stays, empty.
   A file reached through a link that leads out of the project is listed, and refused when accepted. Restoring the

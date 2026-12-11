@@ -203,6 +203,10 @@ it reads the first two pages' text and the title from the PDF's metadata, with P
 No tool reaches the person's Zotero library: the person allowed the agent into a project, not into their library, so
 `Sessions::ask` refuses `FindInZotero` and an `AddReference` or `AgentAddReference` of a `zotero:` id, in the core.
 
+No tool checks for an update of TeXLocal, or changes whether TeXLocal checks by itself. `CheckForUpdate`,
+`CheckForUpdateByItself` and `SetUpdateChecks` are the library's requests, which `Sessions::ask` doesn't take, and no
+tool sends them.
+
 Comments are written into the source as `%` lines (`syntax/comments.rs` in `texlocal-latex`), so co-authors see them on
 Overleaf and Git merges them as text: `% NOTE(Ada, 2026-12-10): text` starts a thread and the `% REPLY(Ben, 2026-12-11):
 text` lines directly under it answer it. A thread is about the first line under it that isn't a thread's. The

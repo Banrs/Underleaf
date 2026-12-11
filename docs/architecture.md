@@ -10,7 +10,7 @@ change makes a line here wrong, change the line in the same commit.
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
 | `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`; `project::loading` says whether the document a file is part of loads a package, and else which file's preamble takes it), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, those of the `import` package by its rules, comments taken out, the files it uses and what gives an anonymous submission away), a tagged PDF (`tagging`: the `\DocumentMetadata` switch as edits to a main file's text, and the loaded packages the LaTeX Project's tagging-status list says don't work with tagging, kept as data in `tagging_status.txt`, with the graphics that have no alternative text), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files, each main file for the engine whose fonts have its characters: `rich/glyphs.rs` holds which ones pdfLaTeX and Latin Modern typeset, measured with TeX Live 2023) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a newer zip of the open project compared with it and brought in file by file (`zipchanges.rs`), a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), a project's word and page limits (`settings.rs`) and the tagged-PDF switch and report (`session/tagging.rs`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a newer zip of the open project compared with it and brought in file by file (`zipchanges.rs`), a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), a project's word and page limits (`settings.rs`) and the tagged-PDF switch and report (`session/tagging.rs`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`), and checking for a newer TeXLocal (`update.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -229,6 +229,41 @@ or `.git`, without a path that leaves the folder, and refused when it holds more
   The main file is never one of those. Nothing is written through a link that leads out of the project, over a file
   too large for History to put back, or where a folder stands.
 - All three requests are refused to agents in `refused_to_agents`, as opening a zip is.
+
+## What the core sends by itself
+
+One thing, and only once the person has turned it on: the check for a newer TeXLocal (`update.rs`). Everything else
+that reaches the network runs because the person, or an agent they let in, asked for it then: looking a reference
+up, installing TinyTeX, Pandoc or a TeX package, and Git's clone, pull and push.
+
+- The app's settings, `.texlocal-app.json` in the state folder, hold `updateChecks`: absent until the person has been
+  asked, then `on` or `off`. The library publishes it as its `updates` section (`checks`: `notAsked`, `on` or `off`)
+  and `SetUpdateChecks` sets it.
+- `CheckForUpdateByItself` is what an app calls at launch without knowing the rule. It asks only while `updateChecks`
+  is `on` and a day has passed since `lastUpdateCheck`, the time of the last request, kept beside the setting.
+  Otherwise it sends nothing and answers nothing. `CheckForUpdate` is the person's own Check for Updates: it asks
+  whatever the setting says. Both note the time before the request is made, so a request that learns nothing counts
+  as the day's too.
+- A check is one run of `/usr/bin/curl` for `https://api.github.com/repos/Banrs/Underleaf/releases/latest`, the
+  constant `RELEASE` in `update.rs`, made by `release.rs` as it asks about a program to install: over HTTPS only,
+  redirects too, without the person's `~/.curlrc`, keeping at most 1,000,000 bytes of the answer. The request has
+  curl's own headers and nothing added: no project, no file name, no version of TeXLocal, nothing of the person or
+  the Mac.
+- The answer is read for the release's tag, name and notes and whether it is a draft or a pre-release, and for
+  nothing else. A tag is a version when it is numbers between dots, after a `v` it may begin with. Versions compare
+  number by number, so 0.10.0 is newer than 0.9.2 and 0.3 is 0.3.0, against the workspace's version, which a test
+  holds `MARKETING_VERSION` to. A draft, a pre-release and a tag that isn't a version are no update.
+- The name and notes are text to show: cut to 100 and 2000 characters, without control characters, and never read
+  for anything to do. The page to open is built from the tag,
+  `https://github.com/Banrs/Underleaf/releases/tag/<tag>`; a URL in the answer isn't read.
+- The core downloads nothing and runs nothing for an update. Installing one is the app's, once a signed download
+  exists.
+- No release yet (GitHub answers 404), no network, and GitHub's limit for a network without an account (403 or 429)
+  are answered with nothing by `CheckForUpdateByItself` and with a message by `CheckForUpdate`.
+- The three requests are the library's. `Sessions::ask`, an agent's way in, takes only a session's, and no MCP tool
+  sends them.
+- Tests point the check at a server of their own on the loopback (`Service::ask_for_updates_at`), which is asked over
+  plain HTTP and sees each request whole. Nothing in an app calls it.
 
 ## What is kept on disk, and how hard it is flushed
 

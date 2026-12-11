@@ -112,7 +112,8 @@ struct Asking {
     answer: oneshot::Sender<bool>,
 }
 
-fn now() -> u64 {
+/// The time now, in milliseconds since 1970.
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
