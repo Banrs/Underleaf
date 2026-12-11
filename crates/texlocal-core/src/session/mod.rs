@@ -32,6 +32,7 @@ mod navigate;
 mod scans;
 mod state;
 mod watch;
+mod zipchanges;
 
 use std::cell::Cell;
 use std::collections::HashMap;

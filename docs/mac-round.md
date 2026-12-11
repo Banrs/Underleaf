@@ -139,3 +139,36 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
     in a repository.
   - On a Mac without the command line tools, `GitStatus` answers `no_git` and no install dialog appears; with them,
     `/usr/bin/git` is used.
+- A newer zip of the open project (roadmap step 5, core built; the app has none of it yet). For co-authors on
+  Overleaf's free plan, where Menu › Download › Source gives a zip. `CompareZip` (`zip`, a full path) reads it beside
+  the open project, unsaved edits and all, and writes nothing. It answers `sameProject` (the zip holds the project's
+  main file where the project has it), `files` (each `path` with its `change`: `added` for a file only the zip has,
+  `changed`, or `missing` for one only the project has; `binary` and `tooLarge` say that its lines can't be shown),
+  `same` (how many files are alike; line endings alone are no change) and `compared`, to hand back when accepting.
+  `ZipDiff` (`zip`, `path`) gives History's `DiffLine`s for one file, the zip's lines as added and the project's as
+  removed, and refuses a binary file or one over 1 MB with a message, as `GitDiff` does. `AcceptZip` (`zip`, `paths`,
+  `compared`) writes the chosen files the zip has, moves the chosen `missing` ones to the Trash, and answers
+  `ProjectEdits` as Replace All does: `edits` for the shown document, `written` for every other file it changed (those
+  moved to the Trash among them) and `snapshot`, the "Before Changes from a Zip" version saved first. Files and
+  folders whose names begin with `.`, the build folder and TeXLocal's own files are never listed, and the main file is
+  never listed as `missing`. When it refuses, nothing is changed: `zip_changed` once the zip no longer holds what was
+  compared (compare again and show the sheet anew), `no_zip_change` for a path the comparison didn't list,
+  `zip_leads_out`, `too_large_to_keep` and `exists_already` for a file that can't be written. Each of these is a
+  picture to agree:
+  - Where it starts: File › Open, or a drop of a `.zip` onto an open project's window. Send `CompareZip` first; when
+    `sameProject` is true, offer "bring in changes" beside "open as a new project", and otherwise open it as a new
+    project as now. With several projects open, which one an Open from the menu compares with.
+  - The sheet: the files by new, changed and missing, each with a checkbox and its diff from `ZipDiff` (a binary or
+    large file says so in its place), the count of files that are the same, and one button that brings in the checked
+    ones. Whether `missing` files start unchecked: the zip lacks every file made only on this Mac, so checking them
+    all would send the person's own new files to the Trash.
+  - After it: the shown document's edit applied as other `ProjectEdits` are, and what undoing offers. History's
+    "Before Changes from a Zip" version puts back changed and trashed files; a file the zip added stays until it is
+    trashed.
+  - "Before Changes from a Zip" in History's list: the wording has not been seen on screen. No Swift `switch` over
+    `Reason` needed a case, as the only one is generated in `Wire.swift`.
+  - With a real Overleaf zip: import a project's zip, edit one file here and another on Overleaf, add a file on each
+    side, rename one on Overleaf (it arrives as one `added` and one `missing`), download the zip again and bring it
+    in. Then the same with a zip from TeXLocal's own Export as Zip, with a folder compressed in Finder (a wrapping
+    folder and `__MACOSX`), with a project whose files have CRLF line endings, and with a file whose name has an
+    accent, which the zip and the Mac's disk may spell with different bytes.

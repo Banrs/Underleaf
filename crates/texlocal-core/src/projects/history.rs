@@ -22,7 +22,7 @@ use crate::stamp::Kept;
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
-pub(super) const MAX_KEPT: u64 = 20 << 20;
+pub(crate) const MAX_KEPT: u64 = 20 << 20;
 
 fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -63,6 +63,8 @@ pub enum Reason {
     Discard,
     #[schemars(title = "Before Aborting the Merge")]
     AbortMerge,
+    #[schemars(title = "Before Changes from a Zip")]
+    ZipChanges,
     #[schemars(title = "Before Changes from Outside TeXLocal")]
     BeforeOutside,
     #[schemars(title = "Changed Outside TeXLocal")]

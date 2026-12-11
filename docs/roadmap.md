@@ -127,8 +127,9 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
   it on a project whose owner pays. It has no branches, tags or LFS, and a rename arrives as a delete and an add.
 - Overleaf's comments and tracked changes don't travel through Git, and Overleaf warns that pushes can disturb them.
   TeXLocal can edit an Overleaf project, but it can't take part in Overleaf's review.
-- Without Git, for a project on Overleaf's free plan: a newer zip of the same project comes in as a change to accept,
-  file by file.
+- Without Git, for a project on Overleaf's free plan (core built; the app's part is in `docs/mac-round.md`): a newer
+  zip of the same project comes in as a change to accept, file by file. A version is saved before any file is taken,
+  and a file the zip no longer has goes to the Trash only when it is chosen.
 
 ## 6. Revising and submitting
 
