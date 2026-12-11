@@ -726,6 +726,91 @@ fn spreadsheet_cells_paste_on_lines_of_their_own_at_the_current_lines_indentatio
 }
 
 #[test]
+fn a_table_put_in_by_rows_and_columns_is_empty_in_a_pasted_ones_style_with_the_caret_in_its_first_cell()
+ {
+    let insert = |text: &str, at: u32, rows: u32, columns: u32, booktabs: bool| {
+        let selection = caret(at);
+        let args = json!({ "selection": selection, "rows": rows, "columns": columns, "booktabs": booktabs });
+        run(&mut SourceDocument::new(text), "InsertTable", args)
+    };
+    let ruled = [
+        "\\begin{tabular}{lll}",
+        "  \\hline",
+        "  & & \\\\",
+        "  \\hline",
+        "  & & \\\\",
+        "  & & \\\\",
+        "  \\hline",
+        "\\end{tabular}",
+    ]
+    .join("\n");
+    let first = ruled.find("& &").unwrap() as u32;
+    let edit = json!({ "start": 0, "length": 0, "text": ruled });
+    assert_eq!(
+        insert("", 0, 3, 3, false),
+        json!({ "edits": [edit], "selections": [caret(first)] })
+    );
+    let pasted = table("qa\tqb\tqc\nqd\tqe\tqf\nqg\tqh\tqi");
+    let mut emptied = pasted.as_str().unwrap().to_owned();
+    for cell in 'a'..='i' {
+        emptied = emptied.replace(&format!("q{cell} "), "");
+    }
+    assert_eq!(emptied, ruled);
+
+    let booktabs = [
+        "\\begin{tabular}{l}",
+        "      \\toprule",
+        "      \\\\",
+        "      \\bottomrule",
+        "    \\end{tabular}",
+    ]
+    .join("\n");
+    let first = 8 + booktabs.find("\\\\").unwrap() as u32;
+    let edit = json!({ "start": 8, "length": 0, "text": booktabs });
+    assert_eq!(
+        insert("  x\n    ", 8, 1, 1, true),
+        json!({ "edits": [edit], "selections": [caret(first)] })
+    );
+    let apart = insert("  x\n    ", 3, 1, 2, false);
+    let text = apart["edits"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("\n  \\begin{tabular}{ll}\n    \\hline\n    & \\\\\n"));
+    let first = 3 + text.find("& ").unwrap() as u32;
+    assert_eq!(apart["selections"], json!([caret(first)]));
+
+    for (rows, columns) in [(0, 3), (3, 0), (101, 3), (3, 101)] {
+        assert_eq!(insert("", 0, rows, columns, false), Value::Null);
+    }
+    assert_ne!(insert("", 0, 100, 100, false), Value::Null);
+}
+
+#[test]
+fn the_grid_takes_over_a_table_put_in_by_rows_and_columns_at_its_caret() {
+    let mut doc = SourceDocument::new("Before.\n\nAfter.\n");
+    let args = json!({ "selection": caret(8), "rows": 2, "columns": 3, "booktabs": true });
+    let change = run(&mut doc, "InsertTable", args);
+    apply(&mut doc, &change["edits"][0]);
+    let selection = change["selections"][0].clone();
+    let grid = run(&mut doc, "TableAt", json!({ "selection": selection }));
+    assert_eq!(grid["refused"], Value::Null);
+    assert_eq!(grid["columns"].as_array().unwrap().len(), 3);
+    let rows = grid["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let empty = |row: &Value| {
+        let cells = row["cells"].as_array().unwrap();
+        cells.len() == 3 && cells.iter().all(|cell| cell["text"] == "")
+    };
+    assert!(rows.iter().all(empty), "{grid}");
+    assert_eq!(rows[0]["cells"][0]["range"], selection);
+    let args = json!({ "selection": selection, "row": 0, "cell": 0, "text": "Name" });
+    let set = run(&mut doc, "SetTableCell", args);
+    apply(&mut doc, &set["edits"][0]);
+    assert!(
+        doc.text()
+            .contains("  \\toprule\n  Name & & \\\\\n  \\midrule\n")
+    );
+}
+
+#[test]
 fn a_table_replacing_multiple_lines_separates_the_surviving_suffix() {
     for (length, ending) in [
         (3, "\\end{tabular}\nd"),

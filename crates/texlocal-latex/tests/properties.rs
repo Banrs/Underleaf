@@ -190,6 +190,9 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
         "PasteTable" => {
             json!({ "selection": selection, "cells": rng.pick(&["a\tb\n1\t2", "a,b", "a"]), "booktabs": rng.chance(2) })
         }
+        "InsertTable" => {
+            json!({ "selection": selection, "rows": rng.below(4), "columns": rng.below(4), "booktabs": rng.chance(2) })
+        }
         "PasteRich" => {
             json!({ "selection": selection, "html": rng.pick(&["<b>a</b> b", "<p>a</p><ul><li>b</li></ul>", ""]), "booktabs": rng.chance(2) })
         }

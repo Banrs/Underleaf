@@ -23,7 +23,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 ## Not built
 
-- Step 4: more templates, the first-project tour, the formatting bar.
+- Step 4: more templates, the first-project tour, the formatting bar (the core has the calls for its two inserts,
+  `InsertTable` and `IncludeGraphics`; the bar itself is the app's).
 - Step 6: word and page limits, the tagged PDF switch.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).

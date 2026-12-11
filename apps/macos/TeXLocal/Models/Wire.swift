@@ -1153,6 +1153,16 @@ nonisolated struct InsertTab: SourceRequest {
     var step: Int
 }
 
+nonisolated struct InsertTable: SourceRequest {
+    typealias Reply = Change?
+    static let command = "InsertTable"
+
+    var selection: TextRange
+    var rows: Int
+    var columns: Int
+    var booktabs: Bool
+}
+
 nonisolated struct InsertTableColumn: SourceRequest {
     typealias Reply = Change?
     static let command = "InsertTableColumn"

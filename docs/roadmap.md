@@ -108,7 +108,10 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 - A first-project tour: a template that teaches by being edited, for someone arriving from Word or Overleaf.
 - A formatting bar for people who don't know the commands yet. Bold, italic, underline, headings, blocks, symbols and
   citations are menu commands today; the bar puts them where a newcomer looks, shows the style at the caret, and adds
-  inserting a figure from a file and a table by rows and columns.
+  inserting a figure from a file and a table by rows and columns. The core has both inserts' calls (the bar is the
+  app's part, in `docs/mac-round.md`): `IncludeGraphics` gives the `\includegraphics` for a picture of the project, as
+  a dropped one gets today, and `InsertTable` writes an empty table of the rows and columns asked, in the style a
+  pasted table gets, with the caret in its first cell, where the grid takes over.
 - A grid for tables (core built; the app's part is in `docs/mac-round.md`): with the caret in a `tabular`,
   `tabular*`, `tabularx`, `array` or `longtable`, type in cells, add and remove rows and columns, set a column's
   alignment, and move by cell, Tab in the last cell adding a row. It is written back in the table's own style (indent,
