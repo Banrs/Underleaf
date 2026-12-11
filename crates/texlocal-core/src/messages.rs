@@ -82,6 +82,10 @@ texlocal_latex::messages! {
     not_a_zip(name, error) = "“{name}” can't be read as a zip ({error})";
     zip_too_large = "This zip unpacks to more than 1 GB, which is more than a project holds.";
     same_place = "Two of the files to import would take the same place.";
+    zip_changed(name) = "“{name}” has changed since it was compared, so nothing was brought in. Compare it again.";
+    no_zip_change(path) = "“{path}” isn’t among the changes the zip brings.";
+    zip_leads_out(path) = "“{path}” leads out of the project through a link, so nothing was brought in.";
+    zip_not_for_agents = "An agent can’t bring a zip’s changes into a project: the person using TeXLocal sees each file’s change and chooses which to take.";
     exists_already(name) = "“{name}” already exists";
     opened_not_duplicated = "A folder opened where it is can't be duplicated here. Copy the folder itself, then open the copy.";
     arxiv_shell_escape = "arXiv compiles without shell escape. Turn Shell Escape off for this project, check that it still compiles, then export again.";

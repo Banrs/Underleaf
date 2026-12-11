@@ -45,6 +45,7 @@ use crate::protocol::requests;
 use crate::service::{InSession, Service};
 use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
+use crate::zipchanges::ZipChanges;
 use crate::zipexport::ExportedSubmission;
 
 requests! {
@@ -126,6 +127,10 @@ requests! {
         ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, true, pending),
         ExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
             => actor.export_submission(dest, anonymous, true, pending),
+        CompareZip { zip: PathBuf } -> ZipChanges => actor.zip_compare(zip, pending),
+        ZipDiff { zip: PathBuf, path: RelPath } -> Vec<DiffLine> => actor.zip_diff(zip, path.0, pending),
+        AcceptZip { zip: PathBuf, paths: Vec<RelPath>, compared: String } -> ProjectEdits
+            => actor.zip_accept(zip, paths, compared, pending),
         SetUiState { patch: UiPatch } -> () = actor.write_ui(patch),
         SynctexForward { file: RelPath, line: u32 } -> ForwardLoc => actor.synctex_forward(file.0, line, pending),
         SynctexInverse { page: f64, x: f64, y: f64, click: Option<PageClick> } -> InverseLoc
@@ -188,8 +193,8 @@ requests! {
 
 impl Session {
     /// Refuses what an agent may not ask for: to open or close a project, to turn shell escape on, by a setting or by
-    /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, or to read the
-    /// person's Zotero library.
+    /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, to read the
+    /// person's Zotero library, or to bring in a zip's changes, which the person chooses file by file.
     pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
         match self {
             Self::OpenProject(_) | Self::CloseProject(_) => {
@@ -215,6 +220,9 @@ impl Session {
             }
             Self::FindInZotero(_) => {
                 Some(CoreError::bad_request(messages::zotero_not_for_agents()))
+            }
+            Self::CompareZip(_) | Self::ZipDiff(_) | Self::AcceptZip(_) => {
+                Some(CoreError::bad_request(messages::zip_not_for_agents()))
             }
             Self::AddReference(AddReference { id })
             | Self::AgentAddReference(AgentAddReference { id })
