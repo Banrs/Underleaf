@@ -43,8 +43,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
   imported file from the project's folder. Inside an imported file it leaves as written a path a command builds, a
   file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there; a
   `\subfile` in a folder of its own is read in as `\input` is, though `subfiles` reads it as `\subimport` does.
-- The table grid leaves most `longtable`s as source (`\endhead`, `\caption`), doesn't read `\tabularnewline`, and
-  doesn't re-pad a table indented with tabs.
+- The table grid leaves as source a `longtable` with a row ended by `\kill`, or by a head or foot mark without a
+  `\\` before it. It doesn't re-pad a table whose rows are indented with different tabs, or have a tab between cells.
 - Git: for a project inside a larger repository only its files are listed, but a commit takes whatever is staged in
   the whole repository. Nothing publishes Git's state; the app asks. The token for Overleaf isn't handled: the core
   uses the person's own credential helper.

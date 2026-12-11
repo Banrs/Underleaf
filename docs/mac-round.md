@@ -117,9 +117,12 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   Each edit is one change: `SetTableCell`, `InsertTableRow`, `DeleteTableRow`, `InsertTableColumn`,
   `DeleteTableColumn`, `AlignTableColumn` (a `p{}` column loses its width) and `NextTableCell` for Tab and ⇧Tab.
   `SetTableCell` escapes a `&` or `%` that would end the cell, and refuses text that would end the row or leaves a
-  group or environment open, saying why: show that beside the cell. The grid's look over the source, and how it opens
-  and closes, are pictures to agree on screen first. Try it on tables from real papers: booktabs, ruled, spanned,
-  `tabularx` and `longtable`.
+  group or environment open, saying why: show that beside the cell. A row's `end` is as written, `\\`, `\\[2pt]` or
+  `\tabularnewline`. In a `longtable`, a row's `before` and `after` also hold a caption's row and the marks
+  `\endfirsthead`, `\endhead`, `\endfoot` and `\endlastfoot` as written: the rows above a mark are that head or
+  foot, so show where each ends, and a row put beside one of them is in it too. The grid's look over the source, and
+  how it opens and closes, are pictures to agree on screen first. Try it on tables from real papers: booktabs, ruled,
+  spanned, `tabularx`, `longtable` with a repeated head, and one written by LyX (`\tabularnewline`, tabs).
 - Git (roadmap step 5, core built). The core answers `GitStatus` with a `GitState`: whether the project is in a
   repository (`inside` names a larger one it is in), the branch, upstream, `ahead` and `behind`, each changed file's
   staged and unstaged change (`from` for a rename), `merging`, and the remote's URL without credentials. `GitDiff`
