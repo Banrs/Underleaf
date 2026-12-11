@@ -165,10 +165,12 @@ on-device model (Foundation Models), which costs nothing and works offline.
 - Comments (core built; the app's part is in `docs/mac-round.md`) are written into the source, as `%` lines in one
   fixed form carrying who wrote them and when, above what they are about. TeXLocal draws them in the margin. They are visible on Overleaf, travel through Git or a shared
   folder, merge as text and move with their paragraph. Resolving one removes its lines, which History and Git keep.
-  One can be switched to `todonotes` to show in the PDF, and a submission copy strips them all.
+  One can be switched to `todonotes` to show in the PDF, which adds `\usepackage{todonotes}` to the preamble when the
+  document doesn't load it, and a submission copy strips them all.
 - A reviewer's PDF annotations: opening an annotated PDF lists its highlights and notes at the source lines they point
   to, through SyncTeX, each to turn into a comment or dismiss.
-- Agents list, add, answer and resolve comments through MCP (core built; the app's part is in `docs/mac-round.md`).
+- Agents list, add, answer and resolve comments through MCP, and turn one into a `todonotes` note (core built; the
+  app's part is in `docs/mac-round.md`).
 
 ## Later
 

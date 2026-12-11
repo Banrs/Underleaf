@@ -109,6 +109,7 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `comments` | The comment threads in the sources: where each is, the line it is about, and its entries |
 | `add_comment` | Writes a comment above a line, or a reply under the thread at a line |
 | `resolve_comment` | Takes a thread's lines out of its file |
+| `comment_as_todo` | Turns a thread into `todonotes` notes the PDF shows, adding the package when the document lacks it |
 | `pdf_location` | Where a source line is typeset (SyncTeX forward) |
 | `source_location` | The source line typeset at a point (SyncTeX inverse) |
 | `page_lines` | The source lines a page is typeset from |
@@ -190,7 +191,9 @@ text` lines directly under it answer it. A thread is about the first line under 
 a reply to one goes under it as a `REPLY` line and the line itself stays as written. `add_comment` signs with the
 agent's program's name as the core knows it (`Agent::program`, such as `claude`) and the computer's local date, and
 each change is an agent's edit of one file, with a version before a burst like `edit_file`. Resolving takes the
-thread's lines out; History keeps them. An arXiv export leaves every thread out of its `.tex` files.
+thread's lines out; History keeps them. `comment_as_todo` writes a `\todo{…}` for each entry in the thread's place and,
+when neither the main file nor a file it reads loads `todonotes`, adds `\usepackage{todonotes}` where `apply_fix` adds a
+package, both in one change. An arXiv export leaves every thread out of its `.tex` files.
 
 `tidy_bibliography` only reads: each finding is a proposal, and nothing changes until its fix is passed to
 `apply_bibliography_fix`, a call of its own with a version before it like any edit. A merge takes the duplicate out of
@@ -216,7 +219,8 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   refused. `projects`, `open_project` and `new_project` list, open and make projects, refusing a zip, with the test's
   app answering `agentOpen` by opening the project. Where Pandoc 3.1.6 or later is installed, `import_document` makes a
   project of an HTML file and lists the image it left out, and `export_docx` writes a Word file once. An agent adds a
-  comment, lists it, replies to it and resolves it, with a version before, leaving the file as it was.
+  comment, lists it, replies to it and resolves it, with a version before, leaving the file as it was, and turns one
+  into a `todonotes` note, which adds the package to the main file.
   `tidy_bibliography` finds a duplicate entry and `apply_bibliography_fix` merges it, with a version before, leaving the
   citation naming the entry kept. Other tests apply fixes, look up a place, import with a clash, trash and put back, and
   see a page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).

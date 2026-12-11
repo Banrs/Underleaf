@@ -490,6 +490,7 @@ pub(crate) enum Change {
     Commented(String, u32),
     Replied(String, u32),
     Resolved(String, u32),
+    Noted(String, u32),
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -548,6 +549,16 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
         Change::Replied(path, line) => format!("Replied to the comment at {path}:{line}."),
         Change::Resolved(path, line) => {
             format!("Resolved the comment at {path}:{line}, taking its lines out.")
+        }
+        Change::Noted(path, line) => {
+            let package = match (change["addedTo"].as_str(), &change["needsPackage"]) {
+                (Some(file), _) => format!(" and added \\usepackage{{todonotes}} to {file}"),
+                (None, Value::Bool(true)) => {
+                    ". No file of the document has a preamble, so \\usepackage{todonotes} is still to add".into()
+                }
+                _ => String::new(),
+            };
+            format!("Turned the comment at {path}:{line} into todonotes notes{package}.")
         }
         Change::Restore(id) => {
             let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();

@@ -223,7 +223,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 48] = [
+const TOOLS: [&str; 49] = [
     "projects",
     "open_project",
     "new_project",
@@ -239,6 +239,7 @@ const TOOLS: [&str; 48] = [
     "comments",
     "add_comment",
     "resolve_comment",
+    "comment_as_todo",
     "pdf_location",
     "source_location",
     "page_lines",
@@ -834,6 +835,33 @@ async fn an_agent_comments_replies_and_resolves_with_a_version_before() {
         ok(&call(&client, "comments", json!({})).await),
         "No comments."
     );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_turns_a_comment_into_todo_notes_and_the_preamble_loads_the_package() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let comment = json!({ "path": "main.tex", "line": 4, "text": "Cite more?" });
+    ok(&call(&client, "add_comment", comment).await);
+    let at = json!({ "path": "main.tex", "line": 4 });
+    let turned = ok(&call(&client, "comment_as_todo", at.clone()).await);
+    assert!(
+        turned.starts_with(
+            "Turned the comment at main.tex:4 into todonotes notes and added \\usepackage{todonotes} to \
+             main.tex.\nPart of this agent's current burst"
+        ),
+        "{turned}"
+    );
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let lines: Vec<&str> = main.lines().collect();
+    assert_eq!(lines[1], "\\usepackage{todonotes}");
+    assert!(
+        lines[4].starts_with("\\todo[author={") && lines[4].ends_with("]{Cite more?}%"),
+        "{main}"
+    );
+    let gone = refused(&call(&client, "comment_as_todo", at).await);
+    assert!(gone.contains("has no comment at line 4"), "{gone}");
     client.cancel().await.unwrap();
 }
 

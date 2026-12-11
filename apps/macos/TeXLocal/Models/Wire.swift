@@ -106,6 +106,14 @@ nonisolated struct AgentChangesPdf: SessionRequest {
     var to: String
 }
 
+nonisolated struct AgentCommentAsTodo: SessionRequest {
+    typealias Reply = TodoNotes
+    static let command = "AgentCommentAsTodo"
+
+    var path: String
+    var line: Int
+}
+
 nonisolated struct AgentCreateFolder: SessionRequest {
     typealias Reply = String
     static let command = "AgentCreateFolder"
@@ -498,12 +506,12 @@ nonisolated enum ColumnAlign: String, Codable, CaseIterable, Hashable, Sendable 
     case left, center, right
 }
 
-nonisolated struct CommentAsTodo: SourceRequest {
-    typealias Reply = Change?
+nonisolated struct CommentAsTodo: SessionRequest {
+    typealias Reply = TodoNotes
     static let command = "CommentAsTodo"
 
+    var path: String
     var line: Int
-    var selections: [TextRange]
 }
 
 nonisolated struct CommentThread: Decodable, Hashable, Sendable {
@@ -1945,7 +1953,7 @@ nonisolated struct ReadText: SessionRequest {
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
-    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
+    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, commentAsTodo, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
 
     var title: String {
         switch self {
@@ -1956,6 +1964,7 @@ nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
         case .addCitation: "Before Adding a Citation"
         case .tidyBibliography: "Before Tidying the Bibliography"
         case .importReferences: "Before Importing References"
+        case .commentAsTodo: "Before Turning a Comment into a Todo Note"
         case .agent: "Before an Agent’s Edits"
         case .pull: "Before a Pull"
         case .discard: "Before Discarding Changes"
@@ -2553,6 +2562,14 @@ nonisolated extension TidyFix {
             try wire.encode(value, forKey: .value)
         }
     }
+}
+
+nonisolated struct TodoNotes: Decodable, Hashable, Sendable {
+    var edits: DocumentEdits?
+    var written: [Written]
+    var snapshot: String?
+    var addedTo: String?
+    var needsPackage: Bool
 }
 
 nonisolated struct ToggleComment: SourceRequest {

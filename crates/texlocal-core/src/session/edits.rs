@@ -220,7 +220,7 @@ impl Actor {
     }
 
     /// The facts of each of the project's sources, as the open document has its own now.
-    fn facts(&mut self) -> Result<BTreeMap<String, Arc<Facts>>, CoreError> {
+    pub(super) fn facts(&mut self) -> Result<BTreeMap<String, Arc<Facts>>, CoreError> {
         let open = self.text_to_edit()?;
         let texts = open.map(|open| (open.path, open.text));
         projects::scan_facts(

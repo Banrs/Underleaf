@@ -85,14 +85,18 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   fixture and add DBLP to the search.
 - Comments in the source (roadmap step 8, core built). The core reads threads (`Threads` for the open document, the
   `comments` section for the project) and makes each change as one edit (`AddComment`, `ReplyComment`,
-  `ResolveComment`, `CommentAsTodo`); the app still needs, each from a picture agreed first:
+  `ResolveComment`); the app still needs, each from a picture agreed first:
   - Threads drawn in the margin beside their anchor line, each entry with its author and date, following the text as
     it scrolls and wraps.
   - The comment lines themselves: hidden, dimmed or left as they are, which is a picture to agree.
   - Adding, replying and resolving from the margin and from the menu, signed with the person's name: the system's full
     user name, changeable in Settings, with today's local date.
   - A list of the project's comments, by file, from the `comments` section; choosing one shows its line.
-  - Switching a thread to `todonotes`, with a word that the document needs `\usepackage{todonotes}`.
+  - Switching a thread to `todonotes`: the session's `CommentAsTodo` (`path`, `line`) answers as `RenameSymbol` does,
+    with `edits` for the shown document to apply as one undo step and `written` for the files changed on disk. It adds
+    `\usepackage{todonotes}` where a build's fix adds a package when the document doesn't load it, and `addedTo` names
+    that file. A version is saved before it unless all of it is the shown document's edit. `needsPackage` is true
+    only when no file of the document has a preamble: then say that it needs `\usepackage{todonotes}`.
 - A PDF of what changed (roadmap step 6, core built): File › Export › Changes Since a Version…, choosing the version
   from History's list, then a save panel for a `.pdf`, sending `ChangesPdf` (`from`, the version's id, and `to`). When
   `written` is false, show the `issues`: the first says in words why, and one with a fix (`latexdiff` missing offers

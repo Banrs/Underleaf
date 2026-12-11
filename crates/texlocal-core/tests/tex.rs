@@ -75,6 +75,33 @@ async fn a_glossary_is_built_with_makeglossaries() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs TeX and todonotes"]
+async fn a_project_still_compiles_once_a_comment_is_turned_into_a_todo_note() {
+    let main = "\\documentclass{article}\n\\pdfcompresslevel=0\n\\begin{document}\n\\input{part}\n\\end{document}\n";
+    let part = "% NOTE(Ada, 2026-12-10): 50% of $x_1$ & more?\nA claim.\n";
+    let rig = Rig::open(&[("main.tex", main), ("part.tex", part)]).await;
+    let turned = rig.call("CommentAsTodo", json!({ "path": "part.tex", "line": 1 }));
+    assert_eq!(turned["addedTo"], "main.tex");
+    // The main file is the shown document, so the package is the editor's edit to make.
+    let edit = &turned["edits"]["edits"][0];
+    let start = edit["start"].as_u64().unwrap() as u32;
+    let doc = rig.sessions.document(SESSION, "main.tex").unwrap();
+    doc.edit(start, 0, edit["text"].as_str().unwrap(), None, false);
+    rig.call("Compile", json!({}));
+    rig.event("buildFinished", |_| true);
+    let build = rig.section("build", |b| !b["result"].is_null());
+    assert_eq!(build["result"]["ok"], true, "{}", log(&rig, SESSION));
+    let errors = build["issues"].as_array().unwrap().iter();
+    let errors: Vec<_> = errors
+        .filter(|issue| issue["severity"] == "error")
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let pdf = std::fs::read(build["result"]["pdf"].as_str().unwrap()).unwrap();
+    let pdf = String::from_utf8_lossy(&pdf);
+    assert!(pdf.contains("Ada"), "the note's author is on the page");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs TeX and latexdiff"]
 async fn a_pdf_of_what_changed_since_a_version_marks_what_was_added_and_taken_out() {
     let main = "\\documentclass{article}\n\\pdfcompresslevel=0\n\\begin{document}\n\\input{part}\n\\end{document}\n";

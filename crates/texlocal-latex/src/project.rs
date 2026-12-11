@@ -127,6 +127,32 @@ pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis
     }
 }
 
+/// Whether the document a file is part of loads a package, and else the file whose preamble would.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Loading {
+    Loaded,
+    AddTo(String),
+    NoPreamble,
+}
+
+/// Looks for `package` in what the main file reads, when that reaches `file`, else in what `file` itself reads. A
+/// package none of them loads goes in the first of them that has a `\documentclass` or a `\usepackage`.
+pub fn loading(scan: &Scan, main: Option<&str>, file: &str, package: &str) -> Loading {
+    let mut walk = Walk::from(scan, main.unwrap_or_default());
+    if !walk.files.iter().any(|(read, _)| *read == file) {
+        walk = Walk::from(scan, file);
+    }
+    let mut read = walk.files.iter();
+    if read.any(|(_, facts)| facts.packages.iter().any(|loaded| loaded == package)) {
+        return Loading::Loaded;
+    }
+    let mut read = walk.files.iter();
+    let preamble = read.find(|(_, facts)| facts.new_package.is_some());
+    preamble.map_or(Loading::NoPreamble, |(file, _)| {
+        Loading::AddTo((*file).to_owned())
+    })
+}
+
 pub(crate) const INPUT_DEPTH: usize = 15;
 
 fn literal(name: &str) -> bool {
