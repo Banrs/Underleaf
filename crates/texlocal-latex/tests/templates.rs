@@ -51,9 +51,10 @@ fn every_file_of_a_template_is_one_its_document_reads_or_shows() {
     for (name, template) in templates() {
         let files = template.files();
         let text = |path: &str| files.iter().find(|(file, _)| *file == path).map(|f| f.1);
-        let whole = submission::flattened("main.tex", |path| text(path).map(str::to_owned));
-        assert!(whole.left.is_empty(), "{name}: {:?}", whole.left);
         let found = |path: &str| text(path).map(|_| path.to_owned());
+        let read = |path: &str| text(path).map(str::to_owned);
+        let whole = submission::flattened("main.tex", read, found);
+        assert!(whole.left.is_empty(), "{name}: {:?}", whole.left);
         let mut used: BTreeSet<String> = whole.files.into_iter().collect();
         used.extend(submission::used_files(&whole.text, found));
         let shipped: BTreeSet<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();

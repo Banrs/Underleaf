@@ -15,6 +15,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
     templates, the first-project tour among them, chosen in the New Project sheet's Template picker or by
     `new_project`. Their sources are `crates/texlocal-latex/src/templates/`.
   - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), refused to agents.
+  - Step 5, without Git: a newer zip of the open project compared with it and brought in file by file (`CompareZip`,
+    `ZipDiff`, `AcceptZip`), with a version before, refused to agents and without an MCP tool.
   - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings; a
     word limit and a page limit, each published beside its count with what is over; and the tagged-PDF switch
     (`SetTagging`) with its report of unsupported packages and figures without alternative text (`TaggingReport`).
@@ -72,6 +74,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
   journal's own counter may differ by a few words.
 - Turning tagging on writes only `tagging=on`. `lang` and `pdfstandard`, which the LaTeX Project's guidelines set
   beside it, are the author's to add, and the report doesn't ask for them.
+- A newer zip: files and folders whose names begin with `.` aren't compared, as History doesn't keep them. A file
+  renamed on Overleaf arrives as one added and one missing. A folder whose files all went to the Trash stays, empty.
+  A file reached through a link that leads out of the project is listed, and refused when accepted. Restoring the
+  "Before Changes from a Zip" version puts back what was changed or trashed and leaves the files the zip added.
 
 ## Where the next session runs
 

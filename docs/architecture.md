@@ -10,7 +10,7 @@ change makes a line here wrong, change the line in the same commit.
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
 | `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`; `project::loading` says whether the document a file is part of loads a package, and else which file's preamble takes it), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, those of the `import` package by its rules, comments taken out, the files it uses and what gives an anonymous submission away), a tagged PDF (`tagging`: the `\DocumentMetadata` switch as edits to a main file's text, and the loaded packages the LaTeX Project's tagging-status list says don't work with tagging, kept as data in `tagging_status.txt`, with the graphics that have no alternative text), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files, each main file for the engine whose fonts have its characters: `rich/glyphs.rs` holds which ones pdfLaTeX and Latin Modern typeset, measured with TeX Live 2023) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), a project's word and page limits (`settings.rs`) and the tagged-PDF switch and report (`session/tagging.rs`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a newer zip of the open project compared with it and brought in file by file (`zipchanges.rs`), a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), a project's word and page limits (`settings.rs`) and the tagged-PDF switch and report (`session/tagging.rs`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -205,6 +205,30 @@ line tools are installed, as until then it only offers to install them. Every ru
 - A pull, a discard and an abort save a version first, then the session takes what changed as it takes a change on
   disk: open documents reload, the tree follows, and History keeps the result as a change from outside. A pull is
   refused while conflicts from before are left, since git merges nothing then.
+
+## How a newer zip comes in
+
+`zipchanges.rs` compares a zip with the open project and brings in the files chosen of it, for a project whose
+co-authors work on Overleaf without Git. The zip is read as an import reads one (`import::zip_files`): without litter
+or `.git`, without a path that leaves the folder, and refused when it holds more than an import takes.
+
+- Both sides hold what History keeps and an export holds: no file or folder whose name begins with `.`, nothing in the
+  build folder, none of TeXLocal's own files. A folder that wraps the whole zip is dropped, unless the zip holds the
+  project's main file with that folder in its path. A zip's file whose path differs from a project file's only in case
+  is compared with that file.
+- Two files are the same when their bytes are, or when both are text and differ only in line endings. An open document
+  counts as the editor has it, and a comparison saves and writes nothing. Each file is read once into SHA-256 and
+  never held whole.
+- `compared` is a hash over the path and content hash of every file compared in the zip. Accepting reads the whole zip
+  again, keeping the chosen files' bytes as it hashes them, and is refused unless that reading gives `compared` again.
+  So what is written is what was compared, whatever became of the file on disk meanwhile, and a zip packed again with
+  the same files still passes.
+- An accept goes as a restore does: edits are saved, a "Before Changes from a Zip" version is taken, the shown document
+  gets its change as an edit for the editor, and the other files are written all or none. A text file the project has
+  keeps its own line endings. A chosen file the zip lacks goes to the Trash, and is put back if a write then fails.
+  The main file is never one of those. Nothing is written through a link that leads out of the project, over a file
+  too large for History to put back, or where a folder stands.
+- All three requests are refused to agents in `refused_to_agents`, as opening a zip is.
 
 ## What is kept on disk, and how hard it is flushed
 

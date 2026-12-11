@@ -62,6 +62,8 @@ before an agent first works on a project, and the menu bar shows the agents conn
   session.
   `open_project` takes a project of the library, by name or folder, or a folder or `.tex` file on disk, and refuses a
   zip, which only the person imports.
+  A newer zip's changes are the person's to choose file by file too: the core refuses an agent `CompareZip`, `ZipDiff`
+  and `AcceptZip`, and no tool sends them.
 - `projects`, `open_project`, `new_project` and `import_document` don't wait for the question: listing names reads no
   project, opening one asks at the first call about it, and a new project is a fresh one the person can trash.
 - Settings also shows the commands that add the helper to Claude Code (`claude mcp add texlocal -- …`) and Codex.

@@ -24,6 +24,15 @@ nonisolated protocol SourceRequest: WireRequest {}
 
 nonisolated protocol SyntaxRequest: WireRequest {}
 
+nonisolated struct AcceptZip: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AcceptZip"
+
+    var zip: String
+    var paths: [String]
+    var compared: String
+}
+
 nonisolated struct AddCitation: SessionRequest {
     typealias Reply = AddedCitation
     static let command = "AddCitation"
@@ -547,6 +556,13 @@ nonisolated struct CompareVersion: SessionRequest {
 
     var id: String
     var path: String
+}
+
+nonisolated struct CompareZip: SessionRequest {
+    typealias Reply = ZipChanges
+    static let command = "CompareZip"
+
+    var zip: String
 }
 
 nonisolated struct Compile: SessionRequest {
@@ -1611,6 +1627,10 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case notAZip = "not_a_zip"
     case zipTooLarge = "zip_too_large"
     case samePlace = "same_place"
+    case zipChanged = "zip_changed"
+    case noZipChange = "no_zip_change"
+    case zipLeadsOut = "zip_leads_out"
+    case zipNotForAgents = "zip_not_for_agents"
     case existsAlready = "exists_already"
     case openedNotDuplicated = "opened_not_duplicated"
     case arxivShellEscape = "arxiv_shell_escape"
@@ -2011,7 +2031,7 @@ nonisolated struct ReadText: SessionRequest {
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
-    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, commentAsTodo, tagging, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
+    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, commentAsTodo, tagging, agent, pull, discard, abortMerge, zipChanges, beforeOutside, outside, whileClosed
 
     var title: String {
         switch self {
@@ -2028,6 +2048,7 @@ nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
         case .pull: "Before a Pull"
         case .discard: "Before Discarding Changes"
         case .abortMerge: "Before Aborting the Merge"
+        case .zipChanges: "Before Changes from a Zip"
         case .beforeOutside: "Before Changes from Outside TeXLocal"
         case .outside: "Changed Outside TeXLocal"
         case .whileClosed: "Changed While TeXLocal Was Closed"
@@ -2780,6 +2801,32 @@ nonisolated struct WriteText: SessionRequest {
 nonisolated struct Written: Decodable, Hashable, Sendable {
     var file: String
     var count: Int
+}
+
+nonisolated struct ZipChange: Decodable, Hashable, Sendable {
+    var path: String
+    var change: ZipChangeKind
+    var binary: Bool
+    var tooLarge: Bool
+}
+
+nonisolated enum ZipChangeKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case added, changed, missing
+}
+
+nonisolated struct ZipChanges: Decodable, Hashable, Sendable {
+    var sameProject: Bool
+    var files: [ZipChange]
+    var same: Int
+    var compared: String
+}
+
+nonisolated struct ZipDiff: SessionRequest {
+    typealias Reply = [DiffLine]
+    static let command = "ZipDiff"
+
+    var zip: String
+    var path: String
 }
 
 nonisolated enum Zoom: Codable, Hashable, Sendable {
