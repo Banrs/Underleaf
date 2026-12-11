@@ -212,7 +212,7 @@ fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
             let line = rng.below(len / 8 + 3);
             json!({ "line": line, "author": rng.text(1), "date": "2026-12-10", "text": rng.text(2), "selections": selections })
         }
-        "ResolveComment" | "CommentAsTodo" => {
+        "ResolveComment" => {
             json!({ "line": rng.below(len / 8 + 3), "selections": selections })
         }
         "TableAt" => json!({ "selection": selection }),

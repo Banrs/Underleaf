@@ -15,7 +15,7 @@ Where the work stands, for the next session to pick up. Delete this file once it
   - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), refused to agents.
   - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings.
   - Step 8: comments written in the source, for the editor and for agents.
-- MCP has 48 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
+- MCP has 49 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
 - CI passes on Linux and on the Mac, including the Mac app build and the real-TeX job, so the Swift compiles and the
   `latexdiff` and Pandoc-download tests ran on a Mac.
 - Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
@@ -36,7 +36,6 @@ Where the work stands, for the next session to pick up. Delete this file once it
 - Pandoc's download is checked against the digest GitHub's API gives, as TinyTeX's is, and that API answers a
   network 60 times an hour: past that an install is refused until later, and the Mac job's download test checks nothing.
 - An imported document that needs characters pdfLaTeX lacks doesn't switch the project's engine.
-- `CommentAsTodo` doesn't add `\usepackage{todonotes}`.
 - A submission copy leaves `\import` and `\subimport` as written, with a warning.
 - The table grid leaves most `longtable`s as source (`\endhead`, `\caption`), doesn't read `\tabularnewline`, and
   doesn't re-pad a table indented with tabs.

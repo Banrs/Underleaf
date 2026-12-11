@@ -2684,3 +2684,88 @@ async fn a_fetched_citation_with_no_identifier_is_added_once() {
     );
     assert_eq!(rig.read("refs.bib"), bib);
 }
+
+const NOTED: &str =
+    "% NOTE(Ada, 2026-12-10): Cite this.\n% REPLY(Ben, 2026-12-11): Done?\nA claim.\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_turned_into_a_todo_note_adds_todonotes_to_the_main_file_with_a_version_before() {
+    let main = "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
+    let rig = Rig::open(&[("main.tex", main), ("ch.tex", NOTED)]).await;
+    rig.open_document("ch.tex");
+    let turned = rig.call("CommentAsTodo", json!({ "path": "ch.tex", "line": 2 }));
+    assert_eq!(
+        (&turned["addedTo"], &turned["needsPackage"]),
+        (&json!("main.tex"), &json!(false))
+    );
+    assert_eq!(names(&turned["written"], "file"), ["main.tex"]);
+    assert_eq!(
+        rig.read("main.tex"),
+        main.replace("{amsmath}\n", "{amsmath}\n\\usepackage{todonotes}\n")
+    );
+    // The thread is in the shown document, so it is the editor's to change, as an edit it can undo.
+    let notes = "\\todo[author={Ada}]{Cite this.}%\n\\todo[author={Ben}]{Done?}%";
+    let end = NOTED.find("\nA claim").unwrap();
+    assert_eq!(turned["edits"]["path"], "ch.tex");
+    assert_eq!(
+        turned["edits"]["edits"],
+        json!([{ "start": 0, "length": end, "text": notes }])
+    );
+    let versions = rig.call("ListVersions", json!({}));
+    assert_eq!(versions[0]["reason"], "commentAsTodo");
+    assert_eq!(turned["snapshot"], versions[0]["id"]);
+
+    let gone = rig.refuse("CommentAsTodo", json!({ "path": "ch.tex", "line": 3 }));
+    assert_eq!(gone, ErrorKind::NotFound);
+    let bib = rig.refuse("CommentAsTodo", json!({ "path": "refs.bib", "line": 1 }));
+    assert_eq!(bib, ErrorKind::Invalid);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_todo_note_in_the_shown_main_file_is_one_edit_of_it_and_a_document_that_loads_todonotes_gets_nothing_added()
+ {
+    let main =
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{NOTED}\\end{{document}}\n");
+    let rig = Rig::open(&[("main.tex", main.as_str())]).await;
+    rig.open_document("main.tex");
+    let before = rig.call("ListVersions", json!({}));
+    let turned = rig.call("CommentAsTodo", json!({ "path": "main.tex", "line": 3 }));
+    assert_eq!(turned["addedTo"], "main.tex");
+    assert_eq!(turned["written"], json!([]));
+    let edits = turned["edits"]["edits"].as_array().unwrap();
+    assert_eq!(
+        (&edits[0]["start"], &edits[0]["text"]),
+        (
+            &json!("\\documentclass{article}".len()),
+            &json!("\n\\usepackage{todonotes}")
+        )
+    );
+    assert_eq!(edits[1]["start"], main.find("% NOTE").unwrap());
+    assert!(turned["snapshot"].is_null(), "{turned}");
+    assert_eq!(rig.call("ListVersions", json!({})), before);
+    assert_eq!(rig.read("main.tex"), main);
+
+    let loads = "\\documentclass{article}\n\\input{preamble}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
+    let rig = Rig::open(&[
+        ("main.tex", loads),
+        ("preamble.tex", "\\usepackage[obeyFinal]{todonotes}\n"),
+        ("ch.tex", NOTED),
+    ])
+    .await;
+    rig.open_document("ch.tex");
+    let turned = rig.call("CommentAsTodo", json!({ "path": "ch.tex", "line": 1 }));
+    assert_eq!(
+        (&turned["addedTo"], &turned["needsPackage"]),
+        (&Value::Null, &json!(false))
+    );
+    assert_eq!(turned["written"], json!([]));
+    assert_eq!(rig.read("main.tex"), loads);
+
+    let rig = Rig::open(&[("main.tex", "\\input{ch}\n"), ("ch.tex", NOTED)]).await;
+    rig.open_document("ch.tex");
+    let turned = rig.call("CommentAsTodo", json!({ "path": "ch.tex", "line": 1 }));
+    assert_eq!(
+        (&turned["addedTo"], &turned["needsPackage"]),
+        (&Value::Null, &json!(true))
+    );
+}

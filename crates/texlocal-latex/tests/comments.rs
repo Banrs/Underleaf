@@ -2,8 +2,11 @@ mod common;
 
 use common::{apply, caret, run};
 use serde_json::{Value, json};
-use texlocal_latex::facts::Facts;
-use texlocal_latex::syntax::comments::{self, Entry, EntryKind, Thread, without_threads};
+use texlocal_latex::facts::{Facts, Place};
+use texlocal_latex::project::{Loading, Scan, loading};
+use texlocal_latex::syntax::comments::{
+    self, Entry, EntryKind, TODONOTES, Thread, todonotes, without_threads,
+};
 use texlocal_latex::syntax::{SourceDocument, Text};
 use texlocal_latex::{FileKind, project};
 
@@ -235,31 +238,81 @@ fn a_line_with_no_thread_or_past_the_end_changes_nothing() {
     for (call, line) in [
         ("ReplyComment", 1),
         ("ResolveComment", 1),
-        ("CommentAsTodo", 1),
         ("AddComment", 3),
         ("AddComment", 0),
     ] {
         let args = json!({ "line": line, "author": "A", "date": "2026-12-10", "text": "x", "selections": [] });
         let args = match call {
-            "ResolveComment" | "CommentAsTodo" => json!({ "line": line, "selections": [] }),
+            "ResolveComment" => json!({ "line": line, "selections": [] }),
             _ => args,
         };
         assert_eq!(run(&mut doc, call, args), Value::Null, "{call} {line}");
     }
+    assert_eq!(todonotes("Para\n", 1), None);
 }
 
 #[test]
 fn a_thread_becomes_todonotes_with_its_authors_and_escaped_text() {
-    let mut doc =
-        SourceDocument::new("  % NOTE(Ada, 2026-12-10): 50% of $x_1$?\n  % TODO: cite\n  Para\n");
-    changed(
-        &mut doc,
-        "CommentAsTodo",
-        json!({ "line": 1, "selections": [] }),
-    );
+    let text = "Intro.\n  % NOTE(Ada, 2026-12-10): 50% of $x_1$?\n  % REPLY(Ben, 2026-12-11): Yes.\n  % TODO: cite\n  Para\n";
+    let notes = "  \\todo[author={Ada}]{50\\% of \\$x\\_1\\$?}%\n  \\todo[author={Ben}]{Yes.}%";
+    let place = Place {
+        line: 2,
+        column: 0,
+        length: "  % NOTE(Ada, 2026-12-10): 50% of $x_1$?\n  % REPLY(Ben, 2026-12-11): Yes.".len()
+            as u32,
+    };
+    assert_eq!(todonotes(text, 3), Some((place, notes.to_owned())));
+}
+
+#[test]
+fn a_package_goes_in_the_preamble_of_the_document_a_file_is_part_of_unless_it_loads_it() {
+    let scan = |files: &[(&str, &str)]| {
+        let facts = files.iter().map(|(file, text)| {
+            let facts = Facts::read(text, FileKind::Tex);
+            ((*file).to_owned(), std::sync::Arc::new(facts))
+        });
+        let names = files.iter().map(|(file, _)| (*file).to_owned()).collect();
+        Scan::new(facts.collect(), names, std::sync::Arc::default())
+    };
+    let add_to = |file: &str| Loading::AddTo(file.to_owned());
+    let main = "\\documentclass{article}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
+    let alone = "\\documentclass{article}\n\\begin{document}\nA letter.\n\\end{document}\n";
+    let files = [
+        ("main.tex", main),
+        ("ch.tex", "Text.\n"),
+        ("letter.tex", alone),
+        ("notes.tex", "Loose.\n"),
+    ];
+    let read = scan(&files);
+    let of = |file| loading(&read, Some("main.tex"), file, TODONOTES);
+    assert_eq!(of("ch.tex"), add_to("main.tex"));
+    assert_eq!(of("letter.tex"), add_to("letter.tex"));
+    assert_eq!(of("notes.tex"), Loading::NoPreamble);
     assert_eq!(
-        doc.text(),
-        "  \\todo[author={Ada}]{50\\% of \\$x\\_1\\$?}%\n  % TODO: cite\n  Para\n"
+        loading(&read, None, "ch.tex", TODONOTES),
+        Loading::NoPreamble
+    );
+
+    let main = "\\input{preamble}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
+    let preamble = "\\documentclass{article}\n\\usepackage{amsmath}\n";
+    let files = [
+        ("main.tex", main),
+        ("preamble.tex", preamble),
+        ("ch.tex", "Text.\n"),
+    ];
+    assert_eq!(
+        loading(&scan(&files), Some("main.tex"), "ch.tex", TODONOTES),
+        add_to("preamble.tex")
+    );
+    let loads = "\\documentclass{article}\n\\usepackage[obeyFinal]{todonotes}\n";
+    let files = [
+        ("main.tex", main),
+        ("preamble.tex", loads),
+        ("ch.tex", "Text.\n"),
+    ];
+    assert_eq!(
+        loading(&scan(&files), Some("main.tex"), "ch.tex", TODONOTES),
+        Loading::Loaded
     );
 }
 

@@ -59,7 +59,6 @@ calls! {
         AddComment { line: u32, author: String, date: String, text: String, selections: Vec<TextRange> } -> Option<Change> = comments::add(&doc.text, line, &author, &date, &text).map(|e| Change::one(e, &selections));
         ReplyComment { line: u32, author: String, date: String, text: String, selections: Vec<TextRange> } -> Option<Change> = comments::reply(&doc.text, line, &author, &date, &text).map(|e| Change::one(e, &selections));
         ResolveComment { line: u32, selections: Vec<TextRange> } -> Option<Change> = comments::resolve(&doc.text, line).map(|e| Change::one(e, &selections));
-        CommentAsTodo { line: u32, selections: Vec<TextRange> } -> Option<Change> = comments::as_todonote(&doc.text, line).map(|e| Change::one(e, &selections));
     }
 }
 

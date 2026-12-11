@@ -193,6 +193,12 @@ on_project! {
         /// A line of the thread, from 1, as `comments` gives it.
         line: u32,
     }
+    CommentAsTodo {
+        /// The LaTeX file, relative to the project's folder.
+        path: String,
+        /// A line of the thread, from 1, as `comments` gives it.
+        line: u32,
+    }
     PdfLocation {
         /// The source file, relative to the project's folder.
         file: String,
@@ -613,6 +619,15 @@ pub(crate) fn list() -> Vec<Tool> {
             "Resolves the thread at `line` by taking its lines out of the file. History keeps the version before, so \
              it can be read and put back. Resolve a comment only when the person asked, or when it asked for a change \
              now made and the person wants it closed.",
+        ),
+        tool::<CommentAsTodo>(
+            "comment_as_todo",
+            "Show a comment in the PDF",
+            Does::Overwrites,
+            "Turns the thread at `line` into notes the PDF shows in its margin: a `\\todo{…}` of the `todonotes` \
+             package for each of its entries, with its author, in place of the thread's lines. When the document \
+             doesn't load `todonotes`, `\\usepackage{todonotes}` is added to its preamble in the same change, so it \
+             still compiles. Do it only when the person asked to see a comment in the PDF.",
         ),
         tool::<PdfLocation>(
             "pdf_location",
@@ -1080,6 +1095,14 @@ impl Tools {
                 let input = json!(a);
                 let change = text::Change::Resolved(a.path, a.line);
                 ask(a.project, "AgentResolveComment", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
+            "comment_as_todo" => {
+                let a: CommentAsTodo = args(request)?;
+                let input = json!(a);
+                let change = text::Change::Noted(a.path, a.line);
+                ask(a.project, "AgentCommentAsTodo", input, move |v| {
                     (text::changed(&change, &v), v)
                 })
             }

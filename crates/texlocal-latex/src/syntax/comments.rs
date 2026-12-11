@@ -18,8 +18,12 @@ use serde::Serialize;
 
 use super::scan::{Scanner, Visit};
 use super::{Line, Text, TextEdit, edit, indentation, is, splice};
+use crate::facts::Place;
 use crate::rich::write::escaped;
 use crate::utf16;
+
+/// The package whose `\todo` a thread is turned into.
+pub const TODONOTES: &str = "todonotes";
 
 static NOTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*%[ \t]*(NOTE|REPLY)\(([^,)]*),[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*\)[ \t]*:[ \t]*(.*?)[ \t]*$")
@@ -207,6 +211,18 @@ pub fn as_todonote(text: &Text, line: u32) -> Option<TextEdit> {
         text.bounds(last).end - start,
         notes.join(&newline(text, first)),
     ))
+}
+
+/// `as_todonote`'s change to a whole text, as where it is and what goes there.
+pub fn todonotes(source: &str, line: u32) -> Option<(Place, String)> {
+    let text = Text::new(source);
+    let TextEdit {
+        start,
+        length,
+        text: notes,
+    } = as_todonote(&text, line)?;
+    let range = start as usize..(start + length) as usize;
+    Some((Place::of(&text, range), notes))
 }
 
 /// The text with every thread's lines taken out, or none when it has no thread.

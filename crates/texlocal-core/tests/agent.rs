@@ -499,6 +499,45 @@ async fn an_agent_comments_replies_and_resolves_with_a_version_before_and_the_pr
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_turns_a_comment_into_a_todo_note_and_the_main_file_loads_todonotes() {
+    let rig = project().await;
+    let doc = rig.open_document("ch.tex");
+    doc.edit(0, 0, "% TODO: tighten\n", None, false);
+    let turned = ask(
+        &rig,
+        "AgentCommentAsTodo",
+        json!({ "path": "ch.tex", "line": 1 }),
+    )
+    .await;
+    assert_eq!(
+        (&turned["addedTo"], &turned["needsPackage"]),
+        (&json!("main.tex"), &json!(false))
+    );
+    assert!(turned["edits"].is_null(), "{turned}");
+    let mut written = common::names(&turned["written"], "file");
+    written.sort();
+    assert_eq!(written, ["ch.tex", "main.tex"]);
+    assert!(turned["snapshot"].is_string(), "{turned}");
+    assert_eq!(rig.read("ch.tex"), format!("\\todo{{tighten}}%\n{CHAPTER}"));
+    assert_eq!(
+        rig.read("main.tex"),
+        MAIN.replace("{article}\n", "{article}\n\\usepackage{todonotes}\n")
+    );
+    assert_eq!(reasons(&rig)[0], "agent");
+
+    let again = json!({ "path": "ch.tex", "line": 1 });
+    assert_eq!(
+        refused(&rig, "AgentCommentAsTodo", again).await,
+        ErrorKind::NotFound
+    );
+    let hidden = json!({ "path": ".hidden/ch.tex", "line": 1 });
+    assert_eq!(
+        refused(&rig, "AgentCommentAsTodo", hidden).await,
+        ErrorKind::Invalid
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agents_replace_all_saves_a_version_only_when_something_matches() {
     let rig = project().await;
     let replace = |query: &str| json!({ "query": query, "replacement": "x", "matchCase": true, "wholeWord": false });
