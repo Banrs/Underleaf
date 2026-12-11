@@ -28,7 +28,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       TINYTEX: v2026.10
-      TEX_PACKAGES: glossaries nomencl makeindex koma-script synctex latexdiff ulem listings
+      TEX_PACKAGES: glossaries nomencl makeindex koma-script synctex latexdiff ulem listings beamer pgf translator tikzposter a0poster ae extsizes xstring ieeetran cite acmart caption cmap comment environ trimspaces fancyhdr hyperxmp ifmtarg microtype mmap ncctools oberdiek preprint textcase totpages llncs elsarticle apa7 biblatex biblatex-apa biber logreq endfloat scalerel threeparttable upquote cm-super tagpdf pdfmanagement-testphase latex-lab l3experimental etoolbox todonotes xcolor xkeyval import fontspec babel-hebrew babel-arabic luaotfload gnu-freefont
       TEXPRESSO: ${{ github.workspace }}/.texpresso
     steps:
       - uses: actions/checkout@v7
