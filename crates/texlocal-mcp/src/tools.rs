@@ -306,6 +306,14 @@ on_project! {
         engine: Option<EngineArg>,
         /// Whether a build stops at its first error rather than carrying on.
         stop_on_first_error: Option<bool>,
+        /// The most words the document may have, counted as `outline` counts them. 0 takes the limit off.
+        word_limit: Option<u32>,
+        /// The most pages the built PDF may have. 0 takes the limit off.
+        page_limit: Option<u32>,
+    }
+    SetTagging {
+        /// True to have LaTeX tag the PDF, false to take that back.
+        on: bool,
     }
     PageImage {
         /// The PDF page, from 1.
@@ -500,11 +508,12 @@ enum Does {
 }
 
 /// The tools that change nothing more when called again with the same arguments.
-const IDEMPOTENT: [&str; 9] = [
+const IDEMPOTENT: [&str; 10] = [
     "write_file",
     "add_reference",
     "import_references",
     "restore_version",
+    "set_tagging",
     "settings",
     "stop_compile",
     "clean",
@@ -580,8 +589,9 @@ pub(crate) fn list() -> Vec<Tool> {
             "project",
             "Project",
             Does::Reads,
-            "Describes a project: its main file, engine and settings, its files, its PDF, how its last build went, \
-             and which files are open in the editor with unsaved edits.",
+            "Describes a project: its main file, engine and settings, its files, its word count and its PDF's page \
+             count, each against the limit the project sets with what is over, how its last build went, and which \
+             files are open in the editor with unsaved edits.",
         ),
         tool::<ReadFile>(
             "read_file",
@@ -628,7 +638,11 @@ pub(crate) fn list() -> Vec<Tool> {
             "outline",
             "Outline",
             Does::Reads,
-            "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+            "Gives the document's parts, chapters and sections in order, with where each is, and its word count, \
+             against the project's word limit when it has one. The count is of the text a reader sees: running text, \
+             headings, captions, footnotes, the abstract and table cells, through the files the main file inputs. \
+             Commands, maths, comments, verbatim text, labels, citation keys, file names and the bibliography are \
+             left out, so it can differ from a journal's own count.",
         ),
         tool::<Comments>(
             "comments",
@@ -826,9 +840,30 @@ pub(crate) fn list() -> Vec<Tool> {
             "settings",
             "Project settings",
             Does::Adds,
-            "Changes the project's settings: its main file, its engine, and whether a build stops at its first \
-             error. Give only what changes. Shell escape, which lets TeX run programs, is for the person to turn on \
-             in TeXLocal, not for an agent.",
+            "Changes the project's settings: its main file, its engine, whether a build stops at its first error, \
+             and its word limit and page limit, which `project` and `outline` show the counts against. Give only \
+             what changes; 0 takes a limit off. Shell escape, which lets TeX run programs, is for the person to turn \
+             on in TeXLocal, not for an agent.",
+        ),
+        tool::<OnProject>(
+            "tagging",
+            "Tagged PDF report",
+            Does::Reads,
+            "Says whether the main file asks LaTeX to tag the PDF, as an accessible PDF needs, and what tagging \
+             doesn't cover: a LaTeX too old for it or an engine it doesn't run on, the packages the document loads \
+             that the LaTeX Project's tagging-status list says don't work with tagging, and each graphic with no \
+             alternative text, by file and line. TeXLocal reports these and repairs none: give a graphic `alt={…}` \
+             in its options, or `artifact` if it is decoration.",
+        ),
+        tool::<SetTagging>(
+            "set_tagging",
+            "Turn tagging on or off",
+            Does::Adds,
+            "Turns LaTeX's own PDF tagging on or off in the main file. On writes `\\DocumentMetadata{tagging=on}` \
+             on a line above `\\documentclass`, or adds the key to the `\\DocumentMetadata` the file has; off takes \
+             the key out again, and the line when the key was all it held. Needs LaTeX 2025-06-01 or later, with \
+             pdfLaTeX or LuaLaTeX. Refused when the file sets tagging with its own `testphase` or `tagging-setup` \
+             keys, which are left as they are. Compile afterwards, and read `tagging` for what tagging doesn't cover.",
         ),
         tool::<OnProject>(
             "stop_compile",
@@ -1320,13 +1355,28 @@ impl Tools {
             }
             "settings" => {
                 let a: Settings = args(request)?;
-                if a.main_file.is_none() && a.engine.is_none() && a.stop_on_first_error.is_none() {
-                    let nothing =
-                        "Nothing to change: give `main_file`, `engine` or `stop_on_first_error`.";
+                let build =
+                    a.main_file.is_none() && a.engine.is_none() && a.stop_on_first_error.is_none();
+                if build && a.word_limit.is_none() && a.page_limit.is_none() {
+                    let nothing = "Nothing to change: give `main_file`, `engine`, `stop_on_first_error`, \
+                                   `word_limit` or `page_limit`.";
                     return Err(nothing.to_owned().into());
                 }
                 let patch = json!(a);
                 (a.project, Ask::Settings(patch))
+            }
+            "tagging" => {
+                let a: OnProject = args(request)?;
+                ask(a.project, "TaggingReport", json!({}), |v| {
+                    (text::tagging(&v), v)
+                })
+            }
+            "set_tagging" => {
+                let a: SetTagging = args(request)?;
+                let (input, change) = (json!(a), text::Change::Tagging(a.on));
+                ask(a.project, "AgentSetTagging", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
             }
             "stop_compile" => {
                 let a: OnProject = args(request)?;

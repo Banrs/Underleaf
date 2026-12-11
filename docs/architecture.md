@@ -9,8 +9,8 @@ change makes a line here wrong, change the line in the same commit.
 
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
-| `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`; `project::loading` says whether the document a file is part of loads a package, and else which file's preamble takes it), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, those of the `import` package by its rules, comments taken out, the files it uses and what gives an anonymous submission away), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files, each main file for the engine whose fonts have its characters: `rich/glyphs.rs` holds which ones pdfLaTeX and Latin Modern typeset, measured with TeX Live 2023) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`; `project::loading` says whether the document a file is part of loads a package, and else which file's preamble takes it), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, those of the `import` package by its rules, comments taken out, the files it uses and what gives an anonymous submission away), a tagged PDF (`tagging`: the `\DocumentMetadata` switch as edits to a main file's text, and the loaded packages the LaTeX Project's tagging-status list says don't work with tagging, kept as data in `tagging_status.txt`, with the graphics that have no alternative text), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files, each main file for the engine whose fonts have its characters: `rich/glyphs.rs` holds which ones pdfLaTeX and Latin Modern typeset, measured with TeX Live 2023) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), a project's word and page limits (`settings.rs`) and the tagged-PDF switch and report (`session/tagging.rs`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -103,7 +103,9 @@ timer alone, so it fires at most that often.
 `-synctex=-1` and the build folder as `-outdir` and `-auxdir`. A project that hasn't been granted shell escape
 runs with `-norc` and the user's own `latexmkrc`, so the project's isn't read. When the run ends, the last
 16 MB of the log is read and parsed (`logparse.rs`), the result is published, and the SyncTeX is parsed ahead
-of the first click.
+of the first click. The same log gives the PDF's page count ("Output written on … (N pages") and the LaTeX release
+(`LaTeX2e <2025-06-01>`), so nothing opens the PDF to count its pages; for a PDF an earlier run of the app left, the
+log beside it is read when the project opens.
 
 SyncTeX is written plain (`-synctex=-1`): gzipping it took pdfLaTeX a sixth as long again on the 400-page book
 (1.85 s a pass against 1.55 s), and a plain file parses in 50 ms where the gzipped one took 71 ms. It is four
@@ -117,6 +119,36 @@ as above (`compile::start_in`, shell escape only if the project has it) into a t
 **Live Preview** runs a patched TeXpresso (`tools/texpresso`) as a child process speaking JSON lines
 (`texpresso.rs`, `session/live.rs`). Each revision of the document is written to the run's own temporary
 folder as `live.pdf.N.pdf` with `live.pdf.N.synctex` beside it, and TeXpresso removes the one before last.
+
+## Limits and a tagged PDF
+
+A project's `.texlocal.json` holds an optional `wordLimit` and `pageLimit`. `SetSettings` sets one with a number and
+takes it off with 0, since a field left out of its patch changes nothing; a change of only the limits starts no
+build. The counts are published with their limits, each as the limit and how far the count is over it: the `outline`
+section's `words` with `wordLimit`, and the `build` section's `pages` with `pageLimit`. A change to the limits, in
+the app or in the file on disk, republishes both.
+
+There is one word count, `Prose::words` in `texlocal-latex/src/syntax/prose.rs`, behind the count of a selection and
+of the project. The project's is the sum over the files the main file reads, each up to its `\end{document}`. It
+counts the text a reader sees: running text, headings, captions, footnotes, the abstract, table cells and `\text{}`
+in maths, with a hyphenated or apostrophed word as one and a URL as one. It leaves out commands and their labels,
+keys and file names, maths, comments, verbatim, numbers standing alone and the bibliography.
+`the_word_count_takes_the_text_a_reader_sees_and_leaves_out_what_only_latex_reads` pins this.
+
+Tagging is LaTeX's own. `tagging::switch` gives the edits that write `\DocumentMetadata{tagging=on}` on a line above
+`\documentclass`, or add the key to the `\DocumentMetadata` the file has, and that take the key out again, with its
+line when the key was all the line held; a person's other keys stay, and a file whose own `testphase` or
+`tagging-setup` keys decide is left as it is. `SetTagging` applies them as any project edit, with a "Before Changing
+Tagging" version first. The key and the release that takes it (2025-06-01) are from the LaTeX Project's usage
+guidelines and LaTeX News 41, as `tagging.rs` says with the day they were read.
+
+`TaggingReport` reads the files as the editor has them and lists what the main file's document loads from
+`tagging_status.txt`: the packages the LaTeX Project's tagging-status list
+(`https://latex3.github.io/tagging-project/tagging-status/`) marks `currently-incompatible` or `no-support`. The file
+is a copy, with the day it was read, and the list changes as packages are updated, so the copy ages and is renewed by
+hand; `LIST_THROUGH` names how far a copy that isn't whole reaches. The report also lists each `\includegraphics`,
+`\tikz`, `tikzpicture` and `picture` with none of `alt`, `artifact` and `actualtext`, and says when the last build's
+log names a LaTeX older than the key or the project's engine is XeLaTeX, which the tagging code doesn't run on.
 
 ## What an import goes through
 

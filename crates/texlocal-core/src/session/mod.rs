@@ -31,6 +31,7 @@ mod live;
 mod navigate;
 mod scans;
 mod state;
+mod tagging;
 mod watch;
 
 use std::cell::Cell;

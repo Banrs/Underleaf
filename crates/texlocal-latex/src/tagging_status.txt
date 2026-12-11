@@ -1,0 +1,122 @@
+# Packages that the LaTeX Project's tagging-status list marks as not working with tagging.
+# Read from https://latex3.github.io/tagging-project/tagging-status/full as it stood on 2026-12-10.
+#
+# Each line is a status and a package's name. The list's `currently-incompatible` is a package that doesn't work
+# with the tagging code yet and is expected to be updated; its `no-support` is one that isn't expected to be.
+#
+# The list changes as packages are updated, so this copy ages. To renew it, take every package with one of these
+# two statuses from the page, and set LIST_READ in tagging.rs to the day it was read.
+#
+# This copy holds the list's packages from its start to `esint`, in the page's order by name. The page listed 521
+# entries as currently-incompatible and 64 as no-support that day, so the later names are still to be added; once
+# they are, set LIST_THROUGH in tagging.rs to None.
+no-support arcs
+currently-incompatible aboensis
+currently-incompatible abraces
+currently-incompatible adjustbox
+currently-incompatible algorithm2e
+currently-incompatible amsaddr
+currently-incompatible amscd
+currently-incompatible amscdx
+no-support appendixnumberbeamer
+currently-incompatible apxproof
+no-support arabi
+no-support arabtex
+no-support arabxetex
+currently-incompatible aramaic
+currently-incompatible arrayjob
+currently-incompatible arydshln
+currently-incompatible ascmac
+currently-incompatible asymptote
+currently-incompatible attachfile
+currently-incompatible attachfile2
+currently-incompatible authblk
+currently-incompatible auto-pst-pdf
+currently-incompatible auto-pst-pdf-lua
+currently-incompatible autoaligne
+currently-incompatible autobreak
+no-support autonum
+no-support axessibility
+currently-incompatible background
+currently-incompatible bardiag
+currently-incompatible bchart
+no-support bclogo
+no-support beamerposter
+currently-incompatible biblatex2bibitem
+currently-incompatible biblist
+currently-incompatible bibunits
+currently-incompatible bicaption
+no-support bidi
+no-support bidicontour
+no-support bidihl
+no-support bidipagegrid
+no-support bidishadowtext
+currently-incompatible bigdelim
+currently-incompatible bigfoot
+currently-incompatible blkarray
+currently-incompatible boites
+currently-incompatible boldline
+currently-incompatible booklet
+currently-incompatible bounddvi
+currently-incompatible breakurl
+currently-incompatible breqn
+currently-incompatible bussproofs
+currently-incompatible bytefield
+currently-incompatible cancel
+currently-incompatible capt-of
+currently-incompatible captdef
+currently-incompatible caption
+currently-incompatible caption2
+currently-incompatible cases
+currently-incompatible ccaption
+currently-incompatible censor
+currently-incompatible centeredline
+currently-incompatible changes
+currently-incompatible chemfig
+currently-incompatible chemformula
+currently-incompatible chessboard
+currently-incompatible chessfss
+currently-incompatible chkfloat
+currently-incompatible chronology
+currently-incompatible chronosys
+currently-incompatible citation-style-language
+currently-incompatible clrstrip
+currently-incompatible codehigh
+currently-incompatible collref
+no-support colordvi
+currently-incompatible commutative-diagrams
+currently-incompatible contour
+currently-incompatible coolfn
+currently-incompatible cprotect
+currently-incompatible crop
+currently-incompatible ctable
+currently-incompatible ctex
+currently-incompatible currvita
+currently-incompatible curve2e
+currently-incompatible cuted
+currently-incompatible cwpuzzle
+currently-incompatible dashbox
+currently-incompatible dashundergaps
+currently-incompatible dblfnote
+currently-incompatible dcpic
+currently-incompatible decorule
+currently-incompatible diagbox
+currently-incompatible diagram
+currently-incompatible dirtree
+currently-incompatible doc
+currently-incompatible dotseqn
+currently-incompatible dpfloat
+currently-incompatible dsptricks
+currently-incompatible ducksay
+currently-incompatible easyfig
+currently-incompatible easylist
+currently-incompatible easytable
+currently-incompatible ebproof
+currently-incompatible eepic
+currently-incompatible egpeirce
+currently-incompatible empheq
+currently-incompatible enumerate
+currently-incompatible epsf
+currently-incompatible eqlist
+currently-incompatible eqnarray
+currently-incompatible eqparbox

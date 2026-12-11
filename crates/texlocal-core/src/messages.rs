@@ -211,6 +211,10 @@ texlocal_latex::messages! {
     push_rejected = "The remote has commits this copy doesn’t. Pull first, then push again.";
     not_a_git_url(url) = "“{url}” isn’t a URL Git can clone.";
 
+    tagging_no_main = "Tagging is set in the main file, and this project has none.";
+    latex_too_old_to_tag(release, needed) = r"This LaTeX is the release of {release}. \DocumentMetadata takes tagging=on from the release of {needed}: an older LaTeX reports the key as unknown and leaves the PDF untagged. Update TeX to tag this document.";
+    engine_cant_tag = "LaTeX’s tagging runs on pdfLaTeX and LuaLaTeX, and this project builds with XeLaTeX. Choose one of those two as the project’s engine to tag its PDF.";
+
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";
     no_texpresso = "TeXpresso wasn't found. Choose the folder it's in, in Settings.";

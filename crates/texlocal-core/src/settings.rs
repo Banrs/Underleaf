@@ -20,6 +20,10 @@ pub struct StoredSettings {
     pub main_file: String,
     pub engine: Engine,
     pub stop_on_first_error: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_limit: Option<u32>,
 }
 
 impl Default for StoredSettings {
@@ -28,11 +32,28 @@ impl Default for StoredSettings {
             main_file: "main.tex".into(),
             engine: Engine::default(),
             stop_on_first_error: false,
+            word_limit: None,
+            page_limit: None,
         }
     }
 }
 
+/// The limits a project sets for its document. A limit of nothing is no limit, as a file written by hand may have it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub words: Option<u32>,
+    pub pages: Option<u32>,
+}
+
 impl StoredSettings {
+    pub fn limits(&self) -> Limits {
+        let set = |limit: Option<u32>| limit.filter(|&limit| limit > 0);
+        Limits {
+            words: set(self.word_limit),
+            pages: set(self.page_limit),
+        }
+    }
+
     pub fn output(&self, build: &Path, ext: &str) -> Result<PathBuf, CoreError> {
         let main = safe_rel_file(&self.main_file)?;
         let base = Path::new(&main).file_stem().unwrap_or_default();
@@ -160,6 +181,13 @@ pub fn write_settings(file: &Path, patch: &SettingsPatch) -> Result<(), CoreErro
         settings.stop_on_first_error = patch
             .stop_on_first_error
             .unwrap_or(settings.stop_on_first_error);
+        let set = |limit: Option<u32>, stored: &mut Option<u32>| {
+            if let Some(limit) = limit {
+                *stored = (limit > 0).then_some(limit);
+            }
+        };
+        set(patch.word_limit, &mut settings.word_limit);
+        set(patch.page_limit, &mut settings.page_limit);
         Ok(())
     })
 }
@@ -189,19 +217,38 @@ pub struct ProjectSettings {
     engine: Engine,
     stop_on_first_error: bool,
     shell_escape: bool,
+    // The most words the document may have, counted as the outline counts them, when a limit is set.
+    word_limit: Option<u32>,
+    // The most pages the built PDF may have, when a limit is set.
+    page_limit: Option<u32>,
+}
+
+impl ProjectSettings {
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            words: self.word_limit,
+            pages: self.page_limit,
+        }
+    }
 }
 
 pub fn shown(project: &Project, main: Option<String>) -> ProjectSettings {
+    let stored = read_settings(&project.settings);
+    let Limits { words, pages } = stored.limits();
     let StoredSettings {
         main_file,
         engine,
         stop_on_first_error,
-    } = read_settings(&project.settings);
+        word_limit: _,
+        page_limit: _,
+    } = stored;
     ProjectSettings {
         main_file: main.unwrap_or(main_file),
         engine,
         stop_on_first_error,
         shell_escape: granted(project),
+        word_limit: words,
+        page_limit: pages,
     }
 }
 
@@ -212,6 +259,9 @@ pub struct SettingsPatch {
     pub engine: Option<Engine>,
     pub stop_on_first_error: Option<bool>,
     pub shell_escape: Option<bool>,
+    // A field left out changes nothing, so a limit is cleared by setting it to 0.
+    pub word_limit: Option<u32>,
+    pub page_limit: Option<u32>,
 }
 
 impl SettingsPatch {
@@ -223,8 +273,25 @@ impl SettingsPatch {
                 engine: None,
                 stop_on_first_error: None,
                 shell_escape: Some(_),
+                word_limit: None,
+                page_limit: None,
             }
         )
+    }
+
+    /// Whether the patch sets limits and nothing else, which changes nothing a build reads.
+    pub(crate) fn is_limits_only(&self) -> bool {
+        let builds_the_same = matches!(
+            self,
+            Self {
+                main_file: None,
+                engine: None,
+                stop_on_first_error: None,
+                shell_escape: None,
+                ..
+            }
+        );
+        builds_the_same && (self.word_limit.is_some() || self.page_limit.is_some())
     }
 }
 

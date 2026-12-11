@@ -68,6 +68,10 @@ crate::messages! {
     pdf_author = "pdfauthor puts the authors’ names in the PDF’s properties, which reviewers can see.";
     home_folder(path) = "{path} names a home folder, whose name is usually its owner’s.";
 
+    no_documentclass = r"Tagging is turned on in a line above \documentclass, and the main file has no \documentclass.";
+    metadata_unread = r"The main file’s \DocumentMetadata is never closed, so it was left as it is.";
+    tagging_by_own_keys = r"The main file’s \DocumentMetadata sets tagging with testphase or tagging-setup, so it was left as it is. Change those keys in the file.";
+
     unreadable_tree(error) = "Pandoc’s reading of the document couldn’t be understood: {error}";
     old_pandoc(version) = "Importing needs Pandoc 3.1.6 or later, and this Pandoc gave its document tree as version {version}.";
     raw(format) = "Raw {format}";

@@ -57,6 +57,8 @@ pub enum Reason {
     ImportReferences,
     #[schemars(title = "Before Turning a Comment into a Todo Note")]
     CommentAsTodo,
+    #[schemars(title = "Before Changing Tagging")]
+    Tagging,
     #[schemars(title = "Before an Agent’s Edits")]
     Agent,
     #[schemars(title = "Before a Pull")]

@@ -289,6 +289,13 @@ nonisolated struct AgentRestore: SessionRequest {
     var paths: [String]?
 }
 
+nonisolated struct AgentSetTagging: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "AgentSetTagging"
+
+    var on: Bool
+}
+
 nonisolated struct AgentTrash: SessionRequest {
     typealias Reply = String?
     static let command = "AgentTrash"
@@ -314,6 +321,7 @@ nonisolated struct AlignTableColumn: SourceRequest {
 nonisolated struct Analysis: Decodable, Hashable, Sendable {
     var tree: [OutlineNode]
     var words: Int
+    var wordLimit: Limit?
     var headingStyles: [HeadingStyle]
     var packages: [String]
 }
@@ -393,6 +401,8 @@ nonisolated struct BuildState: Decodable, Hashable, Sendable {
     var auto: Bool
     var outdated: Bool
     var result: CompileResult?
+    var pages: Int?
+    var pageLimit: Limit?
     var issues: [LogItem]
     var lines: [String: [IssueLine]]
 }
@@ -401,6 +411,8 @@ nonisolated struct BuildSummary: Decodable, Hashable, Sendable {
     var compiling: Bool
     var outdated: Bool
     var last: LastBuild?
+    var pages: Int?
+    var pageLimit: Limit?
 }
 
 nonisolated enum Catalog: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -1016,6 +1028,10 @@ nonisolated struct GitUnstage: SessionRequest {
     var paths: [String]
 }
 
+nonisolated enum GraphicKind: String, Decodable, CaseIterable, Hashable, Sendable {
+    case image, tikz, picture
+}
+
 nonisolated struct Heading: Decodable, Hashable, Sendable {
     var command: String
     var level: String
@@ -1035,6 +1051,7 @@ nonisolated struct HeadingAt: Decodable, Hashable, Sendable {
 
 nonisolated struct HeadingList: Decodable, Hashable, Sendable {
     var words: Int
+    var wordLimit: Limit?
     var headings: [HeadingAt]
 }
 
@@ -1299,6 +1316,11 @@ nonisolated extension Lifecycle {
     }
 }
 
+nonisolated struct Limit: Decodable, Hashable, Sendable {
+    var limit: Int
+    var over: Int
+}
+
 nonisolated struct ListMenus: SyntaxRequest {
     typealias Reply = Menus
     static let command = "ListMenus"
@@ -1499,6 +1521,9 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case acknowledgements
     case pdfAuthor = "pdf_author"
     case homeFolder = "home_folder"
+    case noDocumentclass = "no_documentclass"
+    case metadataUnread = "metadata_unread"
+    case taggingByOwnKeys = "tagging_by_own_keys"
     case unreadableTree = "unreadable_tree"
     case oldPandoc = "old_pandoc"
     case raw
@@ -1709,6 +1734,9 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noUpstream = "no_upstream"
     case pushRejected = "push_rejected"
     case notAGitUrl = "not_a_git_url"
+    case taggingNoMain = "tagging_no_main"
+    case latexTooOldToTag = "latex_too_old_to_tag"
+    case engineCantTag = "engine_cant_tag"
     case liveUnpatched = "live_unpatched"
     case liveNoMain = "live_no_main"
     case noTexpresso = "no_texpresso"
@@ -1888,6 +1916,8 @@ nonisolated struct ProjectSettings: Decodable, Hashable, Sendable {
     var engine: Engine
     var stopOnFirstError: Bool
     var shellEscape: Bool
+    var wordLimit: Int?
+    var pageLimit: Int?
 }
 
 nonisolated struct ProjectState: Decodable, Hashable, Sendable {
@@ -1981,7 +2011,7 @@ nonisolated struct ReadText: SessionRequest {
 }
 
 nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
-    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, commentAsTodo, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
+    case replaceAll, rename, addPackage, restore, addCitation, tidyBibliography, importReferences, commentAsTodo, tagging, agent, pull, discard, abortMerge, beforeOutside, outside, whileClosed
 
     var title: String {
         switch self {
@@ -1993,6 +2023,7 @@ nonisolated enum Reason: String, Decodable, CaseIterable, Hashable, Sendable {
         case .tidyBibliography: "Before Tidying the Bibliography"
         case .importReferences: "Before Importing References"
         case .commentAsTodo: "Before Turning a Comment into a Todo Note"
+        case .tagging: "Before Changing Tagging"
         case .agent: "Before an Agent’s Edits"
         case .pull: "Before a Pull"
         case .discard: "Before Discarding Changes"
@@ -2295,6 +2326,13 @@ nonisolated struct SetTableCell: SourceRequest {
     var text: String
 }
 
+nonisolated struct SetTagging: SessionRequest {
+    typealias Reply = ProjectEdits
+    static let command = "SetTagging"
+
+    var on: Bool
+}
+
 nonisolated struct SetTexDir: LibraryRequest {
     typealias Reply = TexStatus
     static let command = "SetTexDir"
@@ -2321,6 +2359,8 @@ nonisolated struct SettingsPatch: Encodable, Hashable, Sendable {
     var engine: Engine?
     var stopOnFirstError: Bool?
     var shellEscape: Bool?
+    var wordLimit: Int?
+    var pageLimit: Int?
 }
 
 nonisolated enum Severity: String, Decodable, CaseIterable, Hashable, Sendable {
@@ -2397,6 +2437,8 @@ nonisolated struct Summary: Decodable, Hashable, Sendable {
     var root: String
     var settings: ProjectSettings
     var files: [String]
+    var words: Int?
+    var wordLimit: Limit?
     var pdf: String?
     var build: BuildSummary
     var documents: [OpenDocument]
@@ -2507,6 +2549,28 @@ nonisolated struct TableGridRow: Decodable, Hashable, Sendable {
     var cells: [TableGridCell]
     var end: String
     var after: [String]
+}
+
+nonisolated enum Tagging: String, Decodable, CaseIterable, Hashable, Sendable {
+    case off, on, ownKeys
+}
+
+nonisolated struct TaggingFindings: Decodable, Hashable, Sendable {
+    var tagging: Tagging
+    var problems: [Message]
+    var packages: [UnsupportedPackage]
+    var figures: [UndescribedGraphic]
+    var listRead: String
+    var listThrough: String?
+}
+
+nonisolated struct TaggingReport: SessionRequest {
+    typealias Reply = TaggingFindings
+    static let command = "TaggingReport"
+}
+
+nonisolated enum TaggingSupport: String, Decodable, CaseIterable, Hashable, Sendable {
+    case currentlyIncompatible, noSupport
 }
 
 nonisolated struct Template: Decodable, Hashable, Sendable {
@@ -2670,6 +2734,19 @@ nonisolated struct UiState: Decodable, Hashable, Sendable {
     var line: Int?
     var zoom: Zoom?
     var pdfPlace: PdfPlace?
+}
+
+nonisolated struct UndescribedGraphic: Decodable, Hashable, Sendable {
+    var kind: GraphicKind
+    var file: String
+    var line: Int
+}
+
+nonisolated struct UnsupportedPackage: Decodable, Hashable, Sendable {
+    var name: String
+    var status: TaggingSupport
+    var file: String
+    var line: Int
 }
 
 nonisolated struct Usages: Decodable, Hashable, Sendable {

@@ -15,9 +15,11 @@ Where the work stands, for the next session to pick up. Delete this file once it
     templates, the first-project tour among them, chosen in the New Project sheet's Template picker or by
     `new_project`. Their sources are `crates/texlocal-latex/src/templates/`.
   - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), refused to agents.
-  - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings.
+  - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings; a
+    word limit and a page limit, each published beside its count with what is over; and the tagged-PDF switch
+    (`SetTagging`) with its report of unsupported packages and figures without alternative text (`TaggingReport`).
   - Step 8: comments written in the source, for the editor and for agents.
-- MCP has 49 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
+- MCP has 51 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
 - CI passes on Linux and on the Mac, including the Mac app build and the real-TeX job, so the Swift compiles and the
   `latexdiff` and Pandoc-download tests ran on a Mac.
 - Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
@@ -27,7 +29,6 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 - Step 4: the formatting bar (the core has the calls for its two inserts, `InsertTable` and `IncludeGraphics`; the
   bar itself is the app's), and a gallery for the templates the Home window doesn't draw.
-- Step 6: word and page limits, the tagged PDF switch.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
 - The signed, notarized download.
@@ -54,6 +55,23 @@ Where the work stands, for the next session to pick up. Delete this file once it
   that concludes a merge, are the whole repository's. The token for Overleaf isn't handled: the core
   uses the person's own credential helper.
 - A pull or discard also leaves a "Changed Outside TeXLocal" version beside its own, as it arrives by the watch path.
+- The kept copy of the LaTeX Project's tagging-status list (`texlocal-latex/src/tagging_status.txt`) holds its
+  unsupported packages from the list's start to `esint`, 110 of the 585 the page counted on 2026-12-10: the page is
+  longer than the 120,000 characters the container's fetch reads. A package named after `esint` isn't checked, and
+  the report says so in `listThrough`. To finish it, add the rest from
+  `https://latex3.github.io/tagging-project/tagging-status/full` and set `LIST_THROUGH` in `tagging.rs` to `None`.
+  The list changes as packages are updated, so the copy ages either way; `LIST_READ` is the day it was read.
+- A tagged build hasn't been seen: the container's TeX Live 2023 has the LaTeX of 2023-11-01, and `tagging=on` needs
+  2025-06-01. The real-TeX test (`a_document_with_tagging_switched_on_builds_a_tagged_pdf`) skips there, printing
+  why, and looks for `/StructTreeRoot` in the PDF on a newer LaTeX. The LaTeX release is read from a build's log, so
+  the report names an old LaTeX only once the project has been built.
+- The page count is the one LaTeX writes in the log ("Output written on … (N pages"), so it is known only after a
+  build and is dropped by Clean. A page limit counts every page of the PDF, front matter and references included.
+- The word count splits a word at an accent command (`na\"ive` counts as two), counts a `tabular`'s column spec as a
+  word, and counts `\title`'s words though it is above `\begin{document}`. A limit is compared with that count; a
+  journal's own counter may differ by a few words.
+- Turning tagging on writes only `tagging=on`. `lang` and `pdfstandard`, which the LaTeX Project's guidelines set
+  beside it, are the author's to add, and the report doesn't ask for them.
 
 ## Where the next session runs
 

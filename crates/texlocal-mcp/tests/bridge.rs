@@ -223,7 +223,7 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 49] = [
+const TOOLS: [&str; 51] = [
     "projects",
     "open_project",
     "new_project",
@@ -261,6 +261,8 @@ const TOOLS: [&str; 49] = [
     "save_version",
     "restore_version",
     "settings",
+    "tagging",
+    "set_tagging",
     "stop_compile",
     "clean",
     "show",
@@ -866,6 +868,109 @@ async fn an_agent_turns_a_comment_into_todo_notes_and_the_preamble_loads_the_pac
 }
 
 /// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sets_limits_and_reads_the_counts_against_them() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let limits = json!({ "word_limit": 2, "page_limit": 10 });
+    let set = ok(&call(&client, "settings", limits).await);
+    assert_eq!(
+        set,
+        "Changed. Main file main.tex, built with pdfLaTeX; shell escape off; stopping at the first error off. \
+         Limited to 2 words and 10 pages."
+    );
+    let outline = call(&client, "outline", json!({})).await;
+    let said = ok(&outline);
+    assert!(
+        said.starts_with("3 words, 1 over the limit of 2.\n"),
+        "{said}"
+    );
+    assert_eq!(
+        outline.structured_content.unwrap()["wordLimit"],
+        json!({ "limit": 2, "over": 1 })
+    );
+    let project = ok(&call(&client, "project", json!({})).await);
+    assert!(
+        project.contains("\n3 words, 1 over the limit of 2.\n"),
+        "{project}"
+    );
+    let cleared = ok(&call(&client, "settings", json!({ "word_limit": 0 })).await);
+    assert!(
+        cleared.ends_with("stopping at the first error off. Limited to 10 pages."),
+        "{cleared}"
+    );
+    let outline = ok(&call(&client, "outline", json!({})).await);
+    assert!(outline.starts_with("3 words.\n"), "{outline}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_turns_tagging_on_and_reads_what_it_doesnt_cover() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    let off = ok(&call(&client, "tagging", json!({})).await);
+    assert!(
+        off.starts_with("Tagging is off: `set_tagging` turns it on in the main file.\n"),
+        "{off}"
+    );
+    assert!(
+        off.ends_with("\nEvery graphic has alternative text or is marked as decoration."),
+        "{off}"
+    );
+    let figure = json!({
+        "path": "main.tex",
+        "old_text": "\\begin{document}\n",
+        "new_text": "\\usepackage{graphicx,caption}\n\\begin{document}\n\\includegraphics{plot}\n",
+    });
+    ok(&call(&client, "edit_file", figure).await);
+    let on = ok(&call(&client, "set_tagging", json!({ "on": true })).await);
+    assert!(
+        on.starts_with(
+            "Turned tagging on in main.tex: its \\DocumentMetadata, above \\documentclass, now has tagging=on."
+        ),
+        "{on}"
+    );
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    assert!(
+        main.starts_with("\\DocumentMetadata{tagging=on}\n\\documentclass{article}\n"),
+        "{main}"
+    );
+    let report = call(&client, "tagging", json!({})).await;
+    let said = ok(&report);
+    assert!(
+        said.starts_with(
+            "Tagging is on: the main file asks LaTeX to tag the PDF.\n1 package the document loads doesn’t work \
+             with tagging, by TeXLocal’s copy of the LaTeX Project’s tagging-status list, read on 2026-12-10:\n  \
+             caption (main.tex:3): not compatible yet; an update is expected\n"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(
+            "\n1 graphic has no alternative text. Give each `alt={…}` in its options, or `artifact` if it is \
+             decoration:\n  main.tex:5: \\includegraphics"
+        ),
+        "{said}"
+    );
+    let figures = report.structured_content.unwrap()["figures"].take();
+    assert_eq!(
+        figures,
+        json!([{ "kind": "image", "file": "main.tex", "line": 5 }])
+    );
+    let again = ok(&call(&client, "set_tagging", json!({ "on": true })).await);
+    assert_eq!(again, "Tagging is on already, so nothing changed.");
+    let off = ok(&call(&client, "set_tagging", json!({ "on": false })).await);
+    assert!(
+        off.starts_with(
+            "Turned tagging off in main.tex, taking tagging=on out of its \\DocumentMetadata."
+        ),
+        "{off}"
+    );
+    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    assert!(main.starts_with("\\documentclass{article}\n"), "{main}");
+    client.cancel().await.unwrap();
+}
+
 fn pandoc() -> bool {
     let said = std::process::Command::new("pandoc")
         .arg("--version")
