@@ -37,11 +37,14 @@ jobs:
         run: |
           brew install pkgconf mupdf icu4c harfbuzz graphite2
           echo "versions=$(brew list --versions mupdf icu4c harfbuzz graphite2 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: The package list as a short key, since a cache key holds at most 512 characters
+        id: packages
+        run: echo "key=$(echo "$TEX_PACKAGES" | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         id: tex
         with:
           path: ~/TinyTeX
-          key: tinytex-${{ env.TINYTEX }}-${{ env.TEX_PACKAGES }}
+          key: tinytex-${{ env.TINYTEX }}-${{ steps.packages.outputs.key }}
       - if: steps.tex.outputs.cache-hit != 'true'
         run: |
           curl -fsSL "https://github.com/rstudio/tinytex-releases/releases/download/$TINYTEX/TinyTeX-1-darwin-$TINYTEX.tar.xz" | tar -xf - -C ~
