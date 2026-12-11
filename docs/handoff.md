@@ -2,7 +2,7 @@
 
 Where the work stands, for the next session to pick up. Delete this file once its list is done.
 
-## State (2026-12-10)
+## State (2026-12-11)
 
 - Roadmap step 1, AI through MCP, is finished (PR 204).
 - PR 205 built the core and MCP parts of much of steps 2 to 8, with tests, on Linux; `docs/roadmap.md` marks each
@@ -25,8 +25,13 @@ Where the work stands, for the next session to pick up. Delete this file once it
     the library's `updates` section, in `update.rs`). By itself it sends nothing until the person has turned it on,
     then at most one request a day. It has no MCP tool, and the app doesn't call it yet.
 - MCP has 51 tools. `docs/mcp.md` and `docs/architecture.md` are the design as built.
-- CI passes on Linux and on the Mac, including the Mac app build and the real-TeX job, so the Swift compiles and the
-  `latexdiff` and Pandoc-download tests ran on a Mac.
+- CI passed on Linux and on the Mac for PR 205, including the Mac app build and the real-TeX job. What was built
+  after it (the templates and tour, limits, the tagging switch, a newer zip, the closed gaps, the update check) was
+  checked in a Linux container only: formatting, clippy, the workspace's tests, the wasm build and a type check for
+  the Mac target pass there, and the new real-TeX tests pass with TeX Live 2023. Its Swift has not been compiled and
+  none of it has run on a Mac. The real-TeX job's `TEX_PACKAGES` gained the packages those tests need, named from
+  what each build read on Debian's TeX Live: a name TinyTeX doesn't know, or one that is missing, fails that job and
+  is fixed in that line.
 - Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
   Mac is in `docs/mac-round.md`; leave it there.
 
@@ -34,8 +39,14 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 - Step 4: the formatting bar (the core has the calls for its two inserts, `InsertTable` and `IncludeGraphics`; the
   bar itself is the app's), and a gallery for the templates the Home window doesn't draw.
+- Step 5: signing in to a remote with a token (Overleaf's above all), a clone's URL that carries one, and a template
+  from a Git URL; Git's state published as a section; a PDF of what changed since a Git commit.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
+- The session that built the list above ended while these were being written, with none of them finished or
+  checked. Nothing of them is in this branch. Start each from the roadmap's own sentence.
+- That session was also to say the same in fewer lines across what changed since commit `0ef13c98`, the last such
+  pass. It didn't start, so that pass is still to do, over PRs 204, 205 and 211 and this branch.
 - The signed, notarized download: signing and notarizing need the author's Apple Developer ID and a Mac, and no
   release is published. Of checking for an update the core's part is built; the first-launch notice, the switch in
   Settings and Check for Updates are the app's, and installing an update waits for a signed download and a decision
