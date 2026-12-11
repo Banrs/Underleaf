@@ -36,7 +36,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
 - Pandoc's download is checked against the digest GitHub's API gives, as TinyTeX's is, and that API answers a
   network 60 times an hour: past that an install is refused until later, and the Mac job's download test checks nothing.
 - An imported document that needs characters pdfLaTeX lacks doesn't switch the project's engine.
-- A submission copy leaves `\import` and `\subimport` as written, with a warning.
+- A submission copy reads in what the `import` package's commands bring in, and names a graphic or a package of an
+  imported file from the project's folder. Inside an imported file it leaves as written a path a command builds, a
+  file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there; a
+  `\subfile` in a folder of its own is read in as `\input` is, though `subfiles` reads it as `\subimport` does.
 - The table grid leaves most `longtable`s as source (`\endhead`, `\caption`), doesn't read `\tabularnewline`, and
   doesn't re-pad a table indented with tabs.
 - Git: for a project inside a larger repository only its files are listed, but a commit takes whatever is staged in

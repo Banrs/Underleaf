@@ -95,8 +95,6 @@ pub(crate) fn export_submission(
     if read(&main).is_none() {
         return Err(CoreError::bad_request(messages::main_file_missing(main)));
     }
-    let flat = submission::flattened(&main, read);
-    let text = submission::without_comments(&flat.text);
     let mut spelt = HashMap::new();
     walk(
         &project.root,
@@ -110,6 +108,8 @@ pub(crate) fn export_submission(
         },
     )?;
     let found = |rel: &str| spelt.get(&fold_case(&rel_key(rel).ok()?)).cloned();
+    let flat = submission::flattened(&main, read, found);
+    let text = submission::without_comments(&flat.text);
     let used = submission::used_files(&text, found);
     let mut warnings: Vec<Message> = flat.left.iter().map(messages::input_left).collect();
     let mut findings = Vec::new();

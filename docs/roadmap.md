@@ -139,9 +139,11 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
   and no PDF is written. Starting from a Git commit waits for the Git panel.
 - Submitting to a journal (core built; the app's part is in `docs/mac-round.md`): a zip with the main file flattened
   and without comments, the last build's `.bbl` beside it, and only the files it uses, the figures keeping their
-  paths. What `\import` brings in is left as it is, with a warning. For an anonymous submission it lists, by file and
-  line, what gives the authors away: names, `\thanks`, affiliations and addresses, acknowledgements, the PDF's author
-  field and a home folder's name, the last two also in the `.bbl` and in the text files that go as they are.
+  paths. What `\import`, `\subimport` and the `import` package's other commands bring in is read in by that
+  package's rules, and a graphic or a package that an imported file names from its own folder is named from the
+  project's. For an anonymous submission it lists, by file and line, what gives the authors away: names, `\thanks`,
+  affiliations and addresses, acknowledgements, the PDF's author field and a home folder's name, the last two also in
+  the `.bbl` and in the text files that go as they are.
 - Limits: a word or page limit set per project, shown beside the word count with what is over.
 - A tagged, accessible PDF: a switch that turns on LaTeX's own tagging (`\DocumentMetadata`), with a list of the
   loaded packages that don't support it and of figures without alternative text. TeXLocal turns tagging on and

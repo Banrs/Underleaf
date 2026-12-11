@@ -101,6 +101,82 @@ async fn a_project_still_compiles_once_a_comment_is_turned_into_a_todo_note() {
     assert!(pdf.contains("Ada"), "the note's author is on the page");
 }
 
+const DOT_PNG: [u8; 69] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+    0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 218, 99, 96, 96, 96, 0, 0, 0, 4, 0,
+    1, 200, 234, 235, 249, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs TeX and import"]
+async fn a_submission_copy_of_a_document_that_imports_builds_from_its_own_files_alone() {
+    let main = "\\documentclass{article}\n\\usepackage{import}\n\\import{setup/}{preamble}\n\\begin{document}\n\
+        \\import{chapters/one/}{text}\n\\subimport{chapters/two/}{text}\n\\end{document}\n";
+    let one = "\\typeout{read one}One, in the \\house{} \\cite{knuth}. \\includegraphics[width=1cm]{figs/dot}\n\
+        \\subimport{deeper/}{part}\n";
+    let two = "\\typeout{read two}Two.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n";
+    let rig = Rig::open(&[
+        ("main.tex", main),
+        ("setup/preamble.tex", "\\usepackage{graphicx,house}\n"),
+        (
+            "setup/house.sty",
+            "\\ProvidesPackage{house}\n\\newcommand\\house{house style}\n",
+        ),
+        ("chapters/one/text.tex", one),
+        (
+            "chapters/one/deeper/part.tex",
+            "\\typeout{read deeper}Deeper. \\input{more}\n",
+        ),
+        ("chapters/one/more.tex", "\\typeout{read more}More.\n"),
+        ("chapters/two/text.tex", two),
+        ("refs.bib", REFS),
+    ])
+    .await;
+    let dot = rig.root().join("chapters/one/figs/dot.png");
+    std::fs::create_dir_all(dot.parent().unwrap()).unwrap();
+    std::fs::write(dot, DOT_PNG).unwrap();
+    rig.call("Compile", json!({}));
+    rig.event("buildFinished", |_| true);
+    let build = rig.section("build", |b| !b["result"].is_null());
+    assert_eq!(build["result"]["ok"], true, "{}", log(&rig, SESSION));
+
+    let dest = rig.library.path("submission.zip");
+    let exported = rig.call(
+        "ExportSubmission",
+        json!({ "dest": dest, "anonymous": false }),
+    );
+    assert_eq!(exported["warnings"], json!([]));
+    let mut files: Vec<&str> = (exported["files"].as_array().unwrap().iter())
+        .map(|file| file.as_str().unwrap())
+        .collect();
+    files.sort();
+    let expected = [
+        "chapters/one/figs/dot.png",
+        "main.bbl",
+        "main.tex",
+        "refs.bib",
+        "setup/house.sty",
+    ];
+    assert_eq!(files, expected);
+
+    let copy = rig.library.path("copy");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+    archive.extract(&copy).unwrap();
+    let built = Command::new("latexmk")
+        .args(["-pdf", "-interaction=nonstopmode", "-halt-on-error"])
+        .arg("main.tex")
+        .current_dir(&copy)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&std::fs::read(copy.join("main.log")).unwrap()).into_owned();
+    assert!(built.status.success(), "{log}");
+    for read in ["read one", "read deeper", "read more", "read two"] {
+        assert!(log.contains(read), "{read}: {log}");
+    }
+    assert!(log.contains("<use chapters/one/figs/dot.png>"), "{log}");
+    assert!(!log.contains("undefined"), "{log}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs TeX and latexdiff"]
 async fn a_pdf_of_what_changed_since_a_version_marks_what_was_added_and_taken_out() {

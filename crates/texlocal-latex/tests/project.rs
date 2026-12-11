@@ -72,6 +72,28 @@ fn checks_trust_inputs_tex_has_and_skip_citations_without_their_bib() {
 }
 
 #[test]
+fn checks_read_what_the_import_package_brings_in_from_the_folders_it_reads_from() {
+    let main = "\\begin{document}\n\\import{a/}{sub/file}\n\\inputfrom{c}{d}\n\
+        See \\ref{in-x}, \\ref{in-y} and \\ref{in-d}.\n\\end{document}\n";
+    let scan = project(
+        &[
+            ("main.tex", main),
+            ("a/sub/file.tex", "\\subimport*{b/}{x}\n\\input{y}\n"),
+            ("a/b/x.tex", "\\label{in-x}\n"),
+            ("a/y.tex", "\\label{in-y}\n"),
+            ("c/d.tex", "\\label{in-d}\n\\subincludefrom{e/}{gone}\n"),
+        ],
+        &["article"],
+    );
+    let item = (
+        "c/d.tex".to_owned(),
+        2,
+        "No file “gone” is in the project.".to_owned(),
+    );
+    assert_eq!(found(&scan), [item]);
+}
+
+#[test]
 fn directives_after_the_document_ends_do_not_affect_project_checks() {
     let main = "\\begin{document}\n\\ref{missing} \\cite{absent}\n\\end{document}\n\
         \\documentclass{article}\n\\usepackage{xr}\n\\RequirePackage{lastpage}\n\

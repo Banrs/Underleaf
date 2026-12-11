@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use texlocal_latex::submission::{
-    anonymity, anonymity_as_is, flattened, used_files, without_comments,
+    Flattened, anonymity, anonymity_as_is, flattened, used_files, without_comments,
 };
 
 fn project(files: &[(&str, &str)]) -> HashMap<String, String> {
@@ -9,6 +9,16 @@ fn project(files: &[(&str, &str)]) -> HashMap<String, String> {
         .iter()
         .map(|(path, text)| (path.to_string(), text.to_string()));
     files.collect()
+}
+
+fn found(files: &HashMap<String, String>, path: &str) -> Option<String> {
+    let path = texlocal_latex::segments(path)?.join("/");
+    files.contains_key(&path).then_some(path)
+}
+
+fn read_in(files: &HashMap<String, String>) -> Flattened {
+    let read = |path: &str| files.get(&found(files, path)?).cloned();
+    flattened("main.tex", read, |path| found(files, path))
 }
 
 #[test]
@@ -23,7 +33,7 @@ fn inputs_are_read_in_where_they_stand_and_includes_keep_their_page_breaks() {
         ("note.tex", "a note"),
         ("chapters/one.tex", "Chapter one.\n"),
     ]);
-    let flat = flattened("main.tex", |path| files.get(path).cloned());
+    let flat = read_in(&files);
     assert_eq!(
         flat.text,
         "\\begin{document}\nIntro, which reads deeper text\n.\nSee a note\n here.\n\\clearpage\nChapter one.\n\\clearpage\n\\end{document}\n"
@@ -46,17 +56,132 @@ fn what_cant_be_read_in_is_left_as_written_and_named() {
     let files = project(&[
         (
             "main.tex",
-            "\\input{self}\n\\input{missing}\n\\import{parts/}{a}\n\\newcommand\\chap[1]{\\input{#1}}\n% \\input{commented}\n",
+            "\\input{self}\n\\input{missing}\n\\import{parts/}{gone}\n\\newcommand\\chap[1]{\\input{#1}}\n% \\input{commented}\n",
         ),
         ("self.tex", "\\input{self}\n"),
         ("parts/a.tex", "A\n"),
     ]);
-    let flat = flattened("main.tex", |path| files.get(path).cloned());
+    let flat = read_in(&files);
     assert_eq!(
         flat.text,
-        "\\input{self}\n\\input{missing}\n\\import{parts/}{a}\n\\newcommand\\chap[1]{\\input{#1}}\n% \\input{commented}\n"
+        "\\input{self}\n\\input{missing}\n\\import{parts/}{gone}\n\\newcommand\\chap[1]{\\input{#1}}\n% \\input{commented}\n"
     );
-    assert_eq!(flat.left, ["self", "missing", "a"]);
+    assert_eq!(flat.left, ["self", "missing", "parts/gone"]);
+}
+
+#[test]
+fn an_import_is_read_in_and_what_it_names_from_its_folder_is_named_from_the_projects() {
+    let files = project(&[
+        (
+            "main.tex",
+            "\\usepackage{import}\n\\import{setup/}{preamble}\n\\begin{document}\n\\import{chapters/one/}{text}\n\\subimport*{chapters/two}{text}\n\\bibliography{refs}\n\\end{document}\n",
+        ),
+        (
+            "setup/preamble.tex",
+            "\\usepackage[final]{graphicx, house}\n",
+        ),
+        ("setup/house.sty", ""),
+        (
+            "chapters/one/text.tex",
+            "One \\input{more} \\includegraphics[width=1cm]{figs/plot} \\includegraphics{shared}\n\\subimport{deeper/}{part}\n",
+        ),
+        ("chapters/one/more.tex", "more of one\n"),
+        (
+            "chapters/one/deeper/part.tex",
+            "Part \\includegraphics{detail.png} \\includegraphics{../figs/plot} \\input{more}\n",
+        ),
+        ("chapters/one/figs/plot.pdf", ""),
+        ("chapters/one/deeper/detail.png", ""),
+        ("shared.png", ""),
+        (
+            "chapters/two/text.tex",
+            "Two \\includegraphics{plot} \\includegraphics{logo} \\includegraphics{\\figure}\n\\bibliography{refs}\n",
+        ),
+        ("chapters/two/plot.jpg", ""),
+        ("plot.eps", ""),
+        // TeX tries each extension in every folder before the next, so the project's own PDF comes first.
+        ("chapters/two/logo.png", ""),
+        ("logo.pdf", ""),
+        ("chapters/two/refs.bib", ""),
+        ("refs.bib", ""),
+    ]);
+    let flat = read_in(&files);
+    assert_eq!(
+        flat.text,
+        "\\usepackage{import}\n\\usepackage[final]{graphicx, setup/house}\n\\begin{document}\n\
+         One more of one\n \\includegraphics[width=1cm]{chapters/one/figs/plot} \\includegraphics{shared}\n\
+         Part \\includegraphics{chapters/one/deeper/detail.png} \\includegraphics{chapters/one/figs/plot} more of one\n\
+         Two \\includegraphics{chapters/two/plot} \\includegraphics{logo} \\includegraphics{\\figure}\n\\bibliography{refs}\n\
+         \\bibliography{refs}\n\\end{document}\n"
+    );
+    assert_eq!(
+        flat.files,
+        [
+            "main.tex",
+            "setup/preamble.tex",
+            "chapters/one/text.tex",
+            "chapters/one/more.tex",
+            "chapters/one/deeper/part.tex",
+            "chapters/two/text.tex",
+        ]
+    );
+    assert!(flat.left.is_empty());
+    assert_eq!(
+        used_files(&flat.text, |path| found(&files, path)),
+        [
+            "setup/house.sty",
+            "refs.bib",
+            "chapters/one/figs/plot.pdf",
+            "shared.png",
+            "chapters/one/deeper/detail.png",
+            "chapters/two/plot.jpg",
+            "logo.pdf",
+        ]
+    );
+}
+
+#[test]
+fn a_subimport_reads_from_under_the_folder_the_file_around_it_is_imported_from() {
+    let files = project(&[
+        (
+            "main.tex",
+            "\\input{chapters/one}\n\\import{a/}{sub/file}\n\\import{dir1/}{outer}\n",
+        ),
+        ("chapters/one.tex", "\\subimport{figs/}{f}\n"),
+        ("figs/f.tex", "figs\n"),
+        ("chapters/figs/f.tex", "chapters/figs\n"),
+        ("a/sub/file.tex", "\\subimport{b/}{x}\n\\input{y}\n"),
+        ("a/b/x.tex", "a/b/x \\input{z}\n"),
+        ("a/sub/b/x.tex", "a/sub/b/x\n"),
+        ("a/y.tex", "a/y\n"),
+        ("y.tex", "y\n"),
+        ("a/z.tex", "a/z\n"),
+        ("z.tex", "z\n"),
+        ("dir1/outer.tex", "\\import{dir2/}{y}\n"),
+        ("dir2/y.tex", "dir2/y\n"),
+        ("dir1/dir2/y.tex", "dir1/dir2/y\n"),
+    ]);
+    let flat = read_in(&files);
+    assert_eq!(flat.text, "figs\na/b/x a/z\na/y\ndir1/dir2/y\n");
+    assert!(flat.left.is_empty());
+}
+
+#[test]
+fn the_import_packages_other_commands_read_in_as_import_and_subimport_do() {
+    let files = project(&[
+        (
+            "main.tex",
+            "\\includeonly{parts/a}\n\\inputfrom{parts}{a}\n\\includefrom{parts/}{a}\n\\subincludefrom{parts/}{b}\n\\subinputfrom{parts/}{b}\n",
+        ),
+        ("parts/a.tex", "A\n"),
+        ("parts/b.tex", "B\n"),
+    ]);
+    let flat = read_in(&files);
+    assert_eq!(
+        flat.text,
+        "\\includeonly{parts/a}\nA\n\\clearpage\nA\n\\clearpage\n\\clearpage\nB\n"
+    );
+    assert_eq!(flat.files, ["main.tex", "parts/a.tex", "parts/b.tex"]);
 }
 
 #[test]
@@ -73,7 +198,7 @@ fn includeonly_leaves_out_what_it_doesnt_list_and_a_subfile_brings_its_body() {
             "\\documentclass[main]{subfiles}\n\\begin{document}\nS\n\\end{document}\n",
         ),
     ]);
-    let flat = flattened("main.tex", |path| files.get(path).cloned());
+    let flat = read_in(&files);
     assert_eq!(
         flat.text,
         "\\includeonly{a}\n\\begin{document}\n\\clearpage\nA\n\\clearpage\n\\clearpage\n\nS\n\\end{document}\n"
@@ -82,7 +207,7 @@ fn includeonly_leaves_out_what_it_doesnt_list_and_a_subfile_brings_its_body() {
         ("main.tex", "\\includeonly{\\parts}\n\\include{b}\n"),
         ("b.tex", "B\n"),
     ]);
-    let flat = flattened("main.tex", |path| files.get(path).cloned());
+    let flat = read_in(&files);
     assert_eq!(
         flat.text,
         "\\includeonly{\\parts}\n\\clearpage\nB\n\\clearpage\n"
