@@ -431,8 +431,8 @@ pub fn usages(
 
 fn input_file(input: &Input, file: &str, found: impl Fn(&str) -> Option<String>) -> Option<String> {
     let parent = file.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let named = input.resolve(file, "", &found);
-    let named = named.or_else(|| input.resolve(file, parent, &found));
+    let named = input.resolve(&[], &found);
+    let named = named.or_else(|| input.resolve(&[parent.to_owned()], &found));
     named.map(|(named, _)| named)
 }
 

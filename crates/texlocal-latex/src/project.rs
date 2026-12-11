@@ -186,11 +186,11 @@ impl<'a> Walk<'a> {
             outline: Vec::new(),
             words: 0,
         };
-        walk.read(file, "", 0);
+        walk.read(file, &[], 0);
         walk
     }
 
-    fn read(&mut self, file: &str, within: &str, depth: usize) {
+    fn read(&mut self, file: &str, within: &[String], depth: usize) {
         let scan = self.scan;
         if depth == INPUT_DEPTH {
             return;
@@ -226,7 +226,7 @@ impl<'a> Walk<'a> {
             let before = input.before.min(read_headings);
             self.outline.extend(headings[at..before].iter().map(placed));
             at = before;
-            match input.resolve(file, within, |rel| scan.symbols.spelt(rel)) {
+            match input.resolve(within, |rel| scan.symbols.spelt(rel)) {
                 Some((input, within)) => self.read(&input, &within, depth + 1),
                 None => self.missing.push((file, input)),
             }
