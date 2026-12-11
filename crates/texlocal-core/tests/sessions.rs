@@ -252,6 +252,8 @@ async fn the_library_is_pushed_before_the_reply_that_changed_it_and_an_open_proj
  {
     let rig = project().await;
     rig.section("outline", |o| !o.is_null());
+    // Answered after the version kept on opening, whose folder changes the time the project is listed with.
+    rig.call("ListVersions", json!({}));
     rig.forget();
     rig.ask_library("ReloadProjects", json!({})).unwrap();
     assert_eq!(rig.said(), ["library", "reply"]);
