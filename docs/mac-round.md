@@ -111,6 +111,14 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   `.bbl`: compile first; an input left as it is) and, for an anonymous one, its `findings` by file and line, each
   opening its line, but for one in the `.bbl`, which is the zip's file and not the project's. The zip is written
   either way. Agree the picture first.
+- The formatting bar (roadmap step 4, not built; its calls are). What the menus do today the bar does by the same
+  calls (`ToggleStyle`, `SetHeading`, `InsertBlock`, `InsertSymbol`, `Cite`), and `StylesAt` gives the style at the
+  caret. A table by rows and columns is `InsertTable` (`selection`, `rows`, `columns`, and `booktabs` as `PasteTable`
+  takes it): make its change and open the grid at its selection, which is the table's first cell. It answers nothing
+  for no rows or columns, or more than 100 of either, so keep the picker within that. A figure from a file is what a
+  dropped picture gets: the file copied into the project, then `IncludeGraphics` (`path`, `into`) for the text to
+  insert, which is nothing for a file that isn't a png, jpg, jpeg or pdf. Where the bar sits and how it looks are
+  pictures to agree first.
 - A grid for tables (roadmap step 4, core built). With the caret in a table, `TableAt` gives its columns (alignment,
   any width, the spec as written), rules between them, rows with their cells (text and range, `\multicolumn` span) and
   what lies between rows; `refused` says why a table stays as source, and the app then shows the source as it is.
