@@ -4,6 +4,7 @@ mod changes;
 mod citations;
 mod compile;
 mod convert;
+mod curl;
 mod error;
 mod events;
 mod git;

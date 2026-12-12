@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use base64::Engine;
-use common::{Library, Rig};
+use common::{Library, Rig, SESSION};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 use zip::write::SimpleFileOptions;
@@ -14,21 +14,6 @@ use zip::{ZipArchive, ZipWriter};
 
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
-
-/// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
-fn pandoc() -> bool {
-    let said = Command::new("pandoc").arg("--version").output();
-    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
-    let found = said.is_ok_and(|said| {
-        let version = said.split_whitespace().nth(1).unwrap_or_default();
-        let parts = version.split('.').map_while(|part| part.parse().ok());
-        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
-    });
-    if !found {
-        eprintln!("Pandoc 3.1.6 or later isn't installed, so this test checks nothing.");
-    }
-    found
-}
 
 fn convert(dir: &Path, from: &str, to: &str) {
     let status = Command::new("pandoc")
@@ -88,7 +73,7 @@ const TRACKED: &str = r#"<w:p><w:r><w:t xml:space="preserve">Kept </w:t></w:r><w
 #[tokio::test]
 async fn a_word_file_becomes_a_project_with_its_figures_references_left_out_list_and_first_version()
 {
-    if !pandoc() {
+    if !common::pandoc() {
         return;
     }
     let library = Library::new();
@@ -145,7 +130,7 @@ async fn a_word_file_becomes_a_project_with_its_figures_references_left_out_list
 
 #[tokio::test]
 async fn markdowns_references_become_the_bibliography_its_citations_name() {
-    if !pandoc() {
+    if !common::pandoc() {
         return;
     }
     let library = Library::new();
@@ -166,7 +151,7 @@ async fn markdowns_references_become_the_bibliography_its_citations_name() {
 
 #[tokio::test]
 async fn a_document_with_characters_pdflatex_lacks_becomes_a_project_on_an_engine_that_has_them() {
-    if !pandoc() {
+    if !common::pandoc() {
         return;
     }
     let library = Library::new();
@@ -235,7 +220,9 @@ async fn what_isnt_a_document_pandoc_reads_is_refused() {
         library.refuse("ImportDocument", missing).await,
         ErrorKind::NotFound
     );
-    if pandoc() {
+    let found = library.call("CheckPandoc", json!({})).await;
+    assert_eq!(found.is_null(), !common::pandoc());
+    if common::pandoc() {
         let unknown = file("slides.key");
         assert_eq!(
             library.refuse("ImportDocument", unknown).await,
@@ -253,7 +240,7 @@ async fn what_isnt_a_document_pandoc_reads_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_exports_to_word_with_its_citations_resolved_and_what_didnt_convert_listed() {
-    if !pandoc() {
+    if !common::pandoc() {
         return;
     }
     let main = "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\n\
@@ -273,12 +260,13 @@ async fn a_project_exports_to_word_with_its_citations_resolved_and_what_didnt_co
         assert!(document.contains(part), "{part} isn't in the Word file");
     }
 
-    assert_eq!(
-        rig.refuse("AgentExportDocx", json!({ "to": to })),
-        ErrorKind::Conflict
-    );
+    // An agent's export goes only to a new file, at a full path that ends as a Word file's does.
+    let agents = |to: &Path| {
+        let asked = rig.sessions.ask(SESSION, "ExportDocx", json!({ "to": to }));
+        async move { asked.await.unwrap_err().kind }
+    };
+    assert_eq!(agents(&to).await, ErrorKind::Conflict);
     for to in ["P.docx".into(), rig.library.path("P.odt")] {
-        let refused = rig.refuse("AgentExportDocx", json!({ "to": to }));
-        assert_eq!(refused, ErrorKind::Invalid);
+        assert_eq!(agents(&to).await, ErrorKind::Invalid);
     }
 }

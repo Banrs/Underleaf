@@ -27,14 +27,14 @@ texlocal_latex::messages! {
     build_not_saved = "The build didn’t start, because an open document couldn’t be saved.";
     not_text(path) = "“{path}” isn’t a text file.";
     too_large(path) = "“{path}” is too large to read.";
-    not_writable(path) = "“{path}” isn’t among the project’s files, so an agent can’t write it.";
+    not_writable(path) = "“{path}” isn’t among the project’s files, so it is out of an agent’s reach.";
     changed_meanwhile(path) = "“{path}” changed in the editor meanwhile, so nothing was changed. Try again.";
     nothing_to_replace = "Give the text to replace.";
     not_latex(path) = "“{path}” isn’t a LaTeX file, so it has no comments.";
     no_line(path, line) = "“{path}” has no line {line}.";
     no_comment(path, line) = "“{path}” has no comment at line {line}. List its comments again: they may have moved.";
     no_comment_text = "Give the comment’s text.";
-    leads_out(path) = "“{path}” leads out of the project through a link, so an agent can’t change it.";
+    leads_out(path) = "“{path}” leads out of the project through a link, so it is out of an agent’s reach.";
     text_not_found(path) = "The text to replace isn’t in “{path}”. Read the file again: it may have changed.";
     text_found_often(path, count) = "The text to replace is in “{path}” {count} times. Give more of the text around it, or replace them all.";
     project_open = "That project is open already.";
@@ -206,7 +206,7 @@ texlocal_latex::messages! {
     git_runs_a_program(key) = "This repository’s own settings set “{key}”, which names a program for Git to run. TeXLocal doesn’t run a repository’s programs, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
     git_changes_connection(key) = "This repository’s own settings set “{key}”, which changes how Git connects: by which transport, through which machine, or how it checks the server that answers. TeXLocal takes that only from your own settings, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
     git_not_for_agents = "An agent has its own shell and Git, so TeXLocal’s Git is only for the person using it.";
-    git_timed_out = "Git took over five minutes, and was stopped.";
+    git_timed_out = "Git took too long, and was stopped.";
     git_failed(output) = "Git couldn’t do it:\n{output}";
     git_sign_in = "The remote asked for a sign-in, and Git has none saved for it. Sign in once with Git in Terminal, which saves it, then try again.";
     git_no_identity = "Git doesn’t know who you are, to sign the commit. In Terminal, run git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then try again.";

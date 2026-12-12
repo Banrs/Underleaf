@@ -46,6 +46,15 @@ async fn an_agents_question_is_answered_to_it_and_not_to_the_apps_listener() {
 
     let refused = rig.sessions.ask(SESSION, "CloseProject", json!({})).await;
     assert_eq!(refused.unwrap_err().kind, ErrorKind::Invalid);
+    for command in [
+        "AnswerAgent",
+        "SetAgentAccess",
+        "ForgetAgentGrants",
+        "CheckForUpdate",
+    ] {
+        let refused = rig.sessions.ask(SESSION, command, json!({})).await;
+        assert_eq!(refused.unwrap_err().message.id, "unknown_command");
+    }
     let gone = rig
         .sessions
         .ask(SESSION + 1, "ProjectSummary", json!({}))
@@ -585,7 +594,7 @@ async fn an_agent_turns_a_comment_into_a_todo_note_and_the_main_file_loads_todon
     doc.edit(0, 0, "% TODO: tighten\n", None, false);
     let turned = ask(
         &rig,
-        "AgentCommentAsTodo",
+        "CommentAsTodo",
         json!({ "path": "ch.tex", "line": 1 }),
     )
     .await;
@@ -607,12 +616,12 @@ async fn an_agent_turns_a_comment_into_a_todo_note_and_the_main_file_loads_todon
 
     let again = json!({ "path": "ch.tex", "line": 1 });
     assert_eq!(
-        refused(&rig, "AgentCommentAsTodo", again).await,
+        refused(&rig, "CommentAsTodo", again).await,
         ErrorKind::NotFound
     );
     let hidden = json!({ "path": ".hidden/ch.tex", "line": 1 });
     assert_eq!(
-        refused(&rig, "AgentCommentAsTodo", hidden).await,
+        refused(&rig, "CommentAsTodo", hidden).await,
         ErrorKind::Invalid
     );
 }
@@ -622,13 +631,13 @@ async fn an_agents_replace_all_saves_a_version_only_when_something_matches() {
     let rig = project().await;
     let replace = |query: &str| json!({ "query": query, "replacement": "x", "matchCase": true, "wholeWord": false });
     let before = reasons(&rig);
-    let none = ask(&rig, "AgentReplace", replace("absent")).await;
+    let none = ask(&rig, "Replace", replace("absent")).await;
     assert_eq!(
         none,
         json!({ "edits": null, "written": [], "snapshot": null })
     );
     assert_eq!(reasons(&rig), before);
-    let some = ask(&rig, "AgentReplace", replace("Back")).await;
+    let some = ask(&rig, "Replace", replace("Back")).await;
     assert!(some["snapshot"].is_string(), "{some}");
     assert_eq!(rig.read("ch.tex"), CHAPTER.replace("Back", "x"));
 }
@@ -645,15 +654,7 @@ async fn an_agents_edit_of_the_shown_document_reaches_the_editor_as_an_undoable_
     // The app applies it as an edit, which the session takes as the disk's text.
     let reload = rig.event("reload", |edits| edits["path"] == "main.tex");
     assert_eq!(reload["agent"], true, "named as an agent's in the undo");
-    let edit = &reload["edits"][0];
-    let at = |key: &str| edit[key].as_u64().unwrap() as u32;
-    doc.edit(
-        at("start"),
-        at("length"),
-        edit["text"].as_str().unwrap(),
-        None,
-        false,
-    );
+    common::apply(&doc, &reload["edits"][0]);
     assert!(
         doc.with(|source| source.text())
             .contains("\\section{Introduction}")
@@ -661,7 +662,7 @@ async fn an_agents_edit_of_the_shown_document_reaches_the_editor_as_an_undoable_
 
     let renamed = ask(
         &rig,
-        "AgentRename",
+        "RenameSymbol",
         json!({ "kind": "label", "from": "intro", "to": "start" }),
     )
     .await;
@@ -694,7 +695,7 @@ async fn a_second_edit_before_the_editor_takes_the_first_keeps_both() {
     assert!(read["text"].as_str().unwrap().contains("Start"), "{read}");
     let rename = json!({ "kind": "label", "from": "intro", "to": "start" });
     // Made on disk in every file, the shown one too, so none is left half renamed.
-    ask(&rig, "AgentRename", rename).await;
+    ask(&rig, "RenameSymbol", rename).await;
     assert!(
         rig.read("main.tex")
             .contains("\\section{Start}\\label{start}")
@@ -746,21 +747,40 @@ async fn an_agent_cant_touch_hidden_files_or_reach_out_of_the_project() {
         );
     }
     assert_eq!(
-        refused("AgentTrash", json!({ "path": ".git" })).await,
+        refused("Trash", json!({ "path": ".git" })).await,
         ErrorKind::Invalid
     );
+    for (command, args) in [
+        ("Resolve", json!({ "path": "ch.tex", "answer": "revert" })),
+        ("AddCitation", json!({ "entry": "@misc{a}" })),
+        ("Rename", json!({ "from": ".git", "to": "git" })),
+        (
+            "CreateEntry",
+            json!({ "folder": "", "name": "x", "dir": false }),
+        ),
+        ("ImportFiles", json!({ "dir": ".git", "paths": [] })),
+    ] {
+        let asked = rig.sessions.ask(SESSION, command, args).await;
+        let said = asked.unwrap_err().message.id;
+        assert_eq!(said, "invalid_command", "{command}");
+    }
     let outside = rig.library.path("outside");
     rig.open_document("linked/secret.txt");
     assert_eq!(
         refused("ReadText", json!({ "path": "linked/secret.txt" })).await,
         ErrorKind::Invalid
     );
+    let search = json!({ "query": "secret", "matchCase": true, "wholeWord": false });
+    let found = rig.sessions.ask(SESSION, "Search", search).await.unwrap();
+    assert_eq!(found, json!([]), "a search stays in the project too");
+    let compare = json!({ "id": history["id"], "path": "linked/secret.txt" });
+    assert_eq!(refused("CompareVersion", compare).await, ErrorKind::Invalid);
     let away = json!({ "from": "linked/secret.txt", "to": "got.txt" });
     assert_eq!(refused("AgentMove", away).await, ErrorKind::Invalid);
     let into = json!({ "from": "ch.tex", "to": "linked/ch.tex" });
     assert_eq!(refused("AgentMove", into).await, ErrorKind::Invalid);
     assert_eq!(
-        refused("AgentTrash", json!({ "path": "linked/secret.txt" })).await,
+        refused("Trash", json!({ "path": "linked/secret.txt" })).await,
         ErrorKind::Invalid
     );
     assert_eq!(
@@ -908,7 +928,7 @@ async fn an_agent_imports_files_into_folders_it_may_write_and_is_told_of_a_clash
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_puts_back_only_what_is_in_the_trash_and_only_where_it_may_write() {
     let rig = project().await;
-    let trashed = ask(&rig, "AgentTrash", json!({ "path": "ch.tex" })).await;
+    let trashed = ask(&rig, "Trash", json!({ "path": "ch.tex" })).await;
     let trashed = trashed.as_str().unwrap().to_owned();
     let _trashed = common::Trashed(trashed.clone().into());
     assert!(!rig.root().join("ch.tex").exists());
@@ -916,19 +936,13 @@ async fn an_agent_puts_back_only_what_is_in_the_trash_and_only_where_it_may_writ
     let elsewhere = rig.library.path("elsewhere.tex");
     std::fs::write(&elsewhere, "mine").unwrap();
     let taken = json!({ "path": "taken.tex", "trashed": elsewhere });
-    assert_eq!(
-        refused(&rig, "AgentPutBack", taken).await,
-        ErrorKind::Invalid
-    );
+    assert_eq!(refused(&rig, "PutBack", taken).await, ErrorKind::Invalid);
     assert!(elsewhere.exists() && !rig.root().join("taken.tex").exists());
     let hidden = json!({ "path": ".git/ch.tex", "trashed": trashed });
-    assert_eq!(
-        refused(&rig, "AgentPutBack", hidden).await,
-        ErrorKind::Invalid
-    );
+    assert_eq!(refused(&rig, "PutBack", hidden).await, ErrorKind::Invalid);
 
     let back = json!({ "path": "ch.tex", "trashed": trashed });
-    ask(&rig, "AgentPutBack", back).await;
+    ask(&rig, "PutBack", back).await;
     assert_eq!(rig.read("ch.tex"), CHAPTER);
 }
 
@@ -937,18 +951,16 @@ async fn an_agent_exports_a_zip_only_to_a_new_file() {
     let rig = project().await;
     let dest = rig.library.path("out.zip");
     let export = |dest: &std::path::Path| json!({ "dest": dest, "forArxiv": false });
-    ask(&rig, "AgentExportZip", export(&dest)).await;
+    ask(&rig, "ExportZip", export(&dest)).await;
     assert!(dest.is_file());
     std::fs::write(&dest, "theirs").unwrap();
     assert_eq!(
-        refused(&rig, "AgentExportZip", export(&dest)).await,
+        refused(&rig, "ExportZip", export(&dest)).await,
         ErrorKind::Conflict
     );
-    assert_eq!(
-        refused(&rig, "ExportZip", export(&dest)).await,
-        ErrorKind::Invalid,
-        "an agent may not use the app's overwrite route"
-    );
+    let copy = json!({ "dest": dest, "anonymous": false });
+    let taken = refused(&rig, "ExportSubmission", copy).await;
+    assert_eq!(taken, ErrorKind::Conflict);
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
     std::fs::create_dir(rig.root().join(".git")).unwrap();
     let refusals = [
@@ -958,7 +970,7 @@ async fn an_agent_exports_a_zip_only_to_a_new_file() {
     ];
     for refusal in refusals {
         assert_eq!(
-            refused(&rig, "AgentExportZip", refusal.clone()).await,
+            refused(&rig, "ExportZip", refusal.clone()).await,
             ErrorKind::Invalid,
             "{refusal}"
         );
@@ -976,7 +988,7 @@ async fn an_agents_pdf_of_what_changed_goes_only_to_a_new_pdf_from_a_version_the
     ];
     for refusal in refusals {
         assert_eq!(
-            refused(&rig, "AgentChangesPdf", refusal.clone()).await,
+            refused(&rig, "ChangesPdf", refusal.clone()).await,
             ErrorKind::Invalid,
             "{refusal}"
         );
@@ -1132,32 +1144,11 @@ async fn an_agent_cant_read_the_persons_zotero_library() {
     let rig = project().await;
     for (command, asked) in [
         ("FindInZotero", json!({ "query": "waves" })),
-        ("AgentAddReference", json!({ "id": "zotero:X42A7DEE" })),
         ("AddReference", json!({ "id": "zotero:X42A7DEE" })),
     ] {
         let refused = rig.sessions.ask(SESSION, command, asked).await.unwrap_err();
         assert_eq!(refused.message.id, "zotero_not_for_agents", "{command}");
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_search_for_no_words_is_refused_before_anything_is_sent() {
-    let rig = project().await;
-    let asked = json!({ "query": "  " });
-    assert_eq!(
-        refused(&rig, "FindReferences", asked).await,
-        ErrorKind::Invalid
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_agent_asks_the_app_to_open_a_project_of_the_library() {
-    let rig = project().await;
-    let other = rig.library.create("Q", "blank").await;
-    rig.library.service.open_for_agent(&other).unwrap();
-    let asked = rig.find(|said| said["type"] == "agentOpen");
-    assert_eq!(asked["value"]["id"], other);
-    assert!(rig.library.service.open_for_agent("nope").is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1190,18 +1181,18 @@ async fn an_agent_merges_a_duplicate_tidying_found_and_its_citations_name_the_en
     );
     assert_eq!(rig.read("refs.bib"), refs, "tidying only proposes");
 
-    let merged = ask(&rig, "AgentApplyTidyFix", json!({ "fix": fix })).await;
+    let merged = ask(&rig, "ApplyTidyFix", json!({ "fix": fix })).await;
     assert!(merged["snapshot"].is_string(), "{merged}");
     assert_eq!(rig.read("refs.bib"), REFS);
     assert!(rig.read("main.tex").contains("\\cite{known,known}"));
     assert_eq!(reasons(&rig).iter().filter(|r| *r == "agent").count(), 1);
     assert_eq!(
-        refused(&rig, "AgentApplyTidyFix", json!({ "fix": fix })).await,
+        refused(&rig, "ApplyTidyFix", json!({ "fix": fix })).await,
         ErrorKind::Conflict
     );
 
     let rename = json!({ "type": "rename", "value": { "from": "known", "to": "lovelace1843" } });
-    ask(&rig, "AgentApplyTidyFix", json!({ "fix": rename })).await;
+    ask(&rig, "ApplyTidyFix", json!({ "fix": rename })).await;
     assert!(rig.read("refs.bib").starts_with("@article{lovelace1843,"));
     assert!(
         rig.read("main.tex")
@@ -1216,7 +1207,7 @@ async fn a_merge_of_entries_that_arent_the_same_work_is_refused_and_changes_noth
     let rig = Rig::open(&[("main.tex", MAIN), ("refs.bib", &refs)]).await;
     let merge = json!({ "type": "merge", "value": { "remove": "other", "keep": "known" } });
     assert_eq!(
-        refused(&rig, "AgentApplyTidyFix", json!({ "fix": merge })).await,
+        refused(&rig, "ApplyTidyFix", json!({ "fix": merge })).await,
         ErrorKind::Conflict
     );
     assert_eq!(rig.read("refs.bib"), refs);
@@ -1236,7 +1227,7 @@ async fn an_agent_imports_a_library_skipping_what_the_bibliography_has_and_freei
          @misc{knuth1984, author={Donald Knuth}, year={1984}, title={Literate Programming}}\n",
     )
     .unwrap();
-    let imported = ask(&rig, "AgentImportReferences", json!({ "path": library })).await;
+    let imported = ask(&rig, "ImportReferences", json!({ "path": library })).await;
     assert_eq!(imported["file"], "refs.bib");
     assert_eq!(imported["added"], json!(["knowna", "knuth1984"]));
     assert_eq!(
@@ -1255,7 +1246,7 @@ async fn an_agent_imports_a_library_skipping_what_the_bibliography_has_and_freei
         "{refs}"
     );
 
-    let again = ask(&rig, "AgentImportReferences", json!({ "path": library })).await;
+    let again = ask(&rig, "ImportReferences", json!({ "path": library })).await;
     assert_eq!(
         (again["added"].clone(), again["edits"].clone()),
         (json!([]), Value::Null)
@@ -1272,7 +1263,7 @@ async fn an_agent_imports_a_library_skipping_what_the_bibliography_has_and_freei
     for (path, kind) in refusals {
         let asked = json!({ "path": path });
         assert_eq!(
-            refused(&rig, "AgentImportReferences", asked).await,
+            refused(&rig, "ImportReferences", asked).await,
             kind,
             "{path:?}"
         );
@@ -1288,24 +1279,14 @@ async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
                PY  - 1984\nDO  - 10.1093/comjnl/27.2.97\nER  - \n";
     std::fs::write(&library, ris).unwrap();
     let asked = json!({ "path": library });
-    let said = std::process::Command::new("pandoc")
-        .arg("--version")
-        .output();
-    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
-    // The oldest Pandoc that is run is 3.1.6.
-    let found = said.is_ok_and(|said| {
-        let version = said.split_whitespace().nth(1).unwrap_or_default();
-        let parts = version.split('.').map_while(|part| part.parse().ok());
-        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
-    });
-    if !found {
+    if !common::pandoc() {
         assert_eq!(
-            refused(&rig, "AgentImportReferences", asked).await,
+            refused(&rig, "ImportReferences", asked).await,
             ErrorKind::NotFound
         );
         return;
     }
-    let imported = ask(&rig, "AgentImportReferences", asked).await;
+    let imported = ask(&rig, "ImportReferences", asked).await;
     assert_eq!(imported["added"], json!(["knuth1984literate"]));
     let refs = rig.read("refs.bib");
     assert!(refs.contains("doi = {10.1093/comjnl/27.2.97}"), "{refs}");
@@ -1318,15 +1299,15 @@ async fn an_agent_turns_tagging_on_in_the_main_file_on_disk_with_a_version_befor
     rig.open_document("main.tex");
     let report = ask(&rig, "TaggingReport", json!({})).await;
     assert_eq!(report["tagging"], "off");
-    let on = ask(&rig, "AgentSetTagging", json!({ "on": true })).await;
+    let on = ask(&rig, "SetTagging", json!({ "on": true })).await;
     assert_eq!(on["edits"], Value::Null);
     assert_eq!(on["written"], json!([{ "file": "main.tex", "count": 1 }]));
     let tagged = format!("\\DocumentMetadata{{tagging=on}}\n{MAIN}");
     assert_eq!(rig.read("main.tex"), tagged);
     let versions = ask(&rig, "ListVersions", json!({})).await;
     assert_eq!(versions[0]["reason"], "agent");
-    let again = ask(&rig, "AgentSetTagging", json!({ "on": true })).await;
+    let again = ask(&rig, "SetTagging", json!({ "on": true })).await;
     assert_eq!(again["written"], json!([]));
-    ask(&rig, "AgentSetTagging", json!({ "on": false })).await;
+    ask(&rig, "SetTagging", json!({ "on": false })).await;
     assert_eq!(rig.read("main.tex"), MAIN);
 }

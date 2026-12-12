@@ -73,6 +73,28 @@ fn selected(text: &str, call: &str, args: Value) -> (u32, String) {
     )
 }
 
+fn set(table: &str, row: u32, cell: u32, text: &str) -> String {
+    let args = json!({ "row": row, "cell": cell, "text": text });
+    edited(table, "SetTableCell", args)
+}
+
+fn insert_row(table: &str, row: u32, below: bool) -> String {
+    let args = json!({ "row": row, "below": below });
+    edited(table, "InsertTableRow", args)
+}
+
+fn delete_row(table: &str, row: u32) -> String {
+    edited(table, "DeleteTableRow", json!({ "row": row }))
+}
+
+/// The id of the error a call is refused with.
+fn refused(table: &str, call: &str, mut args: Value) -> &'static str {
+    let (text, at) = placed(table);
+    args["selection"] = caret(at);
+    let refused = Source::call(&mut SourceDocument::new(&text), call, args);
+    refused.unwrap_err().id
+}
+
 fn refusal(text: &str) -> String {
     grid(text)["refused"]["id"]
         .as_str()
@@ -377,6 +399,10 @@ fn a_table_the_grid_cant_fully_read_is_refused_with_the_reason() {
             table("ll", r"\multicolumn{two}{c}{a} \\"),
             "table_columns_unread",
         ),
+        (
+            table("ll", r"\rowcolor{gray}\multicolumn{2}{c}{Head} \\"),
+            "table_columns_unread",
+        ),
         (table("ll", r"\input{rows}"), "table_rows_made"),
         (table("ll", r"a & {b \\"), "table_unbalanced"),
         // The optional argument must not extend a row into text after the table.
@@ -404,13 +430,9 @@ fn a_table_the_grid_cant_fully_read_is_refused_with_the_reason() {
     ] {
         assert_eq!(refusal(&text), reason, "{text}");
         assert_eq!(grid(&text)["rows"], json!([]), "{text}");
-        let (text, at) = placed(&text);
-        let args = json!({ "selection": caret(at), "row": 0, "below": true });
-        let refused = Source::call(&mut SourceDocument::new(&text), "InsertTableRow", args);
-        assert_eq!(refused.unwrap_err().id, reason, "{text}");
+        let args = json!({ "row": 0, "below": true });
+        assert_eq!(refused(&text, "InsertTableRow", args), reason, "{text}");
     }
-    let made = refusal(&table("ll", r"\input{rows}"));
-    assert_eq!(made, "table_rows_made");
     let nested = table(
         "l",
         r"\begin{tabular}{l} \multirow{2}{*}{a} \end{tabular} \\",
@@ -420,13 +442,7 @@ fn a_table_the_grid_cant_fully_read_is_refused_with_the_reason() {
 
 #[test]
 fn setting_a_cell_changes_only_its_text() {
-    let set = |row: u32, cell: u32, text: &str| {
-        edited(
-            RULED,
-            "SetTableCell",
-            json!({ "row": row, "cell": cell, "text": text }),
-        )
-    };
+    let set = |row, cell, text: &str| set(RULED, row, cell, text);
     assert_eq!(set(1, 2, "Cambridge"), RULED.replace("London", "Cambridge"));
     assert_eq!(set(1, 0, "Q&A"), RULED.replace("Ada", r"Q\&A"));
     assert_eq!(set(1, 0, r"R\&D"), RULED.replace("Ada", r"R\&D"));
@@ -450,10 +466,7 @@ fn setting_a_cell_changes_only_its_text() {
 
 #[test]
 fn text_set_in_a_cell_is_escaped_or_refused_where_it_would_reach_past_the_cell() {
-    let set = |text: &str| {
-        let args = json!({ "row": 1, "cell": 1, "text": text });
-        edited(RULED, "SetTableCell", args)
-    };
+    let set = |text: &str| set(RULED, 1, 1, text);
     let written = |text: &str| RULED.replace("36", text);
     assert_eq!(set("50% & more"), written(r"50\% \& more"));
     assert_eq!(set(r"\textbf{5%}"), written(r"\textbf{5\%}"));
@@ -471,17 +484,12 @@ fn text_set_in_a_cell_is_escaped_or_refused_where_it_would_reach_past_the_cell()
         assert_eq!(cells.len(), 3);
     }
     let wrapped = "\\begin{tabular}{ll}\nTea % hot\n  & 3 \\\\\nMilk & 1\n\\end{tabular}";
-    let set = |row: u32, text: &str| {
-        let args = json!({ "row": row, "cell": row, "text": text });
-        edited(wrapped, "SetTableCell", args)
-    };
+    let set = |row, text: &str| self::set(wrapped, row, row, text);
     assert_eq!(set(0, "Coffee % hot"), wrapped.replace("Tea", "Coffee"));
     assert_eq!(set(1, "2 % or so"), wrapped.replace("& 1", "& 2 % or so"));
     let refused = |text: &str| {
-        let (table, at) = placed(RULED);
-        let args = json!({ "selection": caret(at), "row": 1, "cell": 1, "text": text });
-        let refused = Source::call(&mut SourceDocument::new(&table), "SetTableCell", args);
-        refused.unwrap_err().id
+        let args = json!({ "row": 1, "cell": 1, "text": text });
+        refused(RULED, "SetTableCell", args)
     };
     for text in [r"a \cr b", r"\crcr", r"a \\ b", r"36 \\", r"\\[2pt] \hline"] {
         assert_eq!(refused(text), "table_cell_ends_row", "{text}");
@@ -505,21 +513,11 @@ fn text_set_in_a_cell_is_escaped_or_refused_where_it_would_reach_past_the_cell()
 #[test]
 fn text_set_in_an_empty_cell_gets_the_tables_spaces() {
     let text = "\\begin{tabular}{lll}\na & & c \\\\\n& b & \\\\\n\\end{tabular}";
-    let set = |row: u32, cell: u32| {
-        edited(
-            text,
-            "SetTableCell",
-            json!({ "row": row, "cell": cell, "text": "x" }),
-        )
-    };
+    let set = |row, cell| set(text, row, cell, "x");
     assert_eq!(set(0, 1), text.replace("a & & c", "a & x & c"));
     assert_eq!(set(1, 0), text.replace("& b & \\", "x & b & \\"));
     assert_eq!(set(1, 2), text.replace("& b & \\", "& b & x \\"));
-    let tight = edited(
-        TIGHT,
-        "SetTableCell",
-        json!({ "row": 1, "cell": 0, "text": "" }),
-    );
+    let tight = self::set(TIGHT, 1, 0, "");
     assert_eq!(tight, TIGHT.replace("   c&d", "   &d"));
     let padded = lines(&[
         r"\begin{tabular}{ll}",
@@ -528,10 +526,7 @@ fn text_set_in_an_empty_cell_gets_the_tables_spaces() {
         r"     & e \\",
         r"\end{tabular}",
     ]);
-    let set = |text: &str| {
-        let args = json!({ "row": 2, "cell": 0, "text": text });
-        edited(&padded, "SetTableCell", args)
-    };
+    let set = |text: &str| self::set(&padded, 2, 0, text);
     assert_eq!(set("x"), padded.replace("     & e", "  x  & e"));
     let wide = padded
         .replace("ab &", "ab   &")
@@ -542,13 +537,7 @@ fn text_set_in_an_empty_cell_gets_the_tables_spaces() {
 
 #[test]
 fn a_column_padded_into_alignment_is_padded_again() {
-    let set = |row: u32, cell: u32, text: &str| {
-        edited(
-            BOOKTABS,
-            "SetTableCell",
-            json!({ "row": row, "cell": cell, "text": text }),
-        )
-    };
+    let set = |row, cell, text: &str| set(BOOKTABS, row, cell, text);
     let wider = BOOKTABS
         .replace("Model & ", "Model    & ")
         .replace("Base  & ", "Baseline & ")
@@ -610,50 +599,43 @@ fn a_trailing_comment_does_not_swallow_an_added_separator() {
 
 #[test]
 fn a_row_is_put_in_at_the_rows_indentation_and_in_their_style() {
-    let insert = |text: &str, row: u32, below: bool| {
-        edited(
-            text,
-            "InsertTableRow",
-            json!({ "row": row, "below": below }),
-        )
-    };
     assert_eq!(
-        insert(RULED, 0, true),
+        insert_row(RULED, 0, true),
         RULED.replace(
             "City \\\\ \\hline\n",
             "City \\\\ \\hline\n& & \\\\ \\hline\n"
         )
     );
     assert_eq!(
-        insert(RULED, 1, false),
+        insert_row(RULED, 1, false),
         RULED.replace("Ada &", "& & \\\\ \\hline\nAda &")
     );
     assert_eq!(
-        insert(BOOKTABS, 1, true),
+        insert_row(BOOKTABS, 1, true),
         BOOKTABS.replace("    Large", "          &        &       \\\\\n    Large")
     );
     assert_eq!(
-        insert(TIGHT, 0, true),
+        insert_row(TIGHT, 0, true),
         TIGHT.replace("a&b\\\\\n", "a&b\\\\\n\t\t&\\\\\n")
     );
     assert_eq!(
-        insert(COMMENTED, 2, true),
+        insert_row(COMMENTED, 2, true),
         COMMENTED.replace("Cake & 5\n", "Cake & 5 \\\\\n  &\n")
     );
     assert_eq!(
-        insert(COMMENTED, 2, false),
+        insert_row(COMMENTED, 2, false),
         COMMENTED.replace("  Cake", "  & \\\\\n  Cake")
     );
     let crlf = |s: &str| s.replace('\n', "\r\n");
     for below in [true, false] {
         assert_eq!(
-            insert(&crlf(COMMENTED), 0, below),
-            crlf(&insert(COMMENTED, 0, below))
+            insert_row(&crlf(COMMENTED), 0, below),
+            crlf(&insert_row(COMMENTED, 0, below))
         );
     }
     let commented = "\\begin{tabular}{l}\na \\\\ \\hline % note\n\\end{tabular}";
     assert_eq!(
-        insert(commented, 0, true),
+        insert_row(commented, 0, true),
         commented.replace("% note", "% note\n\\\\ \\hline")
     );
     let args = json!({ "row": 2, "below": true });
@@ -665,32 +647,37 @@ fn a_row_is_put_in_at_the_rows_indentation_and_in_their_style() {
 
 #[test]
 fn deleting_a_row_keeps_one_rule_between_the_rows_either_side() {
-    let delete = |text: &str, row: u32| edited(text, "DeleteTableRow", json!({ "row": row }));
     let row = |text: &str, line: &str| text.replace(&format!("{line}\n"), "");
     assert_eq!(
-        delete(BOOKTABS, 1),
+        delete_row(BOOKTABS, 1),
         row(BOOKTABS, r"    Base  & 110M   & 81.2  \\")
     );
     assert_eq!(
-        delete(BOOKTABS, 2),
+        delete_row(BOOKTABS, 2),
         row(BOOKTABS, r"    Large & 340M   & 84.6  \\")
     );
     let header = row(BOOKTABS, r"    Model & Params & Score \\");
-    assert_eq!(delete(BOOKTABS, 0), row(&header, r"    \midrule"));
-    assert_eq!(delete(RULED, 2), row(RULED, r"Bob & 41 & Paris \\ \hline"));
-    assert_eq!(delete(COMMENTED, 1), row(COMMENTED, r"  Tea & 3 \\"));
-    assert_eq!(delete(COMMENTED, 2), row(COMMENTED, "  Cake & 5"));
+    assert_eq!(delete_row(BOOKTABS, 0), row(&header, r"    \midrule"));
+    assert_eq!(
+        delete_row(RULED, 2),
+        row(RULED, r"Bob & 41 & Paris \\ \hline")
+    );
+    assert_eq!(delete_row(COMMENTED, 1), row(COMMENTED, r"  Tea & 3 \\"));
+    assert_eq!(delete_row(COMMENTED, 2), row(COMMENTED, "  Cake & 5"));
     let two =
         "\\begin{tabular}{l}\n\\toprule\nA \\\\\n\\midrule\nb \\\\\n\\bottomrule\n\\end{tabular}";
-    assert_eq!(delete(two, 1), two.replace("\\midrule\nb \\\\\n", ""));
+    assert_eq!(delete_row(two, 1), two.replace("\\midrule\nb \\\\\n", ""));
     let ruled = "\\begin{tabular}{l}\n\\hline\na \\\\\n\\hline\nb \\\\\n\\hline\n\\end{tabular}";
-    assert_eq!(delete(ruled, 0), ruled.replacen("a \\\\\n\\hline\n", "", 1));
+    assert_eq!(
+        delete_row(ruled, 0),
+        ruled.replacen("a \\\\\n\\hline\n", "", 1)
+    );
     let spanned = row(
         SPANNED,
         r" & \multicolumn{2}{c}{Train} & \multicolumn{2}{c}{Test} \\",
     );
     let spanned = row(&spanned, r"\cmidrule(lr){2-3} \cmidrule(lr){4-5}");
-    assert_eq!(delete(SPANNED, 0), spanned);
+    assert_eq!(delete_row(SPANNED, 0), spanned);
     let one = "\\begin{tabular}{l}\nA \\\\\n\\end{tabular}";
     assert_eq!(
         called(one, "DeleteTableRow", json!({ "row": 0 })).0,
@@ -809,6 +796,11 @@ fn a_column_is_taken_out_of_the_spec_every_row_and_the_rules_over_it() {
             .replace(" & 3", "")
             .replace(" & 5", "")
     );
+    let argument = "\\begin{tabular}{ll}\n  a & [1] \\\\\n  b & *2 \\\\\n\\end{tabular}";
+    assert_eq!(
+        delete(argument, 0),
+        "\\begin{tabular}{l}\n  {}[1] \\\\\n  {}*2 \\\\\n\\end{tabular}"
+    );
     let one = "\\begin{tabular}{l}\na \\\\\n\\end{tabular}";
     assert_eq!(
         called(one, "DeleteTableColumn", json!({ "column": 0 })).0,
@@ -887,21 +879,11 @@ fn tabularnewline_ends_a_row_and_a_row_put_beside_one_it_ends_ends_as_it_does() 
     );
     assert_eq!(grid["rows"][2]["before"], json!([]));
     assert_eq!(grid["after"], json!([r"\hline"]));
-    let set = |text: &str| {
-        let args = json!({ "row": 1, "cell": 1, "text": text });
-        edited(NEWLINED, "SetTableCell", args)
-    };
+    let set = |text: &str| set(NEWLINED, 1, 1, text);
     assert_eq!(set("Leeds"), NEWLINED.replace("London", "Leeds"));
     assert_eq!(set(""), NEWLINED.replace(" London", " "));
-    let insert = |text: &str, row: u32, below: bool| {
-        edited(
-            text,
-            "InsertTableRow",
-            json!({ "row": row, "below": below }),
-        )
-    };
     assert_eq!(
-        insert(NEWLINED, 1, true),
+        insert_row(NEWLINED, 1, true),
         NEWLINED.replace("[2pt]\n", "[2pt]\n& \\tabularnewline\n")
     );
     assert_eq!(
@@ -916,35 +898,32 @@ fn tabularnewline_ends_a_row_and_a_row_put_beside_one_it_ends_ends_as_it_does() 
         r"\end{tabular}",
     ]);
     assert_eq!(
-        insert(&mixed, 0, false),
+        insert_row(&mixed, 0, false),
         mixed.replace("A & B", "& \\tabularnewline\nA & B")
     );
     assert_eq!(
-        insert(&mixed, 1, true),
+        insert_row(&mixed, 1, true),
         mixed.replace("c & d \\\\\n", "c & d \\\\\n& \\\\\n")
     );
     assert_eq!(
-        insert(&mixed, 2, true),
+        insert_row(&mixed, 2, true),
         mixed.replace("e & f\n", "e & f \\\\\n&\n")
     );
     let unended = "\\begin{tabular}{ll}\na & b \\tabularnewline\nc & d\n\\end{tabular}";
     assert_eq!(
-        insert(unended, 1, true),
+        insert_row(unended, 1, true),
         unended.replace("c & d\n", "c & d \\tabularnewline\n&\n")
     );
-    let (text, at) = placed(NEWLINED);
-    let args =
-        json!({ "selection": caret(at), "row": 1, "cell": 1, "text": r"a \tabularnewline b" });
-    let refused = Source::call(&mut SourceDocument::new(&text), "SetTableCell", args);
-    assert_eq!(refused.unwrap_err().id, "table_cell_ends_row");
+    let args = json!({ "row": 1, "cell": 1, "text": r"a \tabularnewline b" });
+    assert_eq!(
+        refused(NEWLINED, "SetTableCell", args),
+        "table_cell_ends_row"
+    );
 }
 
 #[test]
 fn a_letter_an_edit_would_leave_straight_after_a_command_is_kept_apart_from_its_name() {
-    let set = |table: &str, row: u32, text: &str| {
-        let args = json!({ "row": row, "cell": 0, "text": text });
-        edited(table, "SetTableCell", args)
-    };
+    let set = |table: &str, row, text: &str| set(table, row, 0, text);
     let tight = "\\begin{tabular}{ll}\na&b\\tabularnewline&d\\tabularnewline\n\\end{tabular}";
     assert_eq!(
         set(tight, 1, "c"),
@@ -968,13 +947,7 @@ fn a_letter_an_edit_would_leave_straight_after_a_command_is_kept_apart_from_its_
 #[test]
 fn a_table_indented_with_tabs_is_padded_again_with_its_tabs_kept() {
     let tabbed = BOOKTABS.replace("    ", "\t\t");
-    let set = |row: u32, cell: u32, text: &str| {
-        edited(
-            &tabbed,
-            "SetTableCell",
-            json!({ "row": row, "cell": cell, "text": text }),
-        )
-    };
+    let set = |row, cell, text: &str| set(&tabbed, row, cell, text);
     let wider = tabbed
         .replace("Model & ", "Model    & ")
         .replace("Base  & ", "Baseline & ")
@@ -1063,61 +1036,49 @@ fn a_longtables_caption_and_its_head_and_foot_marks_stay_between_the_rows_it_rea
 
 #[test]
 fn edits_in_a_longtable_leave_its_caption_and_marks_where_they_are() {
-    let set = edited(
-        LONG,
-        "SetTableCell",
-        json!({ "row": 3, "cell": 0, "text": "Baseline" }),
-    );
+    let set = set(LONG, 3, 0, "Baseline");
     let wider = LONG
         .replace("Model & ", "Model    & ")
         .replace("Base  & ", "Baseline & ")
         .replace("Large & ", "Large    & ");
     assert_eq!(set, wider);
-    let insert = |text: &str, row: u32, below: bool| {
-        edited(
-            text,
-            "InsertTableRow",
-            json!({ "row": row, "below": below }),
-        )
-    };
     assert_eq!(
-        insert(LONG, 3, false),
+        insert_row(LONG, 3, false),
         LONG.replace("  Base", "        &        &       \\\\\n  Base")
     );
     // A row put beside one in a head or foot is in that head or foot with it.
     assert_eq!(
-        insert(LONG_RULED, 0, true),
+        insert_row(LONG_RULED, 0, true),
         LONG_RULED.replace(
             "Age \\\\ \\hline \\endhead",
             "Age \\\\ \\hline\n& \\\\ \\hline \\endhead"
         )
     );
     assert_eq!(
-        insert(LONG_RULED, 2, true),
+        insert_row(LONG_RULED, 2, true),
         LONG_RULED.replace("41 \\\\ \\hline\n", "41 \\\\ \\hline\n& \\\\ \\hline\n")
     );
-    let delete = |text: &str, row: u32| edited(text, "DeleteTableRow", json!({ "row": row }));
     assert_eq!(
-        delete(LONG, 0),
+        delete_row(LONG, 0),
         LONG.replacen("  Model & Params & Score \\\\\n  \\midrule\n", "", 1)
     );
     assert_eq!(
-        delete(LONG, 2),
+        delete_row(LONG, 2),
         LONG.replace(
             "  \\multicolumn{3}{r}{Continued on the next page} \\\\\n",
             ""
         )
     );
     assert_eq!(
-        delete(LONG, 3),
+        delete_row(LONG, 3),
         LONG.replace("  Base  & 110M   & 81.2  \\\\\n", "")
     );
     assert_eq!(
-        delete(LONG_RULED, 0),
+        delete_row(LONG_RULED, 0),
         LONG_RULED.replace("Name & Age \\\\ \\hline \\endhead", "\\endhead")
     );
     assert_eq!(
-        delete(LONG_RULED, 2),
+        delete_row(LONG_RULED, 2),
         LONG_RULED.replace("Bob & 41 \\\\ \\hline\n", "")
     );
     let column = edited(

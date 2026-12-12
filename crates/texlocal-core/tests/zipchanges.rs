@@ -156,19 +156,6 @@ async fn a_folder_that_wraps_the_zip_and_line_endings_alone_are_no_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_zip_in_the_project_cannot_replace_itself() {
-    let rig = Rig::open(&[("main.tex", MAIN)]).await;
-    let zip = rig.root().join("Paper.zip");
-    let packed = zipped(&rig, &[("main.tex", MAIN), ("Paper.zip", "replacement")]);
-    fs::copy(&packed, &zip).unwrap();
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert!(changes(&compared).is_empty());
-    let taken = accept(&rig, &zip, &["Paper.zip"], &compared);
-    assert_eq!(refused(taken).1, "no_zip_change");
-    assert_eq!(fs::read(zip).unwrap(), fs::read(packed).unwrap());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn accepting_links_cannot_replace_the_zip_or_change_files_history_skips() {
     use std::os::unix::fs::symlink;
 
@@ -176,7 +163,7 @@ async fn accepting_links_cannot_replace_the_zip_or_change_files_history_skips() 
     let root = rig.root();
     let settings = rig.read(".texlocal.json");
     let zip = root.join("Paper.zip");
-    let paths = ["copy.zip", "prefs.json", "linked/new.tex"];
+    let paths = ["Paper.zip", "copy.zip", "prefs.json", "linked/new.tex"];
     let packed = zipped(&rig, &paths.map(|path| (path, "replacement")));
     fs::copy(&packed, &zip).unwrap();
     symlink("Paper.zip", root.join("copy.zip")).unwrap();
@@ -371,10 +358,7 @@ async fn the_shown_document_takes_an_accepted_change_as_an_edit_over_its_saved_e
     );
     assert_eq!(taken["edits"]["version"], doc.version());
     assert_eq!(rig.read("main.tex"), format!("% typed\n{MAIN}"));
-    let edit = &taken["edits"]["edits"][0];
-    let at = |key: &str| edit[key].as_u64().unwrap() as u32;
-    let text = edit["text"].as_str().unwrap();
-    doc.edit(at("start"), at("length"), text, None, false);
+    common::apply(&doc, &taken["edits"]["edits"][0]);
     assert_eq!(doc.with(|source| source.text()), theirs);
     let kept = json!({ "id": taken["snapshot"], "path": "main.tex" });
     let kept = rig.call("CompareVersion", kept);

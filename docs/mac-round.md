@@ -265,7 +265,7 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   - Replacing the running app is not built and waits for two things: a signed, notarized download, and a decision on
     how it is installed, with Sparkle or with the app's own code. Until then the button opens the release's page.
   - The real request has never been made: the core's tests ask a server of their own. On a Mac, see what GitHub
-    answers with `curl --disable --fail --location --silent --show-error --proto =https --proto-redir =https
+    answers with `curl --disable --location --silent --show-error --write-out '%{http_code}' --proto =https --proto-redir =https
     https://api.github.com/repos/Banrs/Underleaf/releases/latest`. It is 404 until a release is published, which
     Check for Updates reports as "TeXLocal has no release yet". Then, once a release exists: the notice at a first
     launch, a check at launch with the switch on and none at the next launch the same day, and none with it off.

@@ -168,7 +168,7 @@ fn a_main_file_is_written_for_pdflatex_while_its_fonts_have_every_character() {
     assert_eq!(engine, Engine::Pdflatex);
     let blocks = [Block::Paragraph(vec![Inline::Text(document.to_owned())])];
     assert_eq!(
-        write::latex(&blocks, &write::Options { booktabs: true }),
+        write::latex(&blocks, true),
         "A\\,thin, a\\,narrow, an\\enspace{}en, an\\quad{}em, a\\hspace{0pt}zero, soft\\-hyphen."
     );
 }
@@ -234,7 +234,7 @@ fn a_merged_cells_text_is_in_its_first_cell_and_the_merge_is_counted() {
         "  \\bottomrule",
         "\\end{tabular}",
     ];
-    let latex = write::latex(&document.blocks, &write::Options { booktabs: true });
+    let latex = write::latex(&document.blocks, true);
     assert_eq!(latex, expected.join("\n"));
     assert_eq!(left_out(&document), [("Merged table cells", 2)]);
 }

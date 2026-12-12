@@ -82,13 +82,6 @@ nonisolated struct AgentAddComment: SessionRequest {
     var author: String
 }
 
-nonisolated struct AgentAddReference: SessionRequest {
-    typealias Reply = AddedCitation
-    static let command = "AgentAddReference"
-
-    var id: String
-}
-
 nonisolated enum AgentAnswer: String, Encodable, CaseIterable, Hashable, Sendable {
     case alwaysAllow, allowForADay, dontAllow
 }
@@ -100,57 +93,11 @@ nonisolated struct AgentApplyFix: SessionRequest {
     var id: String
 }
 
-nonisolated struct AgentApplyTidyFix: SessionRequest {
-    typealias Reply = ProjectEdits
-    static let command = "AgentApplyTidyFix"
-
-    var fix: TidyFix
-}
-
-nonisolated struct AgentChangesPdf: SessionRequest {
-    typealias Reply = ChangesMade
-    static let command = "AgentChangesPdf"
-
-    var from: String
-    var to: String
-}
-
-nonisolated struct AgentCommentAsTodo: SessionRequest {
-    typealias Reply = TodoNotes
-    static let command = "AgentCommentAsTodo"
-
-    var path: String
-    var line: Int
-}
-
 nonisolated struct AgentCreateFolder: SessionRequest {
     typealias Reply = String
     static let command = "AgentCreateFolder"
 
     var path: String
-}
-
-nonisolated struct AgentExportDocx: SessionRequest {
-    typealias Reply = ExportedDocument
-    static let command = "AgentExportDocx"
-
-    var to: String
-}
-
-nonisolated struct AgentExportSubmission: SessionRequest {
-    typealias Reply = ExportedSubmission
-    static let command = "AgentExportSubmission"
-
-    var dest: String
-    var anonymous: Bool
-}
-
-nonisolated struct AgentExportZip: SessionRequest {
-    typealias Reply = Done
-    static let command = "AgentExportZip"
-
-    var dest: String
-    var forArxiv: Bool
 }
 
 nonisolated struct AgentFix: Decodable, Hashable, Sendable {
@@ -177,13 +124,6 @@ nonisolated struct AgentImportFiles: SessionRequest {
     var folder: String
     var paths: [String]
     var conflict: ImportConflict?
-}
-
-nonisolated struct AgentImportReferences: SessionRequest {
-    typealias Reply = ImportedReferences
-    static let command = "AgentImportReferences"
-
-    var path: String
 }
 
 nonisolated struct AgentImported: Decodable, Hashable, Sendable {
@@ -245,33 +185,6 @@ nonisolated struct AgentOpen: Decodable, Hashable, Sendable {
     var id: String
 }
 
-nonisolated struct AgentPutBack: SessionRequest {
-    typealias Reply = Done
-    static let command = "AgentPutBack"
-
-    var path: String
-    var trashed: String
-}
-
-nonisolated struct AgentRename: SessionRequest {
-    typealias Reply = ProjectEdits
-    static let command = "AgentRename"
-
-    var kind: SymbolKind
-    var from: String
-    var to: String
-}
-
-nonisolated struct AgentReplace: SessionRequest {
-    typealias Reply = ProjectEdits
-    static let command = "AgentReplace"
-
-    var query: String
-    var replacement: String
-    var matchCase: Bool
-    var wholeWord: Bool
-}
-
 nonisolated struct AgentReplyComment: SessionRequest {
     typealias Reply = ProjectEdits
     static let command = "AgentReplyComment"
@@ -288,28 +201,6 @@ nonisolated struct AgentResolveComment: SessionRequest {
 
     var path: String
     var line: Int
-}
-
-nonisolated struct AgentRestore: SessionRequest {
-    typealias Reply = ProjectEdits
-    static let command = "AgentRestore"
-
-    var id: String
-    var paths: [String]?
-}
-
-nonisolated struct AgentSetTagging: SessionRequest {
-    typealias Reply = ProjectEdits
-    static let command = "AgentSetTagging"
-
-    var on: Bool
-}
-
-nonisolated struct AgentTrash: SessionRequest {
-    typealias Reply = String?
-    static let command = "AgentTrash"
-
-    var path: String
 }
 
 nonisolated struct AgentsState: Decodable, Hashable, Sendable {

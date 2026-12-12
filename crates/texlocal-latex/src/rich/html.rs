@@ -4,7 +4,7 @@ use std::iter::Peekable;
 use std::mem::take;
 use std::vec::IntoIter;
 
-use super::{Block, Inline, Table, flattened, normalised};
+use super::{Block, Inline, Table, covered, flattened, normalised};
 
 pub fn read(html: &str) -> Vec<Block> {
     normalised(blocks(&parse(html), Style::default()))
@@ -599,7 +599,7 @@ fn list(element: &Element, style: Style) -> Block {
 
 /// A table's rows, the first a header when it has a `th` or sits in a `thead`. Tables inside it are read as text.
 fn table(element: &Element, style: Style) -> Block {
-    fn rows(element: &Element, style: Style, head: bool, table: &mut Table) {
+    fn rows(element: &Element, style: Style, head: bool, table: &mut Table, below: &mut Vec<u64>) {
         for child in element.elements().filter(|child| !hidden(child)) {
             let style = style.with(child);
             match child.name.as_str() {
@@ -611,14 +611,23 @@ fn table(element: &Element, style: Style) -> Block {
                             if table.rows.is_empty() && (head || cell.name == "th") {
                                 table.header = true;
                             }
+                            covered(&mut row, below);
+                            let span =
+                                |name| cell.attribute(name).and_then(|span| span.parse().ok());
+                            let span = |name| span(name).unwrap_or(1_u64).clamp(1, 1000);
+                            let end = row.len() + span("colspan") as usize;
+                            below.resize(below.len().max(end), 0);
+                            below[row.len()..end].fill(span("rowspan") - 1);
                             row.push(flattened(blocks(cell, style.with(cell)), true));
+                            row.resize(end, Vec::new());
                         }
                     }
+                    covered(&mut row, below);
                     if !row.is_empty() {
                         table.rows.push(row);
                     }
                 }
-                name => rows(child, style, head || name == "thead", table),
+                name => rows(child, style, head || name == "thead", table, below),
             }
         }
     }
@@ -627,6 +636,6 @@ fn table(element: &Element, style: Style) -> Block {
         header: false,
         caption: Vec::new(),
     };
-    rows(element, style, false, &mut table);
+    rows(element, style, false, &mut table, &mut Vec::new());
     Block::Table(table)
 }

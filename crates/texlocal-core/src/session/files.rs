@@ -16,7 +16,10 @@ use crate::zipexport::{self, ExportedSubmission};
 use crate::{CoreError, sys};
 
 impl Actor {
-    pub fn trash(&mut self, path: &str) -> Result<Option<PathBuf>, CoreError> {
+    pub fn trash(&mut self, path: &str, agent: bool) -> Result<Option<PathBuf>, CoreError> {
+        if agent {
+            self.agent_path(path)?;
+        }
         if !self.docs.flush_all(&mut self.core, true)? {
             return Ok(None);
         }
@@ -38,7 +41,15 @@ impl Actor {
         Ok(Some(trashed))
     }
 
-    pub fn put_back(&mut self, path: &str, trashed: &Path) -> Result<(), CoreError> {
+    /// Puts `path` back from the Trash: for an agent only what is in the Trash, and only where it may write.
+    pub fn put_back(&mut self, path: &str, trashed: &Path, agent: bool) -> Result<(), CoreError> {
+        if agent {
+            self.agent_path(path)?;
+            if !sys::in_trash(trashed) {
+                let refused = messages::not_in_trash(trashed.display());
+                return Err(CoreError::bad_request(refused));
+            }
+        }
         projects::untrash(trashed, &paths::safe_write_path(&self.core.project, path)?)?;
         self.core.wrote(vec![path.to_owned()]);
         self.reload_tree();
@@ -122,33 +133,46 @@ impl Actor {
         Ok(imported)
     }
 
-    /// Writes the project to a zip at `dest`, replacing a file there only if `replace`.
-    pub fn export(&mut self, dest: PathBuf, for_arxiv: bool, replace: bool, reply: Pending<()>) {
-        if let Err(err) = self.docs.save_first(&mut self.core) {
+    /// Before an export is written: an agent's destination is checked (`agent_destination`), and the documents saved.
+    pub(super) fn before_export(
+        &mut self,
+        agent: bool,
+        dest: &Path,
+        extension: &str,
+    ) -> Result<(), CoreError> {
+        if agent {
+            self.agent_destination(dest, extension)?;
+        }
+        self.docs.save_first(&mut self.core)
+    }
+
+    /// Writes the project to a zip at `dest`, replacing a file there unless an agent asked.
+    pub fn export(&mut self, dest: PathBuf, for_arxiv: bool, agent: bool, reply: Pending<()>) {
+        if let Err(err) = self.before_export(agent, &dest, "zip") {
             return reply.send(Err(err));
         }
         let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, replace));
+        reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, !agent));
     }
 
-    /// Writes a copy for a journal to a zip at `dest`, replacing a file there only if `replace`.
+    /// Writes a copy for a journal to a zip at `dest`, replacing a file there unless an agent asked.
     pub fn export_submission(
         &mut self,
         dest: PathBuf,
         anonymous: bool,
-        replace: bool,
+        agent: bool,
         reply: Pending<ExportedSubmission>,
     ) {
-        if let Err(err) = self.docs.save_first(&mut self.core) {
+        if let Err(err) = self.before_export(agent, &dest, "zip") {
             return reply.send(Err(err));
         }
         let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_submission(&project, &dest, anonymous, replace));
+        reply.spawn(move || zipexport::export_submission(&project, &dest, anonymous, !agent));
     }
 
-    /// Converts the project to a Word file at `to`, replacing a file there only if `replace`.
-    pub fn export_docx(&mut self, to: PathBuf, replace: bool, reply: Pending<ExportedDocument>) {
-        if let Err(err) = self.docs.save_first(&mut self.core) {
+    /// Converts the project to a Word file at `to`, replacing a file there unless an agent asked.
+    pub fn export_docx(&mut self, to: PathBuf, agent: bool, reply: Pending<ExportedDocument>) {
+        if let Err(err) = self.before_export(agent, &to, "docx") {
             return reply.send(Err(err));
         }
         let Some(main) = self.tree.main.clone() else {
@@ -168,7 +192,7 @@ impl Actor {
         let owner = Some(self.core.children);
         tokio::spawn(async move {
             let exported =
-                convert::export(&service, owner, &root, &main, &bibliographies, &to, replace);
+                convert::export(&service, owner, &root, &main, &bibliographies, &to, !agent);
             reply.send(exported.await);
         });
     }

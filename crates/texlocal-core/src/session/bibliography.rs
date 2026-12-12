@@ -236,10 +236,6 @@ impl Actor {
             }
             Ok(answer)
         });
-        if agent {
-            self.as_agent(Ok(append), reply);
-        } else {
-            self.before(Some(reason), Ok(append), reply);
-        }
+        self.versioned(agent, Some(reason), Ok(append), reply);
     }
 }

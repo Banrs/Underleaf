@@ -73,8 +73,7 @@ impl Actor {
     /// is saved or changed.
     pub fn set_tagging(&mut self, on: bool, agent: bool, reply: Pending<ProjectEdits>) {
         match self.switch_tagging(on, agent) {
-            Ok(Some(switch)) if agent => self.as_agent(Ok(switch), reply),
-            Ok(Some(switch)) => self.before(Some(Reason::Tagging), Ok(switch), reply),
+            Ok(Some(switch)) => self.versioned(agent, Some(Reason::Tagging), Ok(switch), reply),
             Ok(None) => reply.send(Ok(ProjectEdits::default())),
             Err(err) => reply.send(Err(err)),
         }

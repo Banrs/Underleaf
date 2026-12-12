@@ -227,10 +227,12 @@ fn doi(fields: &[(String, String)]) -> Option<String> {
     (found("doi").or_else(written).filter(|doi| !doi.is_empty())).or_else(|| found("url"))
 }
 
-/// What tells one work from another: its DOI, its title made plain with its year, and its fields when it has neither.
+/// What tells one work from another: its DOI, its title made plain with its year and its first author's surname, and
+/// its fields when it has neither.
 pub(crate) struct Work {
     doi: Option<String>,
     titled: Option<(String, Option<u16>)>,
+    surname: Option<String>,
     written: Option<Vec<(String, String)>>,
 }
 
@@ -242,7 +244,10 @@ impl Work {
         let titled = title
             .filter(|title| !title.is_empty())
             .map(|title| (title, year));
-        let written = (doi.is_none() && titled.is_none()).then(|| {
+        let surname = bib::surnames(fields)
+            .first()
+            .map(|surname| ascii_word(surname));
+        let written = (doi.is_none() && titled.is_none() && !fields.is_empty()).then(|| {
             let spaced = |(name, value): &(String, String)| {
                 let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
                 (name.clone(), value)
@@ -254,15 +259,20 @@ impl Work {
         Self {
             doi,
             titled,
+            surname,
             written,
         }
     }
 
-    /// The same DOI, or the same title and year when one has no DOI, or the same fields when neither has a title.
+    /// The same DOI, or the same title and year when one has no DOI, unless both name a first author and they differ
+    /// (two chapters called Introduction), or the same fields when neither has a title.
     pub(crate) fn same(&self, other: &Self) -> bool {
+        let authors = self.surname.as_ref().zip(other.surname.as_ref());
         match (&self.doi, &other.doi) {
             (Some(doi), Some(other)) => doi == other,
-            _ if self.titled.is_some() => self.titled == other.titled,
+            _ if self.titled.is_some() => {
+                self.titled == other.titled && authors.is_none_or(|(one, other)| one == other)
+            }
             _ => self.written.is_some() && self.written == other.written,
         }
     }
@@ -920,6 +930,14 @@ mod tests {
         let made = super::library(library, false, &[], |_| false).unwrap();
         assert_eq!(made.added, ["molecular", "knuth1984texbook", "link"]);
         assert_eq!(made.skipped, [skipped("again", "knuth1984texbook")]);
+        // One title and year by two first authors are two works.
+        let chapters = "@incollection{a, author = {Ada Lovelace}, title = {Introduction}, year = {2020}}\n\
+                        @incollection{b, author = {Turing, Alan}, title = {Introduction}, year = {2020}}\n";
+        let both = super::library(chapters, true, &[], |_| false).unwrap();
+        assert_eq!(
+            (both.added, both.skipped),
+            (vec!["a".to_owned(), "b".to_owned()], vec![])
+        );
     }
 
     #[test]

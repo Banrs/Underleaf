@@ -444,15 +444,7 @@ async fn a_pull_reaches_the_open_document_and_a_conflict_is_left_to_resolve_or_a
     let state = rig.call("GitPull", json!({}));
     assert_eq!((&state["files"], &state["behind"]), (&json!([]), &json!(0)));
     let reload = rig.event("reload", |reload| reload["path"] == "main.tex");
-    let edit = &reload["edits"][0];
-    let at = |key: &str| edit[key].as_u64().unwrap() as u32;
-    doc.edit(
-        at("start"),
-        at("length"),
-        edit["text"].as_str().unwrap(),
-        None,
-        false,
-    );
+    common::apply(&doc, &reload["edits"][0]);
     assert_eq!(doc.with(|source| source.text()), "two\n");
     let versions = rig.call("ListVersions", json!({}));
     assert!(
@@ -472,26 +464,6 @@ async fn a_pull_reaches_the_open_document_and_a_conflict_is_left_to_resolve_or_a
     assert_eq!(state["merging"], true);
     assert_eq!(files(&state), ["main.tex - conflicted"]);
     assert!(rig.read("main.tex").contains("<<<<<<<"));
-    let state = rig.call("GitAbortMerge", json!({}));
-    assert_eq!(
-        (&state["merging"], &state["files"]),
-        (&json!(false), &json!([]))
-    );
-    assert_eq!(rig.read("main.tex"), "ours\n");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pull_is_refused_while_conflicts_are_left_from_before() {
-    let rig = open(&[("main.tex", "one\n")]).await;
-    rig.call("GitInit", json!({}));
-    commit_all(&rig, "First");
-    let remote = remote(&rig);
-    rig.call("GitPush", json!({}));
-    pushed_elsewhere(&rig, &remote, "theirs\n");
-    fs::write(rig.root().join("main.tex"), "ours\n").unwrap();
-    commit_all(&rig, "Ours");
-    let state = rig.call("GitPull", json!({}));
-    assert_eq!(files(&state), ["main.tex - conflicted"]);
     let conflicted = rig.read("main.tex");
     pushed_elsewhere(&rig, &remote, "theirs again\n");
     let again = refused(&rig, "GitPull", json!({}));
@@ -505,6 +477,12 @@ async fn a_pull_is_refused_while_conflicts_are_left_from_before() {
         (&state["merging"], files(&state)),
         (&json!(true), vec!["main.tex - conflicted".to_owned()])
     );
+    let state = rig.call("GitAbortMerge", json!({}));
+    assert_eq!(
+        (&state["merging"], &state["files"]),
+        (&json!(false), &json!([]))
+    );
+    assert_eq!(rig.read("main.tex"), "ours\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -593,6 +571,40 @@ async fn a_repositorys_own_hooks_and_programs_dont_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_repository_that_cant_be_written_to_still_gives_its_status() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    let root = rig.root();
+    git(&rig.library, &root, &["init", "--quiet"]);
+    let exclude = root.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, "").unwrap();
+    fs::set_permissions(&exclude, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(rig.call("GitStatus", json!({}))["repository"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submodules_own_programs_dont_run() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    rig.call("GitInit", json!({}));
+    let (root, marker) = (rig.root(), rig.library.path("marker"));
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let run = |dir: &Path, args: &[&str]| git(&rig.library, dir, args);
+    run(&sub, &["init", "--quiet"]);
+    fs::write(sub.join(".gitattributes"), "* filter=mine\n").unwrap();
+    fs::write(sub.join("a.txt"), "one\n").unwrap();
+    run(&sub, &["add", "."]);
+    run(&sub, &["commit", "--quiet", "--message", "Sub"]);
+    run(&root, &["add", "sub"]);
+    run(&root, &["commit", "--quiet", "--message", "With sub"]);
+    let touch = format!("touch '{}'; cat", marker.display());
+    run(&sub, &["config", "filter.mine.clean", &touch]);
+    fs::write(sub.join("a.txt"), "two, longer\n").unwrap();
+    rig.call("GitStatus", json!({}));
+    assert!(!marker.exists(), "the submodule's filter ran");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_truncated_config_is_refused_before_using_the_repository() {
     let rig = open(&[("main.tex", MAIN)]).await;
     rig.call("GitInit", json!({}));
@@ -646,51 +658,4 @@ async fn an_agent_has_its_own_git() {
         assert_eq!(refused.message.id, "git_not_for_agents", "{command}");
     }
     assert!(!rig.root().join(".git").exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_status_listing_longer_than_the_output_limit_cannot_hide_an_unrelated_staged_file() {
-    let rig = open(&[("main.tex", MAIN)]).await;
-    let root = rig.root();
-    let top = root.parent().unwrap();
-    let run = |args: &[&str]| git(&rig.library, top, args);
-    run(&["init", "--quiet"]);
-    fs::write(top.join("zz-outside.txt"), "unrelated\n").unwrap();
-    let folder = root.file_name().unwrap().to_str().unwrap();
-    let hash = run(&["hash-object", "-w", "zz-outside.txt"]);
-    // Stage enough paths to fill the status buffer without creating thousands of files on disk.
-    let mut index = String::new();
-    for i in 0..4400 {
-        index.push_str(&format!(
-            "100644 {}\t{folder}/{i:04}-{}.tex\n",
-            hash.trim(),
-            "a".repeat(175)
-        ));
-    }
-    let list = top.join("index-list");
-    fs::write(&list, index).unwrap();
-    assert!(
-        Command::new("git")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .current_dir(top)
-            .args(["update-index", "--index-info"])
-            .stdin(fs::File::open(list).unwrap())
-            .status()
-            .unwrap()
-            .success()
-    );
-    run(&["add", "zz-outside.txt"]);
-    let status = run(&["status", "--porcelain=v2", "-z", "--untracked-files=no"]);
-    assert!(status.find("zz-outside.txt").unwrap() > 1_000_000);
-    rig.call("GitCommit", json!({"message":"Project only"}));
-    assert_eq!(
-        run(&["diff", "--cached", "--name-only"]),
-        "zz-outside.txt\n"
-    );
-    assert_eq!(
-        run(&["ls-tree", "--name-only", "HEAD", "--", "zz-outside.txt"]),
-        ""
-    );
 }

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use tempfile::TempDir;
 use tokio::process::Command;
 
+use crate::curl::{self, HTTPS, LOOPBACK, Unanswered};
 use crate::error::CoreError;
 use crate::messages;
 use crate::packages::{run, said};
@@ -100,68 +101,21 @@ pub(crate) async fn extract(
 }
 
 const GITHUB_API: &str = "https://api.github.com";
-const HTTPS: [&str; 4] = ["--proto", "=https", "--proto-redir", "=https"];
-/// Plain HTTP for a server on the loopback, never through a proxy or a redirect.
-const LOOPBACK: [&str; 8] = [
-    "--proto",
-    "=http",
-    "--proto-redir",
-    "=http",
-    "--noproxy",
-    "*",
-    "--max-redirs",
-    "0",
-];
 
-/// How curl ended without fetching what it was asked for.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Unfetched {
-    /// Nothing answered: there is no network, or no such host.
-    Unreachable,
-    Stalled,
-    /// An answer that was a refusal, by its status, such as 404, with curl's own lines.
-    Answered(u16, String),
-    /// Anything else, in curl's own lines.
-    Otherwise(String),
-}
-
-impl Unfetched {
-    /// How a run of curl ended, from the code it ended with and what it said on its errors.
-    fn unless_fetched(code: i32, said: &str) -> Result<(), Self> {
-        let curl = || {
-            let curl: Vec<&str> = said
-                .lines()
-                .filter(|line| line.starts_with("curl:"))
-                .collect();
-            self::said(&curl.join("\n")).to_owned()
-        };
-        match (code, answered(said)) {
-            (0, _) => Ok(()),
-            (6 | 7, _) => Err(Self::Unreachable),
-            (28, _) => Err(Self::Stalled),
-            (_, Some(status)) => Err(Self::Answered(status, curl())),
-            _ => Err(Self::Otherwise(curl())),
+/// A download that curl was asked for, by how the request ended.
+fn of_download(program: &str, ended: Result<u16, Unanswered>) -> Result<(), CoreError> {
+    let failed = |said| CoreError::internal(messages::download_failed(program, said));
+    Err(match ended {
+        Ok(200..=299) => return Ok(()),
+        // GitHub's API answers so to a network that has asked more often than it allows one without an account.
+        Ok(403 | 429) => CoreError::unavailable(messages::github_turned_away(program)),
+        Ok(status) => failed(format!("HTTP {status}")),
+        Err(Unanswered::Unreachable) => {
+            CoreError::unavailable(messages::github_unreachable(program))
         }
-    }
-
-    /// Whether GitHub's API turned the request away: its documentation gives 403 and 429 as its answers to a network
-    /// that has asked more often than it allows one without an account, 60 times an hour.
-    pub(crate) fn turned_away(&self) -> bool {
-        matches!(self, Self::Answered(403 | 429, _))
-    }
-
-    fn of_download(self, program: &str) -> CoreError {
-        match self {
-            Self::Unreachable => CoreError::unavailable(messages::github_unreachable(program)),
-            Self::Stalled => CoreError::unavailable(messages::download_stalled(program)),
-            Self::Answered(403 | 429, _) => {
-                CoreError::unavailable(messages::github_turned_away(program))
-            }
-            Self::Answered(_, said) | Self::Otherwise(said) => {
-                CoreError::internal(messages::download_failed(program, said))
-            }
-        }
-    }
+        Err(Unanswered::Stalled) => CoreError::unavailable(messages::download_stalled(program)),
+        Err(Unanswered::Otherwise(said)) => failed(said),
+    })
 }
 
 async fn fetch(
@@ -171,22 +125,22 @@ async fn fetch(
     to: &Path,
     path_env: &str,
 ) -> Result<(), CoreError> {
-    let mut curl = curl(url, &HTTPS, path_env);
-    curl.arg("--output").arg(to);
-    match fetched(processes, curl).await? {
-        Ok(_) => Ok(()),
-        Err(unfetched) => Err(unfetched.of_download(program)),
-    }
+    let curl = curl(url, &HTTPS, path_env);
+    of_download(
+        program,
+        curl::status(processes, None, curl, to, None).await?,
+    )
 }
 
-/// What GitHub's API answers at `latest`, the URL of a repository's latest release, or how curl ended without an
-/// answer. With `stand_in`, a test's server at that port of the loopback is asked in GitHub's place.
+/// The status and body of what GitHub's API answers at `latest`, the URL of a repository's latest release, or how
+/// curl ended without an answer. With `stand_in`, a test's server at that port of the loopback is asked in GitHub's
+/// place.
 pub(crate) async fn described(
     processes: &Processes,
     latest: &str,
     stand_in: Option<u16>,
     path_env: &str,
-) -> Result<Result<Vec<u8>, Unfetched>, CoreError> {
+) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
     let mut curl = match stand_in {
         None => curl(latest, &HTTPS, path_env),
         Some(port) => {
@@ -197,36 +151,19 @@ pub(crate) async fn described(
     };
     // No more than is kept of what a program writes.
     curl.args(["--max-filesize", &process::MAX_OUTPUT.to_string()]);
-    fetched(processes, curl).await
-}
-
-/// What curl wrote, once it has fetched what it was asked for, or how it ended without.
-async fn fetched(
-    processes: &Processes,
-    curl: Command,
-) -> Result<Result<Vec<u8>, Unfetched>, CoreError> {
-    let ran = process::run_apart(processes, None, curl, None).await?;
-    let said = crate::lossy_string(ran.err);
-    Ok(Unfetched::unless_fetched(ran.code, &said).map(|()| ran.out))
-}
-
-/// The status curl said an answer had when it failed for it. What curl ended with isn't asked, since curl 8.5.0 ends
-/// with 22 after saying so and macOS 26's with 56.
-fn answered(out: &str) -> Option<u16> {
-    let mut answers = out.lines().filter_map(|line| {
-        let (_, said) = line.strip_prefix("curl: (")?.split_once(") ")?;
-        let status = said.strip_prefix("The requested URL returned error: ")?;
-        status.get(..3)?.parse().ok()
-    });
-    answers.next()
+    let body = tempfile::NamedTempFile::new()?;
+    Ok(
+        match curl::status(processes, None, curl, body.path(), None).await? {
+            Ok(status) => Ok((status, std::fs::read(body.path())?)),
+            Err(unanswered) => Err(unanswered),
+        },
+    )
 }
 
 fn curl(url: &str, protocols: &[&str], path_env: &str) -> Command {
-    let mut command = process::tool(Path::new("/usr/bin/curl"), path_env);
+    let mut command = curl::curl(path_env);
     command
-        // Not the person's ~/.curlrc, which must come first to be skipped.
-        .arg("--disable")
-        .args(["--fail", "--location", "--silent", "--show-error"])
+        .arg("--location")
         .args(protocols)
         .args(["--connect-timeout", "30"])
         .args(["--speed-limit", "1000", "--speed-time", "60"])
@@ -252,44 +189,18 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_of_403_or_429_is_told_apart_from_curls_other_failures() {
-        let ended = |code, out: &str| Unfetched::unless_fetched(code, out).unwrap_err();
-        let refused = |status| format!("curl: (22) The requested URL returned error: {status}");
-        assert!(ended(22, &refused(403)).turned_away());
-        assert!(ended(56, "curl: (56) The requested URL returned error: 403").turned_away());
-        assert!(ended(22, &format!("{{}}\n{}", refused(429))).turned_away());
-        assert_eq!(
-            ended(22, &refused(404)),
-            Unfetched::Answered(404, refused(404))
-        );
-        assert!(!ended(22, &refused(404)).turned_away());
-        let other = ended(35, "curl: (35) error: 403");
-        assert_eq!(other, Unfetched::Otherwise("curl: (35) error: 403".into()));
-    }
-
-    #[test]
-    fn a_run_of_curl_ends_fetched_unreachable_stalled_or_in_its_own_words() {
-        assert_eq!(Unfetched::unless_fetched(0, ""), Ok(()));
-        for code in [6, 7] {
-            let ended = Unfetched::unless_fetched(code, "curl: (7) Failed to connect");
-            assert_eq!(ended, Err(Unfetched::Unreachable));
-        }
-        let stalled = Unfetched::unless_fetched(28, "curl: (28) Operation too slow");
-        assert_eq!(stalled, Err(Unfetched::Stalled));
+    fn a_download_that_wasnt_fetched_says_why() {
         let curls = "curl: (63) Maximum file size exceeded";
-        let other = Unfetched::unless_fetched(63, &format!("written so far\n{curls}")).unwrap_err();
-        assert_eq!(other, Unfetched::Otherwise(curls.into()));
-        for (unfetched, said) in [
-            (other, "download_failed"),
-            (Unfetched::Answered(500, String::new()), "download_failed"),
-            (
-                Unfetched::Answered(429, String::new()),
-                "github_turned_away",
-            ),
-            (Unfetched::Unreachable, "github_unreachable"),
-            (Unfetched::Stalled, "download_stalled"),
+        for (ended, said) in [
+            (Ok(500), "download_failed"),
+            (Ok(429), "github_turned_away"),
+            (Err(Unanswered::Otherwise(curls.into())), "download_failed"),
+            (Err(Unanswered::Unreachable), "github_unreachable"),
+            (Err(Unanswered::Stalled), "download_stalled"),
         ] {
-            assert_eq!(unfetched.of_download("Pandoc").message.id, said);
+            let refused = of_download("Pandoc", ended).unwrap_err();
+            assert_eq!(refused.message.id, said);
         }
+        of_download("Pandoc", Ok(200)).unwrap();
     }
 }

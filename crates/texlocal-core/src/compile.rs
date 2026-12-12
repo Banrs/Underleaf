@@ -14,7 +14,7 @@ use crate::error::CoreError;
 use crate::messages;
 use crate::paths::{Project, safe_rel_file};
 use crate::process::{self, Processes, Tree, drive};
-use crate::settings::{StoredSettings, granted, read_settings};
+use crate::settings::{Engine, StoredSettings, granted, read_settings};
 use crate::stamp::Stamp;
 use crate::sys;
 
@@ -196,7 +196,11 @@ pub(crate) fn start_in(
             }
         }
         command.args([
-            settings.engine.flag(),
+            match settings.engine {
+                Engine::Pdflatex => "-pdf",
+                Engine::Xelatex => "-xelatex",
+                Engine::Lualatex => "-lualatex",
+            },
             "-interaction=batchmode",
             "-file-line-error",
             "-synctex=-1",

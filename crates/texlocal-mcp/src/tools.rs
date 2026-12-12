@@ -35,14 +35,12 @@ window, but an agent can't close or remove a project. Shell escape is for the pe
 build can run programs.";
 
 /// What the helper says about the agent that started it.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Hello {
     pub texlocal: u32,
-    #[serde(default)]
     pub cwd: Option<PathBuf>,
     // Where the client says the project is, as Claude Code's CLAUDE_PROJECT_DIR.
-    #[serde(default)]
     pub project_dir: Option<PathBuf>,
     #[serde(default)]
     pub program: String,
@@ -961,7 +959,7 @@ impl Tools {
                 )
             }
             Invocation::CommentAsTodo(a) => {
-                let v = call.ask("AgentCommentAsTodo", json!(a), a.project).await?;
+                let v = call.ask("CommentAsTodo", json!(a), a.project).await?;
                 (text::changed(&text::Change::Noted(a.path, a.line), &v), v)
             }
             Invocation::PdfLocation(a) => {
@@ -1000,7 +998,7 @@ impl Tools {
                     SymbolArg::Citation => text::Kind::Citation,
                 };
                 let change = text::Change::Rename(kind, a.from, a.to);
-                let v = call.ask("AgentRename", input, a.project).await?;
+                let v = call.ask("RenameSymbol", input, a.project).await?;
                 (text::changed(&change, &v), v)
             }
             Invocation::ReplaceAll(a) => {
@@ -1011,11 +1009,11 @@ impl Tools {
                     "wholeWord": a.whole_word.unwrap_or(false),
                 });
                 let change = text::Change::Replace(a.query, a.replacement);
-                let v = call.ask("AgentReplace", input, a.project).await?;
+                let v = call.ask("Replace", input, a.project).await?;
                 (text::changed(&change, &v), v)
             }
             Invocation::AddReference(a) => {
-                let v = call.ask("AgentAddReference", json!(a), a.project).await?;
+                let v = call.ask("AddReference", json!(a), a.project).await?;
                 (text::reference(&v), v)
             }
             Invocation::FindReference(a) => {
@@ -1041,13 +1039,11 @@ impl Tools {
                         text::Change::Rename(text::Kind::Citation, from, to)
                     }
                 };
-                let v = call.ask("AgentApplyTidyFix", input, a.project).await?;
+                let v = call.ask("ApplyTidyFix", input, a.project).await?;
                 (text::changed(&change, &v), v)
             }
             Invocation::ImportReferences(a) => {
-                let v = call
-                    .ask("AgentImportReferences", json!(a), a.project)
-                    .await?;
+                let v = call.ask("ImportReferences", json!(a), a.project).await?;
                 (text::references_imported(&a.path, &v), v)
             }
             Invocation::Move(a) => {
@@ -1055,17 +1051,14 @@ impl Tools {
                 (text::moved(&v), v)
             }
             Invocation::CreateFolder(a) => {
-                let path = a.path.trim_matches('/');
-                let v = call
-                    .ask("AgentCreateFolder", json!({ "path": path }), a.project)
-                    .await?;
+                let v = call.ask("AgentCreateFolder", json!(a), a.project).await?;
                 let made = v.as_str().unwrap_or_default();
-                (text::folder_made(path, made), json!({ "path": made }))
+                (format!("Made the folder {made}."), json!({ "path": made }))
             }
             Invocation::Trash(a) => {
-                let v = saved(call.ask("AgentTrash", json!(a), a.project).await?)?;
+                let v = saved(call.ask("Trash", json!(a), a.project).await?)?;
                 (
-                    text::trashed(&a.path),
+                    text::trashed(&a.path, &v),
                     json!({ "path": a.path, "trashed": v }),
                 )
             }
@@ -1083,7 +1076,7 @@ impl Tools {
                 (text::saved_version(&v), v)
             }
             Invocation::RestoreVersion(a) => {
-                let v = call.ask("AgentRestore", json!(a), a.project).await?;
+                let v = call.ask("RestoreVersion", json!(a), a.project).await?;
                 (text::changed(&text::Change::Restore(a.id), &v), v)
             }
             Invocation::Settings(a) => {
@@ -1115,7 +1108,7 @@ impl Tools {
                 (text::tagging(&v), v)
             }
             Invocation::SetTagging(a) => {
-                let v = call.ask("AgentSetTagging", json!(a), a.project).await?;
+                let v = call.ask("SetTagging", json!(a), a.project).await?;
                 (text::changed(&text::Change::Tagging(a.on), &v), v)
             }
             Invocation::StopCompile(a) => {
@@ -1183,13 +1176,13 @@ impl Tools {
             }
             Invocation::PutBack(a) => {
                 let input = json!(a);
-                call.ask("AgentPutBack", input, a.project).await?;
+                call.ask("PutBack", input, a.project).await?;
                 (text::put_back(&a.path), json!({ "path": a.path }))
             }
             Invocation::ExportZip(a) => {
                 let for_arxiv = a.for_arxiv.unwrap_or(false);
                 let input = json!({ "dest": a.dest, "forArxiv": for_arxiv });
-                call.ask("AgentExportZip", input, a.project).await?;
+                call.ask("ExportZip", input, a.project).await?;
                 (
                     text::exported(&a.dest, for_arxiv),
                     json!({ "dest": a.dest }),
@@ -1197,7 +1190,7 @@ impl Tools {
             }
             Invocation::ExportDocx(a) => {
                 let input = json!({ "to": a.path });
-                let v = call.ask("AgentExportDocx", input, a.project).await?;
+                let v = call.ask("ExportDocx", input, a.project).await?;
                 let warnings = &v["warnings"];
                 (
                     text::exported_docx(&a.path, warnings),
@@ -1207,13 +1200,13 @@ impl Tools {
             Invocation::ExportSubmission(a) => {
                 let anonymous = a.anonymous.unwrap_or(false);
                 let input = json!({ "dest": a.path, "anonymous": anonymous });
-                let mut v = call.ask("AgentExportSubmission", input, a.project).await?;
+                let mut v = call.ask("ExportSubmission", input, a.project).await?;
                 v["path"] = json!(a.path);
                 (text::exported_submission(&a.path, anonymous, &v), v)
             }
             Invocation::ChangesPdf(a) => {
                 let input = json!({ "from": a.version, "to": a.path });
-                let mut v = call.ask("AgentChangesPdf", input, a.project).await?;
+                let mut v = call.ask("ChangesPdf", input, a.project).await?;
                 v["version"] = json!(a.version);
                 v["path"] = json!(a.path);
                 (text::changes_pdf(&a.version, &a.path, &v), v)
@@ -1363,7 +1356,7 @@ impl Tools {
         let mut ticked = 0;
         loop {
             tokio::select! {
-                built = &mut build => return Ok(text::issues(built?, text::Paged::FIRST)),
+                built = &mut build => return Ok(text::built(built?)),
                 () = &mut deadline => {
                     let issues = self.sessions.ask(session, "Issues", json!({})).await?;
                     return Ok(text::still_building(wait, issues));

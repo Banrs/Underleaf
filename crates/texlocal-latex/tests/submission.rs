@@ -334,6 +334,8 @@ fn a_file_taken_as_it_is_is_read_for_a_pdf_author_and_a_home_folder_in_its_comme
         file = {C:\\Users\\ada\\Zotero\\storage\\notes.pdf}\n}\n";
     assert_eq!(found(bib), [(3, "home_folder")]);
     assert_eq!(found("@book{knuth1984, author = {Donald Knuth}}\n"), []);
+    let address = "@misc{k, url = {https://example.org/Users/guide/intro}}\nSee example.org/home/news/item.\n";
+    assert_eq!(found(address), []);
 }
 
 #[test]

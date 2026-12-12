@@ -156,10 +156,7 @@ impl Actor {
                 needs_package: loading == Loading::NoPreamble,
             })
         });
-        match agent {
-            true => self.as_agent(Ok(turn), reply),
-            false => self.before(reason, Ok(turn), reply),
-        }
+        self.versioned(agent, reason, Ok(turn), reply);
     }
 
     /// Whether the document `path` is part of loads `todonotes`, once `path` is seen to have a thread at `line`.
