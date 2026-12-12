@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use texlocal_latex::diff::{DiffLine, compare};
+use texlocal_latex::diff::DiffLine;
 
 use crate::atomic::temp_builder;
 use crate::error::CoreError;
@@ -29,7 +29,7 @@ use crate::process::{self, MAX_OUTPUT, Processes, Ran};
 use crate::projects::{self, ProjectInfo};
 use crate::service::Service;
 use crate::settings::write_settings;
-use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, import, lf, lossy_string, messages, sys, tex};
+use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, import, lossy_string, messages, sys, tex};
 
 const LOCAL: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(300);
@@ -165,6 +165,8 @@ impl Git {
         command
             .env_remove("SSH_ASKPASS")
             .env("LC_ALL", "C")
+            // Even after "--", Git interprets names such as "*.tex" as pathspecs by default.
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ASKPASS", "")
             .env("GIT_EDITOR", "true");
@@ -219,6 +221,10 @@ impl Git {
         let listed = self
             .local(&top, "config --list --show-scope -z".split(' '))
             .await?;
+        // Every setting must be checked before we use the repository.
+        if listed.len() as u64 >= MAX_OUTPUT {
+            return Err(CoreError::bad_request(messages::too_large("Git config")));
+        }
         Ok((top, Config::read(&listed)?))
     }
 
@@ -297,18 +303,12 @@ impl Git {
                 self.blob(&top, &head).await?,
                 self.blob(&top, &index).await?,
             ),
-            false => (self.blob(&top, &index).await?, self.file(path)?),
+            false => (
+                self.blob(&top, &index).await?,
+                projects::read_for_diff(&self.root.join(path))?.unwrap_or_default(),
+            ),
         };
-        let text = |bytes: Vec<u8>| match bytes {
-            _ if bytes.len() as u64 >= MAX_OUTPUT => {
-                Err(CoreError::bad_request(messages::too_large(path)))
-            }
-            _ if bytes[..bytes.len().min(8000)].contains(&0) => {
-                Err(CoreError::bad_request(messages::not_text(path)))
-            }
-            bytes => Ok(lf(lossy_string(bytes))),
-        };
-        Ok(compare(&text(old)?, &text(new)?))
+        projects::diff(path, old, new)
     }
 
     /// A file as the index or a commit has it, empty if it hasn't the file.
@@ -316,15 +316,6 @@ impl Git {
         let ran = self.run(Some(top), ["cat-file", "blob", name], LOCAL);
         let ran = ran.await?;
         Ok(if ran.code == 0 { ran.out } else { Vec::new() })
-    }
-
-    fn file(&self, path: &str) -> Result<Vec<u8>, CoreError> {
-        let abs = self.root.join(path);
-        match projects::read_capped(&abs, MAX_OUTPUT)? {
-            Some(bytes) => Ok(bytes),
-            None if abs.is_file() => Err(CoreError::bad_request(messages::too_large(path))),
-            None => Ok(Vec::new()),
-        }
     }
 
     pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
@@ -337,10 +328,13 @@ impl Git {
 
     async fn on_paths(&self, command: &str, paths: &[RelPath]) -> Result<GitState, CoreError> {
         let (top, config) = self.repository().await?;
-        let args = command
-            .split(' ')
-            .chain(paths.iter().map(|path| path.0.as_str()));
-        self.local(&top, args).await?;
+        // 'reset --' without paths unstages the entire repository.
+        if !paths.is_empty() {
+            let args = command
+                .split(' ')
+                .chain(paths.iter().map(|path| path.0.as_str()));
+            self.local(&top, args).await?;
+        }
         self.state(&top, &config).await
     }
 
@@ -348,16 +342,25 @@ impl Git {
     pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
         let (top, config) = self.repository().await?;
         let state = self.state(&top, &config).await?;
-        let (mut committed, mut new) = (Vec::new(), Vec::new());
-        let chosen = |file: &&GitFile| paths.iter().any(|path| path.0 == file.path);
-        for file in state.files.iter().filter(chosen) {
+        let chosen: BTreeSet<_> = paths.iter().map(|path| path.0.as_str()).collect();
+        let (mut committed, mut new) = (BTreeSet::new(), BTreeSet::new());
+        for file in state
+            .files
+            .iter()
+            .filter(|file| chosen.contains(file.path.as_str()))
+        {
             let added = matches!(file.staged, Some(GitChange::Added | GitChange::Renamed));
-            match added || file.unstaged == Some(GitChange::Untracked) {
-                true => new.push(file.path.as_str()),
-                false => committed.push(file.path.as_str()),
+            if added || file.unstaged == Some(GitChange::Untracked) {
+                new.insert(file.path.as_str());
+            } else {
+                committed.insert(file.path.as_str());
             }
-            committed.extend(file.from.as_deref());
+            if file.staged == Some(GitChange::Renamed) {
+                committed.extend(file.from.as_deref());
+            }
         }
+        // A staged deletion can also appear as an untracked replacement. Keep the restored copy.
+        new.retain(|path| !committed.contains(path));
         if !committed.is_empty() {
             let restore = "restore --source=HEAD --staged --worktree --".split(' ');
             self.local(&top, restore.chain(committed)).await?;
@@ -366,7 +369,10 @@ impl Git {
             let forget = "rm --cached --force --quiet --ignore-unmatch --".split(' ');
             self.local(&top, forget.chain(new.iter().copied())).await?;
             for path in new {
-                sys::trash(&self.root.join(path))?;
+                let abs = self.root.join(path);
+                if !fs::symlink_metadata(&abs).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
+                    sys::trash(&abs)?;
+                }
             }
         }
         self.state(&top, &config).await
@@ -388,39 +394,15 @@ impl Git {
         if !state.merging && state.files.iter().all(|file| file.staged.is_none()) {
             return Err(CoreError::bad_request(messages::nothing_staged()));
         }
-        let prefix = self.prefix(&top);
-        let own = !state.merging && self.staged_elsewhere(&top, &prefix).await?;
-        if own {
-            self.commit_folder(&top, &config, &prefix, message).await?;
+        // Other files can be staged between checking the index and making the commit.
+        if !state.merging && top != self.root {
+            self.commit_folder(&top, &config, message).await?;
         } else {
             let commit = ["commit", "--quiet", "--no-verify", "--message", message];
             self.local(&top, commit).await?;
         }
         let id = self.local(&top, ["rev-parse", "--short", "HEAD"]).await?;
         Ok(id.trim().to_owned())
-    }
-
-    /// Ask Git directly. A status listing can be truncated before the first staged file outside the project.
-    async fn staged_elsewhere(&self, top: &Path, prefix: &str) -> Result<bool, CoreError> {
-        if prefix.is_empty() {
-            return Ok(false);
-        }
-        let except = format!(":(top,exclude,literal){prefix}");
-        let diff = [
-            "diff",
-            "--cached",
-            "--quiet",
-            "--no-ext-diff",
-            "--",
-            ":/",
-            &except,
-        ];
-        let ran = self.run(Some(top), diff, LOCAL).await?;
-        match ran.code {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(failed(&lossy_string(ran.err))),
-        }
     }
 
     /// Commits the project's folder as the index has it over the last commit, whose other files the new commit keeps
@@ -431,7 +413,6 @@ impl Git {
         &self,
         top: &Path,
         config: &Config,
-        prefix: &str,
         message: &str,
     ) -> Result<(), CoreError> {
         let git_dir = self.local(top, ["rev-parse", "--git-dir"]).await?;
@@ -446,21 +427,23 @@ impl Git {
         let head = (head.code == 0).then(|| lossy_string(head.out).trim().to_owned());
         let last = head.as_deref().unwrap_or("--empty");
         apart.local(top, ["read-tree", last]).await?;
-        let forget = "rm -r --cached --force --quiet --ignore-unmatch -- .".split(' ');
-        apart.local(top, forget).await?;
-        let folder = format!("--prefix={prefix}");
-        let staged = "ls-files --cached -z -- .".split(' ');
-        if !self.local(top, staged).await?.is_empty() {
-            let tree = self.local(top, ["write-tree", &folder]).await?;
-            apart
-                .local(top, ["read-tree", &folder, tree.trim()])
-                .await?;
-        }
+        let staged = self.local(top, ["write-tree"]).await?;
+        // Replace just this folder, including deletions, in the scratch index.
+        let restore = ["restore", "--staged", "--source", staged.trim(), "--", "."];
+        apart.local(top, restore).await?;
         let tree = apart.local(top, ["write-tree"]).await?;
         let mut commit = vec!["commit-tree", "-m", message];
         commit.extend(head.iter().flat_map(|head| ["-p", head.as_str()]));
         // `commit-tree` signs only when told to, where `commit` goes by the person's setting.
-        commit.extend(config.is_true("commit.gpgsign").then_some("-S"));
+        if config.get("commit.gpgsign").is_some()
+            && self
+                .local(top, ["config", "--bool", "commit.gpgsign"])
+                .await?
+                .trim()
+                == "true"
+        {
+            commit.push("-S");
+        }
         commit.push(tree.trim());
         let commit = self.local(top, commit).await?;
         let subject = message.lines().next().unwrap_or_default();
@@ -610,11 +593,6 @@ impl Config {
             .map(|(_, value)| value.as_str())
     }
 
-    fn is_true(&self, key: &str) -> bool {
-        let value = self.get(key).map(str::to_ascii_lowercase);
-        matches!(value.as_deref(), Some("true" | "yes" | "on" | "1"))
-    }
-
     /// The remote of `branch`'s upstream, else the only remote.
     fn remote(&self, branch: Option<&str>) -> Option<&str> {
         let upstream = branch.and_then(|branch| self.get(&format!("branch.{branch}.remote")));
@@ -674,7 +652,10 @@ fn changes_the_connection(key: &str) -> bool {
 fn parse(status: &str, prefix: &str) -> GitState {
     let mut state = GitState::default();
     let own = |path: &str| path.strip_prefix(prefix).unwrap_or(path).to_owned();
-    let mut entries = status.split('\0');
+    // The output cap can fall in the middle of a path, including the source of a rename.
+    let mut entries = status
+        .split_inclusive('\0')
+        .map_while(|s| s.strip_suffix('\0'));
     while let Some(entry) = entries.next() {
         let Some((kind, rest)) = entry.split_once(' ') else {
             continue;
@@ -688,8 +669,13 @@ fn parse(status: &str, prefix: &str) -> GitState {
                 let Some((xy, path)) = fields(rest, if kind == "1" { 8 } else { 9 }) else {
                     continue;
                 };
-                let from = (kind == "2").then(|| entries.next()).flatten();
-                (path, from.map(own), change(xy[0]), change(xy[1]))
+                let from = if kind == "2" {
+                    let Some(from) = entries.next() else { break };
+                    Some(own(from))
+                } else {
+                    None
+                };
+                (path, from, change(xy[0]), change(xy[1]))
             }
             "u" => match fields(rest, 10) {
                 Some((_, path)) => (path, None, None, Some(GitChange::Conflicted)),
@@ -742,16 +728,17 @@ fn change(letter: u8) -> Option<GitChange> {
     })
 }
 
-/// `url` without the name and password an http URL can hold.
+/// Remove credentials from the URL's authority, preserving any @ in the path.
 fn without_credentials(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) if scheme.starts_with("http") => {
-            let host = &rest[..rest.find('/').unwrap_or(rest.len())];
-            let at = host.rfind('@').map_or(0, |at| at + 1);
-            format!("{scheme}://{}", &rest[at..])
-        }
-        _ => url.to_owned(),
+    if let Some((scheme, rest)) = url.split_once("://")
+        && let Some(at) = rest
+            .split(['/', '?', '#'])
+            .next()
+            .and_then(|host| host.rfind('@'))
+    {
+        return format!("{scheme}://{}", &rest[at + 1..]);
     }
+    url.to_owned()
 }
 
 /// A path as an exclude pattern matches it, and nothing else.
@@ -806,6 +793,13 @@ mod tests {
         );
         let detached = parse("# branch.oid 1a2b\0# branch.head (detached)\0", "");
         assert_eq!(detached.branch, None);
+    }
+
+    #[test]
+    fn a_truncated_status_does_not_name_a_different_file() {
+        assert_eq!(parse("? ok.tex\0? part", "").files.len(), 1);
+        let rename = "2 R. N... 100644 100644 100644 1a 1a R100 to.tex\0from";
+        assert!(parse(rename, "").files.is_empty());
     }
 
     #[test]
@@ -872,6 +866,10 @@ mod tests {
     fn credentials_are_taken_out_of_a_remotes_url_and_a_name_out_of_a_clones() {
         let url = "https://name:token@git.overleaf.com/6512";
         assert_eq!(without_credentials(url), "https://git.overleaf.com/6512");
+        assert_eq!(
+            without_credentials("HTTPS://u:p@host/a@b"),
+            "HTTPS://host/a@b"
+        );
         let ssh = "git@github.com:someone/paper.git";
         assert_eq!(without_credentials(ssh), ssh);
         assert_eq!(named(ssh), "paper");

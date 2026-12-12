@@ -156,6 +156,65 @@ async fn a_folder_that_wraps_the_zip_and_line_endings_alone_are_no_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_zip_in_the_project_cannot_replace_itself() {
+    let rig = Rig::open(&[("main.tex", MAIN)]).await;
+    let zip = rig.root().join("Paper.zip");
+    let packed = zipped(&rig, &[("main.tex", MAIN), ("Paper.zip", "replacement")]);
+    fs::copy(&packed, &zip).unwrap();
+    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    assert!(changes(&compared).is_empty());
+    let taken = accept(&rig, &zip, &["Paper.zip"], &compared);
+    assert_eq!(refused(taken).1, "no_zip_change");
+    assert_eq!(fs::read(zip).unwrap(), fs::read(packed).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_links_cannot_replace_the_zip_or_change_files_history_skips() {
+    use std::os::unix::fs::symlink;
+
+    let rig = Rig::open(&[("main.tex", MAIN), ("build/main.pdf", "built")]).await;
+    let root = rig.root();
+    let settings = rig.read(".texlocal.json");
+    let zip = root.join("Paper.zip");
+    let paths = ["copy.zip", "prefs.json", "linked/new.tex"];
+    let packed = zipped(&rig, &paths.map(|path| (path, "replacement")));
+    fs::copy(&packed, &zip).unwrap();
+    symlink("Paper.zip", root.join("copy.zip")).unwrap();
+    symlink(".texlocal.json", root.join("prefs.json")).unwrap();
+    symlink("build", root.join("linked")).unwrap();
+    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    for path in paths {
+        let taken = accept(&rig, &zip, &[path], &compared);
+        assert_eq!(refused(taken).1, "no_zip_change", "{path}");
+    }
+    assert_eq!(fs::read(zip).unwrap(), fs::read(packed).unwrap());
+    assert_eq!(rig.read(".texlocal.json"), settings);
+    assert!(!root.join("build/new.tex").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_names_for_one_target_cannot_overwrite_one_another() {
+    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
+    std::os::unix::fs::symlink("ch.tex", rig.root().join("copy.tex")).unwrap();
+    let zip = zipped(&rig, &[("ch.tex", THEIRS), ("copy.tex", "another")]);
+    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    let both = accept(&rig, &zip, &["ch.tex", "copy.tex"], &compared);
+    assert_eq!(refused(both).1, "no_zip_change");
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+    accept(&rig, &zip, &["copy.tex"], &compared).unwrap();
+    assert_eq!(rig.read("ch.tex"), "another");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_top_folder_stays_out_of_the_comparison() {
+    let rig = Rig::open(&[("main.tex", MAIN)]).await;
+    let zip = zipped(&rig, &[(".cache/main.tex", "ignored")]);
+    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    assert!(changes(&compared).is_empty());
+    assert_eq!(compared["sameProject"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_zip_of_a_project_kept_in_one_folder_keeps_that_folder() {
     let rig = Rig::open(&[("paper/main.tex", MAIN), ("paper/ch.tex", CHAPTER)]).await;
     rig.call(
@@ -454,6 +513,13 @@ async fn a_path_that_would_leave_the_project_is_left_out_or_refused() {
         "outside\n"
     );
     assert!(!outside.join("new.tex").exists());
+    // The editor receives an edit directly for an open file. It has the same project boundary.
+    let doc = rig.open_document("linked/theirs.tex");
+    let zip = zipped(&rig, &[("main.tex", MAIN), ("linked/theirs.tex", "new\n")]);
+    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    let taken = accept(&rig, &zip, &["linked/theirs.tex"], &compared);
+    assert_eq!(refused(taken), leads_out);
+    assert_eq!(doc.with(|source| source.text()), "outside\n");
     for escaped in [
         rig.root().join("escape.tex"),
         rig.library.path("escape.tex"),

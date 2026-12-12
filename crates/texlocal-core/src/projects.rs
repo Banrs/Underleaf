@@ -11,8 +11,12 @@ use std::io::ErrorKind::{NotFound, PermissionDenied};
 use std::io::Read;
 use std::path::Path;
 
+use texlocal_latex::diff::{DiffLine, compare};
+
 use crate::error::CoreError;
 use crate::paths::fold_case;
+use crate::process::MAX_OUTPUT;
+use crate::{lf, lossy_string, messages};
 
 pub(crate) const MAX_FILES: usize = 20_000;
 
@@ -51,6 +55,37 @@ pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, Core
     let mut bytes = Vec::new();
     let read = skip_unreadable(file.take(cap.saturating_add(1)).read_to_end(&mut bytes))?;
     Ok(read.filter(|&len| len as u64 <= cap).map(|_| bytes))
+}
+
+/// Keep only as much as the Git and zip diff readers need to tell a file is too large.
+pub(crate) fn read_for_diff(path: &Path) -> Result<Option<Vec<u8>>, CoreError> {
+    let file = match File::open(path) {
+        Err(err) if err.kind() == NotFound => return Ok(None),
+        file => file.map_err(CoreError::at(path))?,
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_OUTPUT)
+        .read_to_end(&mut bytes)
+        .map_err(CoreError::at(path))?;
+    Ok(Some(bytes))
+}
+
+/// As in Git, look for a NUL in the first 8,000 bytes.
+pub(crate) const BINARY_PREFIX: usize = 8000;
+
+pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(BINARY_PREFIX)].contains(&0)
+}
+
+pub(crate) fn diff(path: &str, old: Vec<u8>, new: Vec<u8>) -> Result<Vec<DiffLine>, CoreError> {
+    let text = |bytes: Vec<u8>| match bytes {
+        _ if bytes.len() as u64 >= MAX_OUTPUT => {
+            Err(CoreError::bad_request(messages::too_large(path)))
+        }
+        _ if is_binary(&bytes) => Err(CoreError::bad_request(messages::not_text(path))),
+        bytes => Ok(lf(lossy_string(bytes))),
+    };
+    Ok(compare(&text(old)?, &text(new)?))
 }
 
 pub(crate) fn is_litter(name: &str) -> bool {
