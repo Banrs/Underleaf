@@ -58,8 +58,8 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         // Every page from the top of the shown area to its foot; `visiblePages` lags behind a zoom or scroll.
         guard let document, hasShownArea, !UserDefaults.standard.bool(forKey: "PDFCoversOff"),
               let top = page(for: CGPoint(x: shown.midX, y: shown.maxY - 1), nearest: true),
-              let foot = page(for: CGPoint(x: shown.midX, y: shown.minY + 1), nearest: true) else { return CoverPages() }
-        let (first, last) = (document.index(for: top), document.index(for: foot))
+              let foot = page(for: CGPoint(x: shown.midX, y: shown.minY + 1), nearest: true),
+              let first = document.pageIndex(top), let last = document.pageIndex(foot) else { return CoverPages() }
         return CoverPages(indices: Array(min(first, last)...max(first, last)), scale: scaleFactor * (window?.backingScaleFactor ?? 2),
                           space: window?.colorSpace?.cgColorSpace ?? CoverPages().space)
     }
@@ -87,16 +87,17 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         }
     }
 
-    private var covers: [Int: CGImage] = [:]
     private var uncovering: Task<Void, Never>?
 
     func covering(_ covers: [Int: CGImage], _ change: () -> Void) {
-        self.covers = covers
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         change()
+        // Page indices can change twice during replacement. Cover only the final overlays.
+        for (index, image) in covers {
+            if let page = document?.page(ifAt: index) { (overlays.object(forKey: page) as? PageOverlay)?.cover(image) }
+        }
         CATransaction.commit()
-        self.covers = [:]
         // PDFKit draws the last tile in view 7–18 ms after a swap, so 400 ms leaves room for a busy Mac.
         restart(&uncovering, after: .milliseconds(400)) { [weak self] in
             for case let overlay as PageOverlay in self?.overlays.objectEnumerator()?.allObjects ?? [] { overlay.uncover() }
@@ -161,7 +162,6 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
     }
 
     func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlay: NSView, for page: PDFPage) {
-        if let cover = document.flatMap({ covers[$0.index(for: page)] }) { (overlay as? PageOverlay)?.cover(cover) }
         if let mark, mark.page === page { place(mark.view, at: mark.rect, on: page, in: overlay) }
         markBadBoxes(on: page, in: overlay)
     }
@@ -231,8 +231,8 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         let top = CGPoint(x: bounds.minX, y: y)
         // Pages have no top margin, so the page whose top edge meets the bar is the one under it, not the one above.
         guard let page = page(for: CGPoint(x: top.x, y: top.y - 1 / (window?.backingScaleFactor ?? 1)), nearest: true),
-              let document else { return nil }
-        return (index: document.index(for: page), point: convert(top, to: page))
+              let index = document?.pageIndex(page) else { return nil }
+        return (index: index, point: convert(top, to: page))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -280,6 +280,7 @@ final class PageOverlay: NSView {
 
     var dark = false {
         didSet {
+            guard dark != oldValue else { return }
             layer?.backgroundFilters = dark ? SyncPDFView.invert : nil
             drawing.filters = layer?.backgroundFilters
         }

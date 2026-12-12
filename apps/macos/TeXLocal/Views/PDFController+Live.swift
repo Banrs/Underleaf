@@ -14,6 +14,13 @@ nonisolated struct LivePages {
     var pages: [Int: PDFPage] = [:]
     var count: Int?
     var covers: [Int: CGImage] = [:]
+
+    mutating func take(_ page: PDFPage, from document: PDFDocument, at index: Int, into target: Int) {
+        document.removePage(at: index)
+        page.hideLinkBorders()
+        _ = page.string // Prime PDFKit's text cache before insertion on the main thread.
+        pages[target] = page
+    }
 }
 
 extension PDFController {
@@ -113,9 +120,7 @@ extension PDFController {
         live.covers = SyncPDFView.covers(CoverPages(indices: wanted.indices.filter(changed.contains), scale: wanted.scale, space: wanted.space), of: document)
         for index in changed.reversed() {
             guard let page = document.page(ifAt: index) else { continue }
-            page.hideLinkBorders()
-            document.removePage(at: index)
-            live.pages[index] = page
+            live.take(page, from: document, at: index, into: index)
         }
         return live
     }
@@ -127,9 +132,7 @@ extension PDFController {
             if wanted.indices.contains(index) {
                 live.covers[index] = SyncPDFView.covers(CoverPages(indices: [0], scale: wanted.scale, space: wanted.space), of: document)[0]
             }
-            page.hideLinkBorders()
-            document.removePage(at: 0)
-            live.pages[index] = page
+            live.take(page, from: document, at: 0, into: index)
         }
         return live
     }
