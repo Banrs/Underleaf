@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::scan::{Scanner, Visit};
-use super::{Line, Text, TextEdit, edit, indentation, is, splice};
+use super::{Line, Text, TextEdit, edit, indentation, splice};
 use crate::facts::Place;
 use crate::rich::write::escaped;
 use crate::utf16;
@@ -84,24 +84,25 @@ impl Visit for Comments {
 }
 
 pub fn threads(text: &Text) -> Vec<Thread> {
-    let mut comments = Comments::default();
-    Scanner::default().run(&text.units, text.units.len(), &[], &mut comments);
-    read(text, &comments.0)
+    read(text, &starts(&text.units))
 }
 
-/// The threads of a text, given where the scanner found its comments: those that are a whole line.
-pub(crate) fn read(text: &Text, comments: &[usize]) -> Vec<Thread> {
+pub(crate) fn starts(units: &[u16]) -> Vec<usize> {
+    let mut comments = Comments::default();
+    Scanner::default().run(units, units.len(), &[], &mut comments);
+    comments.0
+}
+
+/// Group whole-line comments before looking up the lines they refer to. Edits need only the groups.
+fn grouped(text: &Text, comments: &[usize]) -> Vec<Thread> {
     let mut threads: Vec<Thread> = Vec::new();
     for &at in comments {
         let index = text.line_index(at as u32);
         let start = text.lines[index] as usize;
-        let indented = text.units[start..at]
-            .iter()
-            .all(|&u| is(u, ' ') || is(u, '\t'));
-        let Some(entry) = indented
-            .then(|| entry(&utf16::lossy(text.line(index))))
-            .flatten()
-        else {
+        if indentation(&text.units[start..at]) != at - start {
+            continue;
+        }
+        let Some(entry) = entry(&utf16::lossy(text.line(index))) else {
             continue;
         };
         let line = index as u32 + 1;
@@ -121,6 +122,11 @@ pub(crate) fn read(text: &Text, comments: &[usize]) -> Vec<Thread> {
             }),
         }
     }
+    threads
+}
+
+pub(crate) fn read(text: &Text, comments: &[usize]) -> Vec<Thread> {
+    let mut threads = grouped(text, comments);
     // A thread directly above another is about what that one is about.
     for i in (0..threads.len()).rev() {
         let end = threads[i].line + threads[i].lines;
@@ -159,30 +165,37 @@ fn entry(line: &str) -> Option<Entry> {
 }
 
 fn thread_at(text: &Text, line: u32) -> Option<Thread> {
-    let mut threads = threads(text).into_iter();
+    let mut threads = grouped(text, &starts(&text.units)).into_iter();
     threads.find(|thread| (thread.line..thread.line + thread.lines).contains(&line))
 }
 
-/// A `NOTE` line inserted above `line` at its indentation, or above the thread `line` is in. None when there's no such
-/// line.
+/// Insert above the line or its thread, only where a percent sign actually starts a comment.
 pub fn add(text: &Text, line: u32, author: &str, date: &str, body: &str) -> Option<TextEdit> {
-    let line = thread_at(text, line).map_or(line, |thread| thread.line);
-    let index = (line as usize)
-        .checked_sub(1)
-        .filter(|&i| i < text.lines.len())?;
-    let note = written(text, index, "NOTE", author, date, body);
-    Some(edit(text.lines[index], 0, note + &newline(text, index)))
+    let index = (line as usize).checked_sub(1)?;
+    let start = *text.lines.get(index)? as usize;
+    // Probe the new line in context, including an unfinished verbatim block at EOF.
+    let mut prefix = Vec::with_capacity(start + 1);
+    prefix.extend_from_slice(&text.units[..start]);
+    prefix.push(b'%' as u16);
+    let comments = starts(&prefix);
+    (comments.last() == Some(&start)).then_some(())?;
+    let index = grouped(text, &comments)
+        .last()
+        .filter(|thread| thread.rows().1 == index)
+        .map_or(index, |thread| thread.rows().0);
+    let note = written(&indent(text, index), "NOTE", author, date, body)?;
+    Some(edit(text.lines[index], 0, note + text.newline(index)))
 }
 
 /// A `REPLY` line under the last line of the thread `line` is in, at the thread's indentation.
 pub fn reply(text: &Text, line: u32, author: &str, date: &str, body: &str) -> Option<TextEdit> {
     let (first, last) = thread_at(text, line)?.rows();
-    let reply = written(text, first, "REPLY", author, date, body);
+    let reply = written(&indent(text, first), "REPLY", author, date, body)?;
     let Line { end, next, .. } = text.bounds(last);
-    let newline = newline(text, last);
+    let newline = text.newline(last);
     Some(match next > end {
-        true => splice(next, 0, reply + &newline),
-        false => splice(end, 0, newline + &reply),
+        true => splice(next, 0, reply + newline),
+        false => splice(end, 0, format!("{newline}{reply}")),
     })
 }
 
@@ -209,7 +222,7 @@ pub fn as_todonote(text: &Text, line: u32) -> Option<TextEdit> {
     Some(splice(
         start,
         text.bounds(last).end - start,
-        notes.join(&newline(text, first)),
+        notes.join(text.newline(first)),
     ))
 }
 
@@ -228,22 +241,15 @@ pub fn todonotes(source: &str, line: u32) -> Option<(Place, String)> {
 /// The text with every thread's lines taken out, or none when it has no thread.
 pub fn without_threads(source: &str) -> Option<String> {
     let text = Text::new(source);
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    for thread in threads(&text) {
-        match runs.last_mut() {
-            Some(run) if run.1 == thread.line => run.1 += thread.lines,
-            _ => runs.push((thread.line, thread.line + thread.lines)),
-        }
+    let threads = grouped(&text, &starts(&text.units));
+    threads.first()?;
+    let (mut units, mut from) = (Vec::new(), 0);
+    for run in threads.chunk_by(|a, b| a.line + a.lines == b.line) {
+        let removed = removal(&text, run[0].rows().0, run.last()?.rows().1);
+        units.extend_from_slice(&text.units[from..removed.start as usize]);
+        from = (removed.start + removed.length) as usize;
     }
-    if runs.is_empty() {
-        return None;
-    }
-    let mut units = text.units.clone();
-    for (first, end) in runs.into_iter().rev() {
-        let removal = removal(&text, first as usize - 1, end as usize - 2);
-        let start = removal.start as usize;
-        units.splice(start..start + removal.length as usize, []);
-    }
+    units.extend_from_slice(&text.units[from..]);
     Some(utf16::lossy(&units))
 }
 
@@ -258,13 +264,13 @@ fn removal(text: &Text, first: usize, last: usize) -> TextEdit {
 }
 
 /// A comment line, its text on one line and its author's name without the commas and parentheses that end it.
-fn written(text: &Text, index: usize, kind: &str, author: &str, date: &str, body: &str) -> String {
+fn written(indent: &str, kind: &str, author: &str, date: &str, body: &str) -> Option<String> {
     let (author, body) = (
         one_line(author, &[',', ')', '\n', '\r']),
         one_line(body, &['\n', '\r']),
     );
-    let line = format!("{}% {kind}({author}, {date}): {body}", indent(text, index));
-    line.trim_end().to_owned()
+    let line = format!("{indent}% {kind}({author}, {date}): {body}");
+    (&NOTE.captures(&line)?[3] == date).then(|| line.trim_end().to_owned())
 }
 
 fn one_line(text: &str, breaks: &[char]) -> String {
@@ -279,17 +285,4 @@ fn one_line(text: &str, breaks: &[char]) -> String {
 fn indent(text: &Text, index: usize) -> String {
     let line = text.line(index);
     utf16::lossy(&line[..indentation(line)])
-}
-
-/// The line break that ends the line at `index`, else the one above, else LF.
-fn newline(text: &Text, index: usize) -> String {
-    let ending = |index: usize| {
-        let line = text.bounds(index);
-        utf16::lossy(&text.units[line.end..line.next])
-    };
-    let found = [index, index.saturating_sub(1)]
-        .map(ending)
-        .into_iter()
-        .find(|e| !e.is_empty());
-    found.unwrap_or_else(|| "\n".to_owned())
 }

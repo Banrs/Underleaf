@@ -138,27 +138,23 @@ impl Analysis {
 }
 
 pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis {
-    let mut walk = Walk::from(scan, main.unwrap_or_default());
-    let mut from_main = true;
-    if let Some(shown) = shown
-        && !walk.files.iter().any(|(file, _)| *file == shown)
-    {
-        walk = Walk::from(scan, shown);
-        from_main = false;
-    }
+    let walk = Walk::containing(scan, main, shown);
     let class = main.and_then(|main| scan.facts.get(main)?.class.as_deref());
     let packages: BTreeSet<&String> = walk.files.iter().flat_map(|(_, f)| &f.packages).collect();
     Analysis {
         tree: outline_tree(&walk.outline),
         words: walk.words,
         word_limit: None,
-        main: from_main && main.is_some(),
+        main: walk
+            .files
+            .first()
+            .is_some_and(|(file, _)| Some(*file) == main),
         heading_styles: headings::heading_styles(class),
         packages: packages.into_iter().cloned().collect(),
         files: walk
             .files
-            .iter()
-            .map(|(file, _)| (*file).to_owned())
+            .into_iter()
+            .map(|(file, _)| file.to_owned())
             .collect(),
         outline: walk.outline,
     }
@@ -175,19 +171,16 @@ pub enum Loading {
 /// Looks for `package` in what the main file reads, when that reaches `file`, else in what `file` itself reads. A
 /// package none of them loads goes in the first of them that has a `\documentclass` or a `\usepackage`.
 pub fn loading(scan: &Scan, main: Option<&str>, file: &str, package: &str) -> Loading {
-    let mut walk = Walk::from(scan, main.unwrap_or_default());
-    if !walk.files.iter().any(|(read, _)| *read == file) {
-        walk = Walk::from(scan, file);
+    let mut preamble = None;
+    for (path, facts) in Walk::containing(scan, main, Some(file)).files {
+        if facts.packages.iter().any(|loaded| loaded == package) {
+            return Loading::Loaded;
+        }
+        if facts.new_package.is_some() {
+            preamble.get_or_insert(path);
+        }
     }
-    let mut read = walk.files.iter();
-    if read.any(|(_, facts)| facts.packages.iter().any(|loaded| loaded == package)) {
-        return Loading::Loaded;
-    }
-    let mut read = walk.files.iter();
-    let preamble = read.find(|(_, facts)| facts.new_package.is_some());
-    preamble.map_or(Loading::NoPreamble, |(file, _)| {
-        Loading::AddTo((*file).to_owned())
-    })
+    preamble.map_or(Loading::NoPreamble, |path| Loading::AddTo(path.to_owned()))
 }
 
 /// The words of the document the main file makes, as the outline counts them.
@@ -223,6 +216,16 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    fn containing(scan: &'a Scan, main: Option<&str>, shown: Option<&str>) -> Self {
+        let walk = Self::from(scan, main.unwrap_or_default());
+        match shown {
+            Some(file) if !walk.files.iter().any(|(read, _)| *read == file) => {
+                Self::from(scan, file)
+            }
+            _ => walk,
+        }
+    }
+
     fn from(scan: &'a Scan, file: &str) -> Self {
         let mut walk = Self {
             scan,
@@ -253,10 +256,6 @@ impl<'a> Walk<'a> {
         let mut labels = read(facts, &facts.defined.labels).peekable();
         let mut slips = facts.slips.iter().peekable();
         let headings = &facts.headings;
-        let read_headings = headings
-            .iter()
-            .take_while(|h| facts.end.is_none_or(|end| h.line as u32 <= end.line))
-            .count();
         let placed = |heading: &Heading| Heading {
             file: file.to_owned(),
             ..heading.clone()
@@ -270,16 +269,15 @@ impl<'a> Walk<'a> {
             while let Some(slip) = slips.next_if(|slip| slip.place < input.place) {
                 self.slip(file, slip);
             }
-            let before = input.before.min(read_headings);
-            self.outline.extend(headings[at..before].iter().map(placed));
-            at = before;
+            self.outline
+                .extend(headings[at..input.before].iter().map(placed));
+            at = input.before;
             match input.resolve(within, |rel| scan.symbols.spelt(rel)) {
                 Some((input, within)) => self.read(&input, &within, depth + 1),
                 None => self.missing.push((file, input)),
             }
         }
-        self.outline
-            .extend(headings[at..read_headings].iter().map(placed));
+        self.outline.extend(headings[at..].iter().map(placed));
         self.words += facts.words;
         self.labels.extend(labels.map(|label| (file, label)));
         slips.for_each(|slip| self.slip(file, slip));
@@ -326,25 +324,25 @@ fn warning(file: &str, line: u32, message: Message) -> LogItem {
 }
 
 /// Whether the project has every `.bib` a bibliography command names, and those it has, as it spells them, each once.
-fn named_bibliographies(walk: &Walk, symbols: &Symbols) -> (bool, Vec<String>) {
-    let named = walk
+fn named_bibliographies(walk: &Walk) -> (bool, Vec<String>) {
+    let (mut all, mut bibs) = (true, Vec::new());
+    for name in walk
         .files
         .iter()
-        .flat_map(|(_, facts)| &facts.bibliographies);
-    let spelt =
-        |name: &String| (symbols.spelt(&format!("{name}.bib"))).or_else(|| symbols.spelt(name));
-    let spelt: Vec<Option<String>> = named.map(spelt).collect();
-    let all = spelt.iter().all(Option::is_some);
-    let mut seen = HashSet::new();
-    let bibs = (spelt.into_iter().flatten())
-        .filter(|bib| seen.insert(bib.clone()))
-        .collect();
+        .flat_map(|(_, facts)| &facts.bibliographies)
+    {
+        match walk.scan.symbols.spelt(name) {
+            Some(bib) if !bibs.contains(&bib) => bibs.push(bib),
+            None => all = false,
+            _ => {}
+        }
+    }
     (all, bibs)
 }
 
 /// The project's `.bib` files that the main file's bibliography commands name, each once.
 pub fn bibliographies(scan: &Scan, main: &str) -> Vec<String> {
-    named_bibliographies(&Walk::from(scan, main), &scan.symbols).1
+    named_bibliographies(&Walk::from(scan, main)).1
 }
 
 pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
@@ -381,7 +379,7 @@ pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
         ));
     }
 
-    let (every_bib_found, bibs) = named_bibliographies(&walk, symbols);
+    let (every_bib_found, bibs) = named_bibliographies(&walk);
     let entries = bibs.iter().filter_map(|bib| scan.facts.get_key_value(bib));
     let entries: Vec<(&str, &Named)> = entries
         .flat_map(|(bib, facts)| {

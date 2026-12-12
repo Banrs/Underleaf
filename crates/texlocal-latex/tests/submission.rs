@@ -215,6 +215,56 @@ fn includeonly_leaves_out_what_it_doesnt_list_and_a_subfile_brings_its_body() {
 }
 
 #[test]
+fn nested_subfiles_find_inputs_and_graphics_in_their_own_folders() {
+    let files = project(&[
+        ("main.tex", "\\subfile{chapters/article}\n"),
+        (
+            "chapters/article.tex",
+            "\\begin{document}\n\\subfile{part/one}\n\\end{document}\n",
+        ),
+        (
+            "chapters/part/one.tex",
+            "\\input{note} \\includegraphics{plot}\n",
+        ),
+        ("chapters/part/note.tex", "Chapter note.\n"),
+        ("note.tex", "Unrelated note.\n"),
+        ("chapters/part/plot.pdf", ""),
+    ]);
+    let flat = read_in(&files);
+    assert!(flat.left.is_empty());
+    assert_eq!(
+        flat.text,
+        "\nChapter note.\n \\includegraphics{chapters/part/plot}\n"
+    );
+    assert_eq!(flat.files.last().unwrap(), "chapters/part/note.tex");
+}
+
+#[test]
+fn files_named_after_the_document_are_not_packaged() {
+    let files = project(&[
+        (
+            "main.tex",
+            "\\begin{document}Public.\\end{document}\n\\input{notes}\\includegraphics{draft}",
+        ),
+        ("notes.tex", "Private notes."),
+        ("draft.pdf", ""),
+    ]);
+    let flat = read_in(&files);
+    assert_eq!(flat.files, ["main.tex"]);
+    assert!(!flat.text.contains("Private notes."));
+    assert!(used_files(&flat.text, |path| found(&files, path)).is_empty());
+}
+
+#[test]
+fn an_input_cannot_read_itself_through_an_alias() {
+    let files = project(&[("main.tex", "Once.\\input{./main}\n")]);
+    let flat = read_in(&files);
+    assert_eq!(flat.text, files["main.tex"]);
+    assert_eq!(flat.files, ["main.tex"]);
+    assert_eq!(flat.left, ["./main"]);
+}
+
+#[test]
 fn a_comment_goes_and_its_percent_stays_only_where_the_line_end_would_otherwise_be_a_space() {
     let cases = [
         ("% a whole line\nText\n", "Text\n"),
@@ -290,6 +340,31 @@ fn a_file_taken_as_it_is_is_read_for_a_pdf_author_and_a_home_folder_in_its_comme
 fn an_anonymous_placeholder_and_an_empty_pdf_author_give_nothing_away() {
     let text = "\\author{Anonymous Author(s)}\n\\author{}\n\\hypersetup{pdfauthor={}}\n\\usepackage[pdfauthor=]{hyperref}\n";
     assert_eq!(anonymity(text), []);
+}
+
+#[test]
+fn anonymous_does_not_hide_other_authors_in_the_same_argument() {
+    let found = anonymity("\\author{Anonymous \\and Ada Lovelace}\n");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message.id, "authors_named");
+}
+
+#[test]
+fn graphics_use_the_current_search_path_and_try_each_extension_in_every_folder() {
+    let files = [
+        "plot.png",
+        "one/plot.pdf",
+        "two/plot.pdf",
+        "two/diagram.png",
+    ];
+    let found = |path: &str| files.contains(&path).then(|| path.to_owned());
+    let text = "\\includegraphics{plot}\n\\includegraphics{diagram}\n\
+        \\graphicspath{{one/}}\\includegraphics{plot}\n\
+        \\graphicspath{{two/}}\\includegraphics{plot}\n";
+    assert_eq!(
+        used_files(text, found),
+        ["plot.png", "one/plot.pdf", "two/plot.pdf"]
+    );
 }
 
 #[test]

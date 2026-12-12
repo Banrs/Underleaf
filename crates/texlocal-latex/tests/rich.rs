@@ -46,7 +46,7 @@ fn google_docs_formatting_comes_from_each_spans_style_inside_its_normal_weight_w
         &span(plain, "Results"),
         "</h2><p dir=\"ltr\" style=\"line-height:1.38;margin-top:0pt;margin-bottom:0pt;\">",
         &span(plain, "The "),
-        &span(&plain.replace("400", "700"), "mean"),
+        &span(&plain.replace("400", "700 !important"), "mean"),
         &span(plain, " was "),
         &span(&plain.replace(":normal", ":italic"), "higher"),
         &span(plain, " in "),
@@ -197,6 +197,16 @@ fn a_table_is_ruled_under_its_header_with_numbers_on_the_right() {
         "\\end{tabular}",
     ]);
     assert_eq!(pasted(plain), expected);
+}
+
+#[test]
+fn a_pasted_cell_keeps_lists_quotes_and_nested_tables_on_one_line() {
+    let html = concat!(
+        "<table><tr><td><ul><li>α</li><li><b>β<br>γ</b></li></ul>",
+        "<blockquote>δ</blockquote><table><tr><td>一</td><td>二</td></tr></table>",
+        "</td></tr></table>",
+    );
+    assert!(pasted(html).contains("α \\textbf{β γ} δ 一 二 \\\\"));
 }
 
 #[test]
@@ -529,6 +539,25 @@ fn text_a_page_hides_isnt_pasted() {
         "<div hidden><p>h</p></div>",
     );
     assert_eq!(pasted(html), "Seen too.");
+    let structural = concat!(
+        "<ul><li hidden>omit</li><li>keep</li></ul>",
+        "<table><thead hidden><tr><th>omit</th></tr></thead>",
+        "<tr style='display:none'><td>omit</td></tr>",
+        "<tr><td aria-hidden='true'>omit</td><td>keep</td></tr></table>",
+        "<pre>k<span hidden>omit</span>eep</pre>",
+    );
+    let result = pasted(structural);
+    assert!(!result.contains("omit"), "{result}");
+    assert_eq!(result.matches("keep").count(), 3);
+}
+
+#[test]
+fn adjacent_bold_runs_merge_once_even_with_varying_emphasis_inside() {
+    let html = "<b>a<i>b</i></b>".repeat(4_000);
+    assert_eq!(
+        pasted(&html),
+        format!("\\textbf{{{}}}", "a\\emph{b}".repeat(4_000))
+    );
 }
 
 #[test]

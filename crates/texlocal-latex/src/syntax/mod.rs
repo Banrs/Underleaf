@@ -149,6 +149,19 @@ impl Text {
         self.bounds(self.line_index(offset as u32))
     }
 
+    /// The line break here, or on the preceding line when this is the last.
+    fn newline(&self, index: usize) -> &'static str {
+        let mut line = self.bounds(index);
+        if line.end == line.next && index > 0 {
+            line = self.bounds(index - 1);
+        }
+        match self.units[line.end..line.next] {
+            [CARRIAGE_RETURN, NEWLINE] => "\r\n",
+            [CARRIAGE_RETURN] => "\r",
+            _ => "\n",
+        }
+    }
+
     pub(crate) fn line(&self, index: usize) -> &[u16] {
         let Line { start, end, .. } = self.bounds(index);
         &self.units[start..end]
@@ -291,6 +304,11 @@ fn escaped(units: &[u16], at: usize) -> bool {
         .take_while(|&&u| is(u, '\\'))
         .count();
     slashes % 2 == 1
+}
+
+pub(crate) fn command_name_ends(code: &[u16]) -> bool {
+    let letters = code.iter().rev().take_while(|&&u| letter(u)).count();
+    letters > 0 && escaped(code, code.len() - letters)
 }
 
 fn comment_start(line: &[u16]) -> usize {

@@ -34,11 +34,8 @@ impl SourceDocument {
         let empty = vec![vec![String::new(); columns as usize]; rows as usize];
         let mut change = self.paste(selection, &tabular(&empty, true, booktabs), true);
         let written = &change.edits[0];
-        // The first row is the line after the rule that follows `\begin`.
-        let begin = written.text.find("\\begin")?;
-        let row = written.text[begin..].match_indices('\n').nth(1)?.0 + 1;
-        let line = &written.text[begin + row..];
-        let cell = begin + row + line.len() - line.trim_start_matches([' ', '\t']).len();
+        // The first empty cell ends at the first separator, or the row end in a single column.
+        let cell = written.text.find(if columns == 1 { r"\\" } else { "&" })?;
         let caret = written.start as usize + utf16::len(&written.text[..cell]);
         change.selections = vec![span(caret, 0)];
         Some(change)
@@ -54,7 +51,7 @@ impl SourceDocument {
         let blocks = html::read(html);
         let apart = !matches!(blocks.as_slice(), [Block::Paragraph(_)]);
         let pasted = latex(&blocks, &Options { booktabs });
-        (!blocks.is_empty()).then(|| self.paste(selection, &pasted, apart))
+        (!pasted.is_empty()).then(|| self.paste(selection, &pasted, apart))
     }
 
     /// `pasted` over the selection, its lines after the first at the current line's indentation, and when `apart`, on
@@ -62,25 +59,32 @@ impl SourceDocument {
     fn paste(&self, selection: TextRange, pasted: &str, apart: bool) -> Change {
         let (text, selection) = (&self.text, clamp(selection, self.text.len()));
         let (start, end) = selection.bounds();
-        let line = text.bounds(text.line_index(selection.start));
-        let contents = &text.units[line.start..line.end];
-        let indent = String::from_utf16_lossy(&contents[..indentation(contents)]);
+        let index = text.line_index(selection.start);
+        let line = text.bounds(index);
         let before = &text.units[line.start..start];
+        let indent = String::from_utf16_lossy(&before[..indentation(before)]);
         let after = &text.units[end..text.around(end).next];
         let blank = |units: &[u16]| {
             units
                 .iter()
                 .all(|u| matches!(u, 0x09..=0x0d | 0x20 | 0x85 | 0x2028 | 0x2029))
         };
-        let newline = |units: &[u16]| {
-            if !apart || blank(units) {
-                String::new()
+        let newline = text.newline(index);
+        let separator = format!("{newline}{indent}");
+        let separate = |units: &[u16]| {
+            if apart && !blank(units) {
+                &separator[..]
             } else {
-                format!("\n{indent}")
+                ""
             }
         };
         let pasted = hanging(pasted, &indent);
-        let pasted = format!("{}{pasted}{}", newline(before), newline(after));
+        let pasted = if newline == "\n" {
+            pasted
+        } else {
+            pasted.replace("\r\n", "\n").replace('\n', newline)
+        };
+        let pasted = format!("{}{pasted}{}", separate(before), separate(after));
         let caret = start + utf16::len(&pasted);
         Change {
             edits: vec![splice(start, end - start, pasted)],

@@ -1,4 +1,5 @@
-use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::mem::replace;
 
 pub use super::glyphs::Script;
 use super::glyphs::{in_pdflatex, lacking};
@@ -22,11 +23,11 @@ const HEADINGS: [&str; 5] = [
 /// What the LaTeX written so far uses, for the preamble to load.
 #[derive(Default)]
 struct Uses {
-    maths: Cell<bool>,
-    graphics: Cell<bool>,
-    tables: Cell<bool>,
-    links: Cell<bool>,
-    citations: Cell<bool>,
+    maths: bool,
+    graphics: bool,
+    tables: bool,
+    links: bool,
+    citations: bool,
 }
 
 #[derive(Default)]
@@ -34,20 +35,20 @@ struct Writer {
     booktabs: bool,
     uses: Uses,
     /// Whether what is written goes in a command's argument, where verbatim text can't.
-    argument: Cell<bool>,
+    argument: bool,
     /// Whether footnotes are left out of what is written, as for the short form of a heading or caption.
-    unnoted: Cell<bool>,
+    unnoted: bool,
     /// The texts of the footnotes in the table or float being written, which can hold only their marks.
-    marked: RefCell<Option<Vec<String>>>,
+    marked: Option<Vec<String>>,
 }
 
 impl Writer {
     /// What `write` writes where a footnote can only be marked, then a line for each mark's text. The marks are
     /// numbered from the footnote counter, which they leave alone, as LaTeX may typeset a caption twice.
-    fn marking(&self, write: impl FnOnce() -> String) -> String {
-        let around = self.marked.replace(Some(Vec::new()));
-        let mut written = write();
-        for text in self.marked.replace(around).unwrap_or_default() {
+    fn marking(&mut self, write: impl FnOnce(&mut Self) -> String) -> String {
+        let around = self.marked.replace(Vec::new());
+        let mut written = write(self);
+        for text in replace(&mut self.marked, around).unwrap_or_default() {
             written.push_str(&format!(
                 "\n\\stepcounter{{footnote}}\\footnotetext{{{text}}}"
             ));
@@ -55,13 +56,13 @@ impl Writer {
         written
     }
 
-    fn footnote(&self, blocks: &[Block]) -> String {
-        if self.unnoted.get() {
+    fn footnote(&mut self, blocks: &[Block]) -> String {
+        if self.unnoted {
             return String::new();
         }
-        let (around, argument) = (self.marked.take(), self.argument.replace(true));
+        let (around, argument) = (self.marked.take(), replace(&mut self.argument, true));
         let text = self::blocks(blocks, self);
-        self.argument.set(argument);
+        self.argument = argument;
         let Some(mut marked) = around else {
             return format!("\\footnote{{{text}}}");
         };
@@ -70,26 +71,18 @@ impl Writer {
             "\\footnotemark[\\numexpr\\value{{footnote}}+{}\\relax]",
             marked.len()
         );
-        self.marked.replace(Some(marked));
+        self.marked = Some(marked);
         mark
-    }
-
-    /// What `write` writes for the contents and running heads, which can't hold a footnote.
-    fn short(&self, write: impl FnOnce() -> String) -> String {
-        let unnoted = self.unnoted.replace(true);
-        let written = write();
-        self.unnoted.set(unnoted);
-        written
     }
 }
 
 /// Blocks as LaTeX, a blank line between each.
 pub fn latex(blocks: &[Block], options: &Options) -> String {
-    let writer = Writer {
+    let mut writer = Writer {
         booktabs: options.booktabs,
         ..Writer::default()
     };
-    self::blocks(blocks, &writer)
+    self::blocks(blocks, &mut writer)
 }
 
 /// The engine a main file is written for.
@@ -119,62 +112,61 @@ pub const FALLBACK_FONT: &str = "FreeSerif";
 /// XeLaTeX, or for LuaLaTeX when it has Hebrew or Arabic letters, which babel puts in their order there: it loads
 /// `fontspec`, breaks lines of Chinese, Japanese and Korean, and takes `FALLBACK_FONT` where that is installed.
 pub fn document(document: &Document, bibliography: bool) -> MainFile {
-    let writer = Writer {
+    let w = &mut Writer {
         booktabs: true,
         ..Writer::default()
     };
-    let w = &writer;
-    let mut front = Vec::new();
-    if !document.title.is_empty() {
+    let mut parts = Vec::new();
+    let titled =
+        !document.title.is_empty() || !document.authors.is_empty() || !document.date.is_empty();
+    if titled {
+        let title = inlines(&document.title, w);
         let authors = document.authors.iter().map(|author| inlines(author, w));
-        front.push(format!("\\title{{{}}}", inlines(&document.title, w)));
-        front.push(format!(
-            "\\author{{{}}}",
-            authors.collect::<Vec<_>>().join(" \\and ")
+        let authors = authors.collect::<Vec<_>>().join(" \\and ");
+        let date = inlines(&document.date, w);
+        parts.push(format!(
+            "\\title{{{title}}}\n\\author{{{authors}}}\n\\date{{{date}}}"
         ));
-        front.push(format!("\\date{{{}}}", inlines(&document.date, w)));
     }
-    let mut body = Vec::new();
-    if !document.title.is_empty() {
-        body.push("\\maketitle".to_owned());
+    parts.push("\\begin{document}".to_owned());
+    if titled {
+        parts.push("\\maketitle".to_owned());
     }
     if !document.r#abstract.is_empty() {
-        body.push(environment("abstract", &blocks(&document.r#abstract, w)));
+        parts.push(environment("abstract", &blocks(&document.r#abstract, w)));
     }
-    body.push(blocks(&document.blocks, w));
-    if bibliography && w.uses.citations.get() {
-        body.push("\\bibliographystyle{plain}\n\\bibliography{references}".to_owned());
+    if !document.blocks.is_empty() {
+        parts.push(blocks(&document.blocks, w));
     }
-    let written = || front.iter().chain(&body).flat_map(|part| part.chars());
-    let mut scripts: Vec<Script> = Vec::new();
-    let mut engine = Engine::Pdflatex;
-    if !written().all(in_pdflatex) {
-        scripts = written().filter_map(lacking).collect();
-        scripts.sort();
-        scripts.dedup();
-        let leftward = |script: &Script| matches!(script, Script::Hebrew | Script::Arabic);
-        engine = match scripts.iter().any(leftward) {
-            true => Engine::Lualatex,
-            false => Engine::Xelatex,
-        };
+    if bibliography && w.uses.citations {
+        parts.push("\\bibliographystyle{plain}\n\\bibliography{references}".to_owned());
     }
+    parts.push("\\end{document}\n".to_owned());
+
+    let written = || parts.iter().flat_map(|part| part.chars());
+    let mut scripts = BTreeSet::new();
+    let engine = if written().all(in_pdflatex) {
+        Engine::Pdflatex
+    } else {
+        scripts.extend(written().filter_map(lacking));
+        if scripts.contains(&Script::Hebrew) || scripts.contains(&Script::Arabic) {
+            Engine::Lualatex
+        } else {
+            Engine::Xelatex
+        }
+    };
+    let scripts: Vec<_> = scripts.into_iter().collect();
     let packages = [
-        (w.uses.maths.get(), "{amsmath, amssymb}"),
-        (w.uses.graphics.get(), "{graphicx}"),
-        (w.uses.tables.get(), "{booktabs}"),
-        (w.uses.links.get(), "{hyperref}"),
+        (w.uses.maths, "{amsmath, amssymb}"),
+        (w.uses.graphics, "{graphicx}"),
+        (w.uses.tables, "{booktabs}"),
+        (w.uses.links, "{hyperref}"),
     ];
     let packages = packages.iter().filter(|(used, _)| *used);
     let mut preamble = vec!["\\documentclass{article}".to_owned()];
     preamble.extend(fonts(engine, &scripts));
     preamble.extend(packages.map(|(_, package)| format!("\\usepackage{package}")));
-    let mut parts = vec![preamble.join("\n")];
-    if !front.is_empty() {
-        parts.push(front.join("\n"));
-    }
-    parts.push("\\begin{document}".to_owned());
-    parts.extend(body.into_iter().filter(|part| !part.is_empty()));
-    parts.push("\\end{document}\n".to_owned());
+    parts.insert(0, preamble.join("\n"));
     MainFile {
         text: parts.join("\n\n"),
         engine,
@@ -230,12 +222,12 @@ fn fonts(engine: Engine, scripts: &[Script]) -> Vec<String> {
     lines
 }
 
-fn blocks(blocks: &[Block], w: &Writer) -> String {
+fn blocks(blocks: &[Block], w: &mut Writer) -> String {
     let blocks = blocks.iter().map(|block| self::block(block, w));
     blocks.collect::<Vec<_>>().join("\n\n")
 }
 
-fn block(block: &Block, w: &Writer) -> String {
+fn block(block: &Block, w: &mut Writer) -> String {
     match block {
         Block::Heading { level, inlines } => {
             let command = HEADINGS[(*level).clamp(1, 5) as usize - 1];
@@ -248,10 +240,10 @@ fn block(block: &Block, w: &Writer) -> String {
             environment(name, &items.collect::<Vec<_>>().join("\n"))
         }
         Block::Quote(blocks) => environment("quote", &self::blocks(blocks, w)),
-        Block::Code(code) if w.argument.get() => typed(code),
+        Block::Code(code) if w.argument => typed(code),
         Block::Code(code) => verbatim(code),
-        Block::Table(table) => w.marking(|| {
-            w.uses.tables.set(w.booktabs);
+        Block::Table(table) => w.marking(|w| {
+            w.uses.tables = w.booktabs;
             let caption = titled("caption", &table.caption, w);
             let cells = |row: &Vec<Vec<Inline>>| row.iter().map(|cell| inlines(cell, w)).collect();
             let rows: Vec<_> = table.rows.iter().map(cells).collect();
@@ -262,8 +254,8 @@ fn block(block: &Block, w: &Writer) -> String {
             environment("table", &format!("\\centering\n{caption}\n{tabular}"))
         }),
         Block::Math(tex) => display(tex, w),
-        Block::Image { path, caption } => w.marking(|| {
-            w.uses.graphics.set(true);
+        Block::Image { path, caption } => w.marking(|w| {
+            w.uses.graphics = true;
             let mut lines = vec![
                 "\\centering".to_owned(),
                 format!("\\includegraphics{{{path}}}"),
@@ -279,9 +271,11 @@ fn block(block: &Block, w: &Writer) -> String {
 
 /// A heading or caption. One with a footnote gives its short form too, without it, as the footnote can't go where
 /// that form does: the contents, a list of figures or a running head.
-fn titled(command: &str, inlines: &[Inline], w: &Writer) -> String {
+fn titled(command: &str, inlines: &[Inline], w: &mut Writer) -> String {
     let title = self::inlines(inlines, w);
-    let short = w.short(|| self::inlines(inlines, w));
+    let unnoted = replace(&mut w.unnoted, true);
+    let short = self::inlines(inlines, w);
+    w.unnoted = unnoted;
     if short == title {
         format!("\\{command}{{{title}}}")
     } else {
@@ -333,7 +327,7 @@ fn typed(code: &str) -> String {
 }
 
 /// An item's paragraphs a blank line apart, a list inside it on the next line.
-fn item(blocks: &[Block], w: &Writer) -> String {
+fn item(blocks: &[Block], w: &mut Writer) -> String {
     let mut item = String::new();
     for (index, block) in blocks.iter().enumerate() {
         if index > 0 {
@@ -352,8 +346,8 @@ fn environment(name: &str, body: &str) -> String {
     format!("\\begin{{{name}}}\n{INDENT}{body}\n\\end{{{name}}}")
 }
 
-fn display(tex: &str, w: &Writer) -> String {
-    w.uses.maths.set(true);
+fn display(tex: &str, w: &mut Writer) -> String {
+    w.uses.maths = true;
     format!("\\[\n{INDENT}{}\n\\]", hanging(tex.trim(), INDENT))
 }
 
@@ -393,7 +387,7 @@ fn verbatim_begun(line: &str) -> Option<(&str, usize)> {
 
 const LINE_BREAK: &str = "\\\\\n";
 
-fn inlines(inlines: &[Inline], w: &Writer) -> String {
+fn inlines(inlines: &[Inline], w: &mut Writer) -> String {
     let mut written = String::new();
     for inline in inlines {
         let next = self::inline(inline, w);
@@ -406,8 +400,8 @@ fn inlines(inlines: &[Inline], w: &Writer) -> String {
     written
 }
 
-fn inline(inline: &Inline, w: &Writer) -> String {
-    let command = |name: &str, inner: &[Inline]| format!("\\{name}{{{}}}", inlines(inner, w));
+fn inline(inline: &Inline, w: &mut Writer) -> String {
+    let mut command = |name: &str, inner: &[Inline]| format!("\\{name}{{{}}}", inlines(inner, w));
     match inline {
         Inline::Text(text) => escaped(text),
         Inline::Emphasis(inner) => command("emph", inner),
@@ -417,21 +411,25 @@ fn inline(inline: &Inline, w: &Writer) -> String {
         Inline::Subscript(inner) => command("textsubscript", inner),
         Inline::Code(code) => format!("\\texttt{{{}}}", escaped(code)),
         Inline::Link { url, inlines } => {
-            w.uses.links.set(true);
+            w.uses.links = true;
             match inlines.as_slice() {
                 [Inline::Text(text)] if text == url => format!("\\url{{{}}}", escaped_url(url)),
-                _ => command(&format!("href{{{}}}", escaped_url(url)), inlines),
+                _ => format!(
+                    "\\href{{{}}}{{{}}}",
+                    escaped_url(url),
+                    self::inlines(inlines, w)
+                ),
             }
         }
         Inline::Footnote(blocks) => w.footnote(blocks),
         Inline::Math(tex) => {
-            w.uses.maths.set(true);
+            w.uses.maths = true;
             format!("${tex}$")
         }
         Inline::DisplayMath(tex) => format!("\n{}\n", display(tex, w)),
         Inline::LineBreak => LINE_BREAK.to_owned(),
         Inline::Cite(keys) => {
-            w.uses.citations.set(true);
+            w.uses.citations = true;
             format!("\\cite{{{}}}", keys.join(","))
         }
         Inline::Raw(tex) => tex.clone(),
