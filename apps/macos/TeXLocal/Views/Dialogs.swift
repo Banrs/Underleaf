@@ -62,18 +62,10 @@ struct DialogField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let fit = typeset(text.isEmpty ? prompt : text, in: .systemFont(ofSize: NSFont.systemFontSize)).width
-        HStack {
-            Text(label)
-                .accessibilityHidden(true)
-            TextField(label, text: $text, prompt: Text(prompt))
-                .labelsHidden()
-                .multilineTextAlignment(.leading)
-                .focused($focused)
-                .frame(idealWidth: 0, maxWidth: fit.rounded(.up))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .defaultFocus($focused, true)
+        TextField(label, text: $text, prompt: Text(prompt))
+            .multilineTextAlignment(.trailing)
+            .focused($focused)
+            .defaultFocus($focused, true)
     }
 }
 

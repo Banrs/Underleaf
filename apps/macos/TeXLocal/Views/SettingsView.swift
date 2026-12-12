@@ -12,7 +12,10 @@ struct SettingsView: View {
             Tab("Compiling", systemImage: "hammer", value: .compiling) { CompilingSettings().settingsPane() }
             Tab("PDF", systemImage: "richtext.page", value: .pdf) { PDFSettings().settingsPane() }
             Tab("Live Preview", systemImage: "bolt", value: .livePreview) { LivePreviewSettings().settingsPane() }
-            Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) { AgentSettings().settingsPane() }
+            Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
+                // Grants can outgrow the window. Keep the grouped form's scrolling.
+                AgentSettings().formStyle(.grouped).frame(idealHeight: 520)
+            }
         }
         .frame(width: 500)
     }

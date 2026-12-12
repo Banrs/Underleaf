@@ -237,46 +237,57 @@ struct FieldTests {
 
     @Test func aNameFieldSelectsTheBaseNameAndTakesFastTypingInOrder() async throws {
         let rename = InPlaceRename<String>()
-        let window = KeyOnlyWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = pixelWindow(NSSize(width: 300, height: 80), dark: false, key: true)
+        defer { window.close() }
         window.contentView = NSHostingView(rootView: Renaming(rename: rename))
-        window.makeKeyAndOrderFront(nil)
+        showPixelWindow(window, on: NSScreen.main)
         rename.begin("a.tex", name: "untitled.tex")
         try await waitUntil { (window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 8) }
         for key in "renamed".map(String.init) {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
-                NSApp.postEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                                                 context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!,
-                                atStart: false)
+                window.sendEvent(try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)))
             }
         }
         try await waitUntil { rename.name == "renamed.tex" }
     }
 
-    @Test func aDialogFieldShowsATypedSpaceAtOnce() async throws {
+    @Test func aBlankProjectNameKeepsTheCaretAtTheTrailingEdge() async throws {
         let defaults = TestDefaults(), model = defaults.window()
-        let window = KeyOnlyWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: NewProjectSheet(draft: NewProjectDraft(template: .blank, name: "water"))
-            .environment(model.app).environment(model))
-        window.makeKeyAndOrderFront(nil)
+        let window = pixelWindow(NSSize(width: 390, height: 200), dark: false, key: true)
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: NewProjectSheet(draft: NewProjectDraft(template: .blank, name: "Untitled"))
+            .environment(model.app).environment(model).background(Color(nsColor: .windowBackgroundColor)))
+        showPixelWindow(window, on: NSScreen.main)
         try await waitUntil { window.firstResponder is NSTextView }
         let editor = try #require(window.firstResponder as? NSTextView)
         let field = try #require(editor.delegate as? NSTextField)
-        let caret = { editor.firstRect(forCharacterRange: NSRange(location: $0, length: 0), actualRange: nil).minX }
-        editor.insertText(" ", replacementRange: NSRange(location: 5, length: 0))
-        try await waitUntil {
-            let bounds = window.convertToScreen(field.convert(field.bounds, to: nil))
-            let afterSpace = editor.firstRect(forCharacterRange: .caret(6), actualRange: nil)
-            return bounds.contains(NSPoint(x: afterSpace.minX, y: afterSpace.midY))
+        func caret(_ offset: Int) -> CGFloat {
+            editor.firstRect(forCharacterRange: .caret(offset), actualRange: nil).minX
         }
-        #expect(editor.string == "water ")
-        #expect(caret(6) > caret(5))
-    }
-}
+        try await settlePixelLayout(passes: 2)
+        let edge = caret(editor.string.utf16.count)
+        let bounds = window.convertToScreen(field.convert(field.bounds, to: nil))
+        #expect(editor.alignment == .right)
+        #expect(edge > bounds.midX && edge <= bounds.maxX)
+        for value in ["", "w", "water"] {
+            editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await settlePixelLayout(passes: 2)
+            #expect(window.firstResponder === editor)
+            #expect(editor.string == value)
+            #expect(abs(caret(value.utf16.count) - edge) < 1)
+        }
 
-private final class KeyOnlyWindow: NSWindow {
-    override var isKeyWindow: Bool { true }
+        // AppKit hangs a final space beyond the ink. It still advances the insertion point.
+        editor.insertText(" ", replacementRange: .caret(5))
+        try await settlePixelLayout(passes: 2)
+        #expect(editor.string == "water " && editor.selectedRange() == .caret(6))
+        #expect(caret(6) > caret(5))
+        editor.insertText("bee", replacementRange: editor.selectedRange())
+        try await settlePixelLayout(passes: 2)
+        #expect(editor.string == "water bee")
+        #expect(abs(caret(9) - edge) < 1)
+    }
 }
 
 private struct Renaming: View {
