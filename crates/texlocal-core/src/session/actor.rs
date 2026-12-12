@@ -21,13 +21,14 @@ use super::agent::{AgentIssues, FileText, HeadingList, Summary};
 use super::agent_edits::{AgentFixed, AgentImported};
 use super::bibliography::ImportedReferences;
 use super::build::{Builds, Shown, built_pdf};
-use super::comments::Commenting;
+use super::comments::{Commenting, TodoNotes};
 use super::documents::{Docs, Resolution};
 use super::edits::{AddedCitation, Fixed, FoundReference, ProjectEdits};
 use super::live::Live;
 use super::navigate::{BadBoxArea, QuickHelp, QuickOpenItem};
 use super::scans::Usages;
 use super::state::{Lifecycle, Stopped};
+use super::tagging::TaggingFindings;
 use super::watch::Tree;
 use super::{Compiler, Msg, OnActor, Pending, Preview, Reply, SessionSection, Sessions};
 use crate::CoreError;
@@ -42,8 +43,9 @@ use crate::paths::{Project, RelPath};
 use crate::projects::{self, Job, Reason, RenameResult, SearchGroup, Snapshot};
 use crate::protocol::requests;
 use crate::service::{InSession, Service};
-use crate::settings::{self, SettingsPatch, UiPatch, UiState};
+use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
+use crate::zipchanges::ZipChanges;
 use crate::zipexport::ExportedSubmission;
 
 requests! {
@@ -83,6 +85,8 @@ requests! {
             actor.before(Some(Reason::TidyBibliography), fix, pending);
         },
         ImportReferences { path: PathBuf } -> ImportedReferences => actor.import_references(path, false, pending),
+        TaggingReport {} -> TaggingFindings => actor.tagging_report(pending),
+        SetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, false, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
         CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
@@ -123,6 +127,10 @@ requests! {
         ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, true, pending),
         ExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
             => actor.export_submission(dest, anonymous, true, pending),
+        CompareZip { zip: PathBuf } -> ZipChanges => actor.zip_compare(zip, pending),
+        ZipDiff { zip: PathBuf, path: RelPath } -> Vec<DiffLine> => actor.zip_diff(zip, path.0, pending),
+        AcceptZip { zip: PathBuf, paths: Vec<RelPath>, compared: String } -> ProjectEdits
+            => actor.zip_accept(zip, paths, compared, pending),
         SetUiState { patch: UiPatch } -> () = actor.write_ui(patch),
         SynctexForward { file: RelPath, line: u32 } -> ForwardLoc => actor.synctex_forward(file.0, line, pending),
         SynctexInverse { page: f64, x: f64, y: f64, click: Option<PageClick> } -> InverseLoc
@@ -133,13 +141,14 @@ requests! {
         ProjectSummary {} -> Summary = Ok(actor.summary()),
         ReadText { path: RelPath, from: Option<u32>, to: Option<u32> } -> FileText
             => actor.read_text(path.0, from, to, pending),
-        Issues {} -> AgentIssues = Ok(actor.builds.issues()),
+        Issues {} -> AgentIssues = Ok(actor.builds.issues(&actor.core)),
         BuildAndWait {} -> AgentIssues => actor.build_and_wait(pending),
         LabelIndex { name: Option<String> } -> Vec<Indexed> => actor.tree.indexed(SymbolKind::Label, name, pending),
         CitationIndex { key: Option<String> } -> Vec<Indexed>
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
-        Headings {} -> HeadingList => actor.tree.headings(pending),
+        Headings {} -> HeadingList => actor.tree.headings(actor.core.limits.words, pending),
         Comments { path: Option<RelPath> } -> Vec<FileThreads> => actor.comments(path, pending),
+        CommentAsTodo { path: RelPath, line: u32 } -> TodoNotes => actor.comment_as_todo(path, line, false, pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
         WriteText { path: RelPath, text: String } -> ProjectEdits => actor.agent_write(path, text, pending),
         EditText { path: RelPath, old: String, new: String, all: bool } -> ProjectEdits
@@ -154,12 +163,15 @@ requests! {
         AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => actor.agent_tidy_fix(fix, pending),
         AgentImportReferences { path: PathBuf } -> ImportedReferences
             => actor.import_references(path, true, pending),
+        AgentSetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, true, pending),
         AgentAddComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Add { text, author }, pending),
         AgentReplyComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Reply { text, author }, pending),
         AgentResolveComment { path: RelPath, line: u32 } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Resolve, pending),
+        AgentCommentAsTodo { path: RelPath, line: u32 } -> TodoNotes
+            => actor.comment_as_todo(path, line, true, pending),
         AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
         AgentTrash { path: RelPath } -> Option<PathBuf> = actor.agent_trash(&path.0),
         AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),
@@ -181,8 +193,8 @@ requests! {
 
 impl Session {
     /// Refuses what an agent may not ask for: to open or close a project, to turn shell escape on, by a setting or by
-    /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, or to read the
-    /// person's Zotero library.
+    /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, to read the
+    /// person's Zotero library, or to bring in a zip's changes, which the person chooses file by file.
     pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
         match self {
             Self::OpenProject(_) | Self::CloseProject(_) => {
@@ -209,6 +221,9 @@ impl Session {
             Self::FindInZotero(_) => {
                 Some(CoreError::bad_request(messages::zotero_not_for_agents()))
             }
+            Self::CompareZip(_) | Self::ZipDiff(_) | Self::AcceptZip(_) => {
+                Some(CoreError::bad_request(messages::zip_not_for_agents()))
+            }
             Self::AddReference(AddReference { id })
             | Self::AgentAddReference(AgentAddReference { id })
                 if lookup::zotero_key(id).is_some() =>
@@ -223,6 +238,8 @@ impl Session {
 pub(crate) enum Later {
     Compile(bool),
     Rescan,
+    /// The project's limits changed, so what is shown against them is shown again.
+    Limits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -285,6 +302,8 @@ pub(crate) struct Core {
     pub writes_history: Arc<AtomicBool>,
     // When an agent last changed the project, unless the person saved or the disk changed since.
     pub agent_edited: Option<std::time::Instant>,
+    // The limits the project's settings were last shown with.
+    pub limits: Limits,
 }
 
 impl Core {
@@ -355,6 +374,7 @@ impl Actor {
             later.push_back(Later::Compile(true));
         }
         let history = sessions.service.history(&project);
+        let limits = settings::read_settings(&project.settings).limits();
         let core = Core {
             id,
             children: sessions.service.processes.owner(),
@@ -372,11 +392,14 @@ impl Actor {
             history,
             writes_history: Arc::new(AtomicBool::new(true)),
             agent_edited: None,
+            limits,
         };
+        let mut builds = Builds::default();
+        builds.read_left(&core);
         let mut actor = Self {
             core,
             docs,
-            builds: Builds::default(),
+            builds,
             tex: sessions.service.tex_found.subscribe(),
             tree,
             live: Live::default(),
@@ -495,6 +518,7 @@ impl Actor {
             Msg::Symbols { seq, edits, result } => {
                 if let Some((checks, outline, threads)) = self.tree.scanned(seq, result) {
                     self.builds.checks_done(cx, docs, checks, edits);
+                    let outline = outline.against(cx.limits.words);
                     cx.publish(SessionSection::Outline(Some(outline)));
                     cx.publish(SessionSection::Comments(threads));
                 }
@@ -537,6 +561,10 @@ impl Actor {
                     let _ = self.compile(auto);
                 }
                 Later::Rescan => self.live.rescan(),
+                Later::Limits => {
+                    self.builds.publish(&mut self.core, &self.docs);
+                    self.core.soon(Timer::Symbols);
+                }
             }
         }
     }

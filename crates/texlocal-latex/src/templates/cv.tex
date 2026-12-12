@@ -1,0 +1,56 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage[hidelinks]{hyperref}
+
+% No page number, and no indent at the start of a paragraph.
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+
+% One entry of the CV: when, in a column on the left, and what, beside it.
+\newcommand{\entry}[2]{%
+  \makebox[2.8cm][l]{#1}%
+  \parbox[t]{\dimexpr\linewidth-2.8cm\relax}{#2}\par\medskip}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries Your Name}\par
+  \medskip
+  Street and Number, Postcode and City\par
+  +00 000 000 000 \quad \href{mailto:your.name@example.org}{your.name@example.org} \quad \url{https://www.example.org}
+\end{center}
+
+\section*{Education}
+
+\entry{2022--2026}{\textbf{Name of the Degree}, Your University, City\\
+  Thesis: \emph{Thesis Title}, supervised by Supervisor's Name.}
+\entry{2018--2022}{\textbf{Name of the Degree}, Your University, City\\
+  Grade, and anything else worth a line.}
+
+\section*{Experience}
+
+\entry{2024--2025}{\textbf{Job Title}, Employer, City\\
+  What you did, in a sentence or two.
+  \begin{itemize}
+    \item Something you achieved
+    \item Something else you achieved
+  \end{itemize}}
+\entry{2023}{\textbf{Job Title}, Employer, City\\
+  What you did, in a sentence or two.}
+
+\section*{Publications}
+
+\entry{2025}{Your Name and Second Author. Title of the paper. \emph{Name of the Journal}, 12(3):45--67.}
+
+\section*{Skills}
+
+\entry{Languages}{English (native), French (intermediate)}
+\entry{Computing}{Python, R, \LaTeX}
+
+\section*{Awards}
+
+\entry{2024}{Name of the award, and who gave it.}
+
+\end{document}

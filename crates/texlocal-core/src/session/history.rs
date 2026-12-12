@@ -163,7 +163,7 @@ impl Actor {
         });
     }
 
-    fn then_on_actor<U: Send + 'static, T: Serialize + 'static>(
+    pub(super) fn then_on_actor<U: Send + 'static, T: Serialize + 'static>(
         &mut self,
         job: impl FnOnce(&History) -> Result<U, CoreError> + Send + 'static,
         then: impl FnOnce(&mut Self, U) -> Result<T, CoreError> + Send + 'static,

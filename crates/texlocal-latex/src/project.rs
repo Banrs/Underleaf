@@ -85,6 +85,23 @@ fn outline_tree(outline: &[Heading]) -> Vec<OutlineNode> {
     nest(outline, &mut 0, None, &mut HashMap::new())
 }
 
+// A limit a person set for a count, and how far the count runs over it: nothing while it is within.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Limit {
+    pub limit: u32,
+    pub over: u32,
+}
+
+impl Limit {
+    pub fn of(limit: u32, count: usize) -> Self {
+        let over = count.saturating_sub(limit as usize);
+        Self {
+            limit,
+            over: u32::try_from(over).unwrap_or(u32::MAX),
+        }
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
@@ -94,28 +111,48 @@ pub struct Analysis {
     pub files: Vec<String>,
     tree: Vec<OutlineNode>,
     words: usize,
+    // The project's word limit beside `words`, when they count the main file's document.
+    word_limit: Option<Limit>,
     heading_styles: Vec<headings::HeadingStyle>,
     packages: Vec<String>,
+    #[serde(skip)]
+    main: bool,
 }
 
 impl Analysis {
     pub fn words(&self) -> usize {
         self.words
     }
+
+    pub fn word_limit(&self) -> Option<Limit> {
+        self.word_limit
+    }
+
+    /// Sets the project's word limit beside the count. The limit is for the document the main file makes, so the
+    /// count of a shown file the main file doesn't reach goes without it.
+    pub fn against(mut self, limit: Option<u32>) -> Self {
+        let limit = limit.filter(|_| self.main);
+        self.word_limit = limit.map(|limit| Limit::of(limit, self.words));
+        self
+    }
 }
 
 pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis {
     let mut walk = Walk::from(scan, main.unwrap_or_default());
+    let mut from_main = true;
     if let Some(shown) = shown
         && !walk.files.iter().any(|(file, _)| *file == shown)
     {
         walk = Walk::from(scan, shown);
+        from_main = false;
     }
     let class = main.and_then(|main| scan.facts.get(main)?.class.as_deref());
     let packages: BTreeSet<&String> = walk.files.iter().flat_map(|(_, f)| &f.packages).collect();
     Analysis {
         tree: outline_tree(&walk.outline),
         words: walk.words,
+        word_limit: None,
+        main: from_main && main.is_some(),
         heading_styles: headings::heading_styles(class),
         packages: packages.into_iter().cloned().collect(),
         files: walk
@@ -125,6 +162,42 @@ pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis
             .collect(),
         outline: walk.outline,
     }
+}
+
+/// Whether the document a file is part of loads a package, and else the file whose preamble would.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Loading {
+    Loaded,
+    AddTo(String),
+    NoPreamble,
+}
+
+/// Looks for `package` in what the main file reads, when that reaches `file`, else in what `file` itself reads. A
+/// package none of them loads goes in the first of them that has a `\documentclass` or a `\usepackage`.
+pub fn loading(scan: &Scan, main: Option<&str>, file: &str, package: &str) -> Loading {
+    let mut walk = Walk::from(scan, main.unwrap_or_default());
+    if !walk.files.iter().any(|(read, _)| *read == file) {
+        walk = Walk::from(scan, file);
+    }
+    let mut read = walk.files.iter();
+    if read.any(|(_, facts)| facts.packages.iter().any(|loaded| loaded == package)) {
+        return Loading::Loaded;
+    }
+    let mut read = walk.files.iter();
+    let preamble = read.find(|(_, facts)| facts.new_package.is_some());
+    preamble.map_or(Loading::NoPreamble, |(file, _)| {
+        Loading::AddTo((*file).to_owned())
+    })
+}
+
+/// The words of the document the main file makes, as the outline counts them.
+pub fn words(scan: &Scan, main: &str) -> usize {
+    Walk::from(scan, main).words
+}
+
+/// The source files the main file reaches, in the order it reads them.
+pub(crate) fn reached<'a>(scan: &'a Scan, main: &str) -> Vec<(&'a str, &'a Facts)> {
+    Walk::from(scan, main).files
 }
 
 pub(crate) const INPUT_DEPTH: usize = 15;
@@ -160,11 +233,11 @@ impl<'a> Walk<'a> {
             outline: Vec::new(),
             words: 0,
         };
-        walk.read(file, "", 0);
+        walk.read(file, &[], 0);
         walk
     }
 
-    fn read(&mut self, file: &str, within: &str, depth: usize) {
+    fn read(&mut self, file: &str, within: &[String], depth: usize) {
         let scan = self.scan;
         if depth == INPUT_DEPTH {
             return;
@@ -200,7 +273,7 @@ impl<'a> Walk<'a> {
             let before = input.before.min(read_headings);
             self.outline.extend(headings[at..before].iter().map(placed));
             at = before;
-            match input.resolve(file, within, |rel| scan.symbols.spelt(rel)) {
+            match input.resolve(within, |rel| scan.symbols.spelt(rel)) {
                 Some((input, within)) => self.read(&input, &within, depth + 1),
                 None => self.missing.push((file, input)),
             }

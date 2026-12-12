@@ -193,6 +193,12 @@ on_project! {
         /// A line of the thread, from 1, as `comments` gives it.
         line: u32,
     }
+    CommentAsTodo {
+        /// The LaTeX file, relative to the project's folder.
+        path: String,
+        /// A line of the thread, from 1, as `comments` gives it.
+        line: u32,
+    }
     PdfLocation {
         /// The source file, relative to the project's folder.
         file: String,
@@ -300,6 +306,14 @@ on_project! {
         engine: Option<EngineArg>,
         /// Whether a build stops at its first error rather than carrying on.
         stop_on_first_error: Option<bool>,
+        /// The most words the document may have, counted as `outline` counts them. 0 takes the limit off.
+        word_limit: Option<u32>,
+        /// The most pages the built PDF may have. 0 takes the limit off.
+        page_limit: Option<u32>,
+    }
+    SetTagging {
+        /// True to have LaTeX tag the PDF, false to take that back.
+        on: bool,
     }
     PageImage {
         /// The PDF page, from 1.
@@ -405,7 +419,7 @@ enum ConflictArg {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 #[schemars(inline)]
 enum TemplateArg {
     /// A main file with an empty document.
@@ -414,9 +428,39 @@ enum TemplateArg {
     Article,
     /// A report with chapters, with a bibliography.
     Report,
-    /// Beamer slides.
+    /// Beamer slides in the Madrid theme.
     #[serde(rename(serialize = "beamer"))]
     Presentation,
+    /// Widescreen Beamer slides in Beamer's default theme, with a list, steps, a figure, a table and maths.
+    #[serde(rename(serialize = "beamerPlain"))]
+    PresentationPlain,
+    /// The same slides in the Berlin theme, which shows the sections along the top.
+    #[serde(rename(serialize = "beamerBerlin"))]
+    PresentationBerlin,
+    /// The same slides in the Berkeley theme, which lists the sections down the side.
+    #[serde(rename(serialize = "beamerBerkeley"))]
+    PresentationBerkeley,
+    /// An A0 portrait poster in two columns of blocks, in the `tikzposter` class.
+    Poster,
+    /// A thesis in the `report` class: a title page, front matter, a file to a chapter, an appendix and a
+    /// bibliography.
+    Thesis,
+    /// A one-page CV in the `article` class.
+    Cv,
+    /// A letter in the `letter` class.
+    Letter,
+    /// A two-column conference paper in the `IEEEtran` class.
+    Ieee,
+    /// A conference paper in the `acmart` class, in its `sigconf` format.
+    Acm,
+    /// A paper for Springer's Lecture Notes in Computer Science, in the `llncs` class.
+    Springer,
+    /// A journal manuscript in the `elsarticle` class.
+    Elsevier,
+    /// A manuscript in APA 7 style in the `apa7` class, with its reference list made by biber.
+    Apa,
+    /// A first project for a person new to LaTeX or to TeXLocal, which teaches by being edited.
+    Tour,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -464,11 +508,12 @@ enum Does {
 }
 
 /// The tools that change nothing more when called again with the same arguments.
-const IDEMPOTENT: [&str; 9] = [
+const IDEMPOTENT: [&str; 10] = [
     "write_file",
     "add_reference",
     "import_references",
     "restore_version",
+    "set_tagging",
     "settings",
     "stop_compile",
     "clean",
@@ -520,7 +565,12 @@ pub(crate) fn list() -> Vec<Tool> {
             "new_project",
             "New project",
             Does::Adds,
-            "Makes a project in TeXLocal's library from a template and opens it.",
+            "Makes a project in TeXLocal's library from a template and opens it. A template is a document to start \
+             from: `blank`, `article`, `report` or `thesis`; slides, `presentation` or the same in another theme as \
+             `presentation_plain`, `presentation_berlin` or `presentation_berkeley`; `poster`, `cv` or `letter`; a \
+             paper in a publisher's class, `ieee`, `acm`, `springer` (LNCS), `elsevier` or `apa`; or `tour`, a \
+             first project that teaches by being edited. Each builds as it is made where the person's TeX has its \
+             class, and `compile` names a class that is missing.",
         ),
         tool::<ImportDocument>(
             "import_document",
@@ -530,15 +580,18 @@ pub(crate) fn list() -> Vec<Tool> {
              OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes \
              `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to \
              `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; \
-             read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using \
+             read `main.tex` and compile to check the rest. A document with characters pdfLaTeX's fonts lack \
+             compiles with XeLaTeX or LuaLaTeX, and the answer's `notes` say so and which of them still need a font \
+             named in `main.tex`. Needs Pandoc 3.1.6 or later, which the person using \
              TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         ),
         tool::<OnProject>(
             "project",
             "Project",
             Does::Reads,
-            "Describes a project: its main file, engine and settings, its files, its PDF, how its last build went, \
-             and which files are open in the editor with unsaved edits.",
+            "Describes a project: its main file, engine and settings, its files, its word count and its PDF's page \
+             count, each against the limit the project sets with what is over, how its last build went, and which \
+             files are open in the editor with unsaved edits.",
         ),
         tool::<ReadFile>(
             "read_file",
@@ -585,7 +638,11 @@ pub(crate) fn list() -> Vec<Tool> {
             "outline",
             "Outline",
             Does::Reads,
-            "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+            "Gives the document's parts, chapters and sections in order, with where each is, and its word count, \
+             against the project's word limit when it has one. The count is of the text a reader sees: running text, \
+             headings, captions, footnotes, the abstract and table cells, through the files the main file inputs. \
+             Commands, maths, comments, verbatim text, labels, citation keys, file names and the bibliography are \
+             left out, so it can differ from a journal's own count.",
         ),
         tool::<Comments>(
             "comments",
@@ -613,6 +670,15 @@ pub(crate) fn list() -> Vec<Tool> {
             "Resolves the thread at `line` by taking its lines out of the file. History keeps the version before, so \
              it can be read and put back. Resolve a comment only when the person asked, or when it asked for a change \
              now made and the person wants it closed.",
+        ),
+        tool::<CommentAsTodo>(
+            "comment_as_todo",
+            "Show a comment in the PDF",
+            Does::Overwrites,
+            "Turns the thread at `line` into notes the PDF shows in its margin: a `\\todo{…}` of the `todonotes` \
+             package for each of its entries, with its author, in place of the thread's lines. When the document \
+             doesn't load `todonotes`, `\\usepackage{todonotes}` is added to its preamble in the same change, so it \
+             still compiles. Do it only when the person asked to see a comment in the PDF.",
         ),
         tool::<PdfLocation>(
             "pdf_location",
@@ -715,8 +781,9 @@ pub(crate) fn list() -> Vec<Tool> {
             Does::Adds,
             "Adds the references of another reference manager's library to the project's bibliography: a BibTeX \
              file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs \
-             Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a \
-             key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
+             Pandoc 3.1.6 or later. Entries the bibliography has already, by DOI, by title and year, or by their fields \
+             when they have neither, are left out, and a key it uses already, in any case, gets a letter added. The \
+             answer gives the keys to cite the new entries by.",
         ),
         tool::<Move>(
             "move",
@@ -773,9 +840,30 @@ pub(crate) fn list() -> Vec<Tool> {
             "settings",
             "Project settings",
             Does::Adds,
-            "Changes the project's settings: its main file, its engine, and whether a build stops at its first \
-             error. Give only what changes. Shell escape, which lets TeX run programs, is for the person to turn on \
-             in TeXLocal, not for an agent.",
+            "Changes the project's settings: its main file, its engine, whether a build stops at its first error, \
+             and its word limit and page limit, which `project` and `outline` show the counts against. Give only \
+             what changes; 0 takes a limit off. Shell escape, which lets TeX run programs, is for the person to turn \
+             on in TeXLocal, not for an agent.",
+        ),
+        tool::<OnProject>(
+            "tagging",
+            "Tagged PDF report",
+            Does::Reads,
+            "Says whether the main file asks LaTeX to tag the PDF, as an accessible PDF needs, and what tagging \
+             doesn't cover: a LaTeX too old for it or an engine it doesn't run on, the packages the document loads \
+             that the LaTeX Project's tagging-status list says don't work with tagging, and each graphic with no \
+             alternative text, by file and line. TeXLocal reports these and repairs none: give a graphic `alt={…}` \
+             in its options, or `artifact` if it is decoration.",
+        ),
+        tool::<SetTagging>(
+            "set_tagging",
+            "Turn tagging on or off",
+            Does::Adds,
+            "Turns LaTeX's own PDF tagging on or off in the main file. On writes `\\DocumentMetadata{tagging=on}` \
+             on a line above `\\documentclass`, or adds the key to the `\\DocumentMetadata` the file has; off takes \
+             the key out again, and the line when the key was all it held. Needs LaTeX 2025-06-01 or later, with \
+             pdfLaTeX or LuaLaTeX. Refused when the file sets tagging with its own `testphase` or `tagging-setup` \
+             keys, which are left as they are. Compile afterwards, and read `tagging` for what tagging doesn't cover.",
         ),
         tool::<OnProject>(
             "stop_compile",
@@ -845,7 +933,7 @@ pub(crate) fn list() -> Vec<Tool> {
             "Saves the open documents, then converts the project to a new Word file through Pandoc, with its \
              citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom \
              macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs \
-             Pandoc 3 or later, which the person using TeXLocal can install from it.",
+             Pandoc 3.1.6 or later, which the person using TeXLocal can install from it.",
         ),
         tool::<ExportSubmission>(
             "export_submission",
@@ -856,7 +944,7 @@ pub(crate) fn list() -> Vec<Tool> {
              `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so \
              that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the \
              authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written \
-             either way.",
+             either way. A finding in the `.bbl` names the zip's file, which the build writes from the bibliography.",
         ),
         tool::<ChangesPdf>(
             "changes_pdf",
@@ -1082,6 +1170,14 @@ impl Tools {
                     (text::changed(&change, &v), v)
                 })
             }
+            "comment_as_todo" => {
+                let a: CommentAsTodo = args(request)?;
+                let input = json!(a);
+                let change = text::Change::Noted(a.path, a.line);
+                ask(a.project, "AgentCommentAsTodo", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
+            }
             "pdf_location" => {
                 let a: PdfLocation = args(request)?;
                 let input = json!(a);
@@ -1259,13 +1355,28 @@ impl Tools {
             }
             "settings" => {
                 let a: Settings = args(request)?;
-                if a.main_file.is_none() && a.engine.is_none() && a.stop_on_first_error.is_none() {
-                    let nothing =
-                        "Nothing to change: give `main_file`, `engine` or `stop_on_first_error`.";
+                let build =
+                    a.main_file.is_none() && a.engine.is_none() && a.stop_on_first_error.is_none();
+                if build && a.word_limit.is_none() && a.page_limit.is_none() {
+                    let nothing = "Nothing to change: give `main_file`, `engine`, `stop_on_first_error`, \
+                                   `word_limit` or `page_limit`.";
                     return Err(nothing.to_owned().into());
                 }
                 let patch = json!(a);
                 (a.project, Ask::Settings(patch))
+            }
+            "tagging" => {
+                let a: OnProject = args(request)?;
+                ask(a.project, "TaggingReport", json!({}), |v| {
+                    (text::tagging(&v), v)
+                })
+            }
+            "set_tagging" => {
+                let a: SetTagging = args(request)?;
+                let (input, change) = (json!(a), text::Change::Tagging(a.on));
+                ask(a.project, "AgentSetTagging", input, move |v| {
+                    (text::changed(&change, &v), v)
+                })
             }
             "stop_compile" => {
                 let a: OnProject = args(request)?;
@@ -1495,8 +1606,15 @@ impl Tools {
         let left_out: Vec<Value> = (imported["leftOut"].as_array().into_iter().flatten())
             .map(|left| json!({ "what": left["what"]["text"], "count": left["count"] }))
             .collect();
-        let said = format!("{opened}\n\n{}", text::left_out(&left_out));
+        let notes = imported["notes"].as_array().into_iter().flatten();
+        let notes: Vec<&str> = notes.filter_map(|note| note["text"].as_str()).collect();
+        let mut said = format!("{opened}\n\n{}", text::left_out(&left_out));
+        for note in &notes {
+            said.push('\n');
+            said.push_str(note);
+        }
         value["leftOut"] = json!(left_out);
+        value["notes"] = json!(notes);
         Ok((said, value))
     }
 
@@ -1666,4 +1784,35 @@ pub(crate) fn listed() -> ListToolsResult {
     ListToolsResult::with_all_items(list())
         .with_ttl_ms(0)
         .with_cache_scope(CacheScope::Private)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(schema: &Value) -> Vec<Value> {
+        let named = schema["oneOf"].as_array().unwrap().iter();
+        named.map(|one| one["const"].clone()).collect()
+    }
+
+    #[test]
+    fn an_agent_can_name_each_of_the_apps_templates_and_is_told_what_each_is() {
+        let asked = json!(schemars::schema_for!(TemplateArg));
+        let said = |one: &Value| {
+            one["description"]
+                .as_str()
+                .is_some_and(|line| !line.is_empty())
+        };
+        assert!(asked["oneOf"].as_array().unwrap().iter().all(said));
+        let sent = |name: Value| json!(serde_json::from_value::<TemplateArg>(name).unwrap());
+        let sent: Vec<Value> = names(&asked).into_iter().map(sent).collect();
+        let protocol = texlocal_core::protocol::protocol();
+        assert_eq!(sent, names(&protocol.inbound["ProjectTemplate"]));
+        let tool = list().into_iter().find(|tool| tool.name == "new_project");
+        let text = tool.unwrap().description.unwrap();
+        for name in names(&asked) {
+            let name = format!("`{}`", name.as_str().unwrap());
+            assert!(text.contains(&name), "{name}");
+        }
+    }
 }

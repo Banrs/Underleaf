@@ -219,7 +219,8 @@ impl Actor {
             settings::write_settings(&project.settings, patch)?;
         }
         let granted = patch.shell_escape.map(|on| settings::grant(project, on));
-        if !self.main_file_changed(main.as_ref()) && build && self.core.auto_compile {
+        let rebuilds = build && !patch.is_limits_only() && self.core.auto_compile;
+        if !self.main_file_changed(main.as_ref()) && rebuilds {
             self.core.later.push_back(Later::Compile(true));
         }
         self.tree.publish_project(&mut self.core);

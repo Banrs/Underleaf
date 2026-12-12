@@ -15,13 +15,17 @@ use zip::{ZipArchive, ZipWriter};
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
 
-/// Whether Pandoc 3 or later is installed for the tests that run it; they pass without it.
+/// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
 fn pandoc() -> bool {
     let said = Command::new("pandoc").arg("--version").output();
     let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
-    let found = said.is_ok_and(|said| said.starts_with("pandoc 3"));
+    let found = said.is_ok_and(|said| {
+        let version = said.split_whitespace().nth(1).unwrap_or_default();
+        let parts = version.split('.').map_while(|part| part.parse().ok());
+        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
+    });
     if !found {
-        eprintln!("Pandoc 3 isn't installed, so this test checks nothing.");
+        eprintln!("Pandoc 3.1.6 or later isn't installed, so this test checks nothing.");
     }
     found
 }
@@ -158,6 +162,54 @@ async fn markdowns_references_become_the_bibliography_its_citations_name() {
     assert!(main.contains("See \\cite{doe2020}.") && main.contains("\\bibliography{references}"));
     let references = fs::read_to_string(root.join("references.bib")).unwrap();
     assert!(references.starts_with("@book{doe2020,"), "{references}");
+}
+
+#[tokio::test]
+async fn a_document_with_characters_pdflatex_lacks_becomes_a_project_on_an_engine_that_has_them() {
+    if !pandoc() {
+        return;
+    }
+    let library = Library::new();
+    let import = |name: &str, text: &str| {
+        let path = library.path(name);
+        fs::write(&path, text).unwrap();
+        library.call("ImportDocument", json!({ "path": path }))
+    };
+    let settings = |project: &str| {
+        let stored = fs::read(library.project_root(project).join(".texlocal.json")).unwrap();
+        serde_json::from_slice::<Value>(&stored).unwrap()
+    };
+    let notes = |imported: &Value| -> Vec<String> {
+        let notes = imported["notes"].as_array().unwrap().iter();
+        notes
+            .map(|note| note["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let imported = import("Plain.md", "Café “quoted” – naïve.\n").await;
+    assert!(notes(&imported).is_empty());
+    assert!(settings("Plain")["engine"].is_null());
+
+    let imported = import("Greek.md", "Ελληνικά and Привет.\n").await;
+    assert_eq!(
+        notes(&imported),
+        ["imported_for_xelatex", "imported_font_tried"]
+    );
+    assert_eq!(settings("Greek")["engine"], "xelatex");
+    let main = fs::read_to_string(library.project_root("Greek").join("main.tex")).unwrap();
+    assert!(
+        main.contains("\\usepackage{fontspec}") && !main.contains("fontenc"),
+        "{main}"
+    );
+
+    let imported = import("Mixed.md", "שלום and 日本語.\n").await;
+    let said = [
+        "imported_for_lualatex",
+        "imported_font_tried",
+        "imported_font_needed",
+    ];
+    assert_eq!(notes(&imported), said);
+    assert_eq!(settings("Mixed")["engine"], "lualatex");
 }
 
 #[tokio::test]

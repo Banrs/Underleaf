@@ -82,6 +82,10 @@ texlocal_latex::messages! {
     not_a_zip(name, error) = "“{name}” can't be read as a zip ({error})";
     zip_too_large = "This zip unpacks to more than 1 GB, which is more than a project holds.";
     same_place = "Two of the files to import would take the same place.";
+    zip_changed(name) = "“{name}” has changed since it was compared, so nothing was brought in. Compare it again.";
+    no_zip_change(path) = "“{path}” isn’t among the changes the zip brings.";
+    zip_leads_out(path) = "“{path}” leads out of the project through a link, so nothing was brought in.";
+    zip_not_for_agents = "An agent can’t bring a zip’s changes into a project: the person using TeXLocal sees each file’s change and chooses which to take.";
     exists_already(name) = "“{name}” already exists";
     opened_not_duplicated = "A folder opened where it is can't be duplicated here. Copy the folder itself, then open the copy.";
     arxiv_shell_escape = "arXiv compiles without shell escape. Turn Shell Escape off for this project, check that it still compiles, then export again.";
@@ -162,11 +166,14 @@ texlocal_latex::messages! {
     download_mismatch(program) = "{program}'s download wasn't what GitHub says it is. Try again.";
     unpack_failed(program, output) = "{program} couldn't be unpacked:\n{output}";
     github_unreachable(program) = "GitHub, where {program} comes from, can't be reached. Check the internet connection, then try again.";
+    github_turned_away(program) = "GitHub, where {program} comes from, turned the request away, as it does for the rest of an hour once a network has asked it too often. Try again later.";
     download_stalled(program) = "{program}'s download stalled, and was stopped. Try again later.";
     download_failed(program, output) = "{program} couldn't be downloaded:\n{output}";
+    no_release_yet = "TeXLocal has no release yet, so there is no update to offer.";
+    update_check_failed(output) = "GitHub couldn’t be asked for TeXLocal’s latest release:\n{output}";
     no_tinytex_tlmgr = "TinyTeX's package manager, tlmgr, wasn't found.";
-    no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, which isn't installed. TeXLocal can install it.";
-    old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";
+    no_pandoc = "Importing this kind of file, and exporting to Word, need Pandoc 3.1.6 or later, which isn't installed. TeXLocal can install it.";
+    old_pandoc_installed(version) = "Importing this kind of file, and exporting to Word, need Pandoc 3.1.6 or later, and the one installed is {version}. TeXLocal can install a newer one for itself.";
     pandoc_timed_out = "Pandoc took over two minutes, and was stopped.";
     pandoc_failed(output) = "Pandoc couldn't convert it:\n{output}";
     not_a_document(name) = "“{name}” isn’t a kind of document Pandoc reads, so it can’t be imported.";
@@ -178,12 +185,16 @@ texlocal_latex::messages! {
     comments = "Comments";
     text_boxes = "Text boxes";
     imported_from(name) = "Imported from {name}";
+    imported_for_xelatex = "It has characters pdfLaTeX’s fonts lack, so the project compiles with XeLaTeX.";
+    imported_for_lualatex = "It has Hebrew or Arabic letters, which pdfLaTeX’s fonts lack, so the project compiles with LuaLaTeX, where babel puts them in their order.";
+    imported_font_tried(font) = "Latin Modern, the font it starts with, lacks some of its characters, so main.tex takes {font} where that font is installed. If the PDF misses characters, name a font that has them there.";
+    imported_font_needed = r"Latin Modern, the font it starts with, has no Chinese, Japanese or Korean characters. Name a font that has them with \setmainfont in main.tex.";
     not_a_library(name) = "“{name}” isn’t a library TeXLocal reads: export the references as BibTeX (.bib), RIS (.ris), EndNote XML (.xml) or CSL JSON (.json), then import that.";
     library_too_large(name) = "“{name}” is over 50 MB, more than a library of references holds.";
     no_references(name) = "“{name}” holds no references TeXLocal could read.";
     string_defined_otherwise(name) = "The library’s references use @string “{name}”, which the bibliography defines otherwise, so none were added. Rename one of them, then import again.";
     no_bbl = "The last build left no .bbl, so the copy has no bibliography for the journal to typeset. Compile the project, then export again.";
-    input_left(name) = r"“{name}” is left to be read in as it is written, so the copy doesn’t hold it: it isn’t a file of the project, \import brings it in from a folder of its own, or it reads itself in.";
+    input_left(name) = r"“{name}” is left to be read in as it is written, so the copy doesn’t hold it: it isn’t a file of the project, or it reads itself in.";
     no_latexdiff = "A PDF of what changed is made with latexdiff, which isn’t installed. It is TeX Live’s latexdiff package: install it, or run tlmgr install latexdiff.";
     version_without_main(path) = "That version has no “{path}”, the main file.";
     latexdiff_timed_out = "latexdiff took over five minutes, and was stopped.";
@@ -193,6 +204,7 @@ texlocal_latex::messages! {
     no_git = "Git isn’t installed. On a Mac it comes with Xcode’s command line tools: run xcode-select --install in Terminal, then try again.";
     no_repository = "The project isn’t in a Git repository.";
     git_runs_a_program(key) = "This repository’s own settings set “{key}”, which names a program for Git to run. TeXLocal doesn’t run a repository’s programs, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
+    git_changes_connection(key) = "This repository’s own settings set “{key}”, which changes how Git connects: by which transport, through which machine, or how it checks the server that answers. TeXLocal takes that only from your own settings, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
     git_not_for_agents = "An agent has its own shell and Git, so TeXLocal’s Git is only for the person using it.";
     git_timed_out = "Git took over five minutes, and was stopped.";
     git_failed(output) = "Git couldn’t do it:\n{output}";
@@ -204,6 +216,10 @@ texlocal_latex::messages! {
     no_upstream = "This branch has no upstream to push to, and TeXLocal sets one only when the repository has exactly one remote. Push it once with git push -u in Terminal.";
     push_rejected = "The remote has commits this copy doesn’t. Pull first, then push again.";
     not_a_git_url(url) = "“{url}” isn’t a URL Git can clone.";
+
+    tagging_no_main = "Tagging is set in the main file, and this project has none.";
+    latex_too_old_to_tag(release, needed) = r"This LaTeX is the release of {release}. \DocumentMetadata takes tagging=on from the release of {needed}: an older LaTeX reports the key as unknown and leaves the PDF untagged. Update TeX to tag this document.";
+    engine_cant_tag = "LaTeX’s tagging runs on pdfLaTeX and LuaLaTeX, and this project builds with XeLaTeX. Choose one of those two as the project’s engine to tag its PDF.";
 
     live_unpatched = "This TeXpresso doesn't have Underleaf's patch, or has an older one. Choose Automatic in Settings › Live Preview to use TeXLocal's own.";
     live_no_main = "The main file does not exist.";

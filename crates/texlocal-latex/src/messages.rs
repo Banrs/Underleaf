@@ -51,6 +51,8 @@ crate::messages! {
     table_multirow = r"\multirow joins cells across rows, which the grid can't show, so this table stays as source.";
     table_rows_made(command) = r"\{command} makes or marks rows the grid can't see, so this table stays as source.";
     table_unbalanced = "A brace or environment in this table isn't closed inside it, so the grid can't tell where its cells end.";
+    table_cell_ends_row = r"A \\ or \tabularnewline outside braces ends the row, so this text can't go in one cell.";
+    table_cell_unbalanced = "This text opens a brace, maths or an environment it doesn't close, closes one it didn't open, or ends in a command that reads on past it, so it can't go in one cell.";
 
     same_work(key, kept, line, file) = "“{key}” is the same work as “{kept}”, on line {line} of {file}.";
     missing_fields(kind, key, fields) = "The @{kind} “{key}” has no {fields}.";
@@ -66,8 +68,12 @@ crate::messages! {
     pdf_author = "pdfauthor puts the authors’ names in the PDF’s properties, which reviewers can see.";
     home_folder(path) = "{path} names a home folder, whose name is usually its owner’s.";
 
+    no_documentclass = r"Tagging is turned on in a line above \documentclass, and the main file has no \documentclass.";
+    metadata_unread = r"The main file’s \DocumentMetadata is never closed, so it was left as it is.";
+    tagging_by_own_keys = r"The main file’s \DocumentMetadata sets tagging with testphase or tagging-setup, so it was left as it is. Change those keys in the file.";
+
     unreadable_tree(error) = "Pandoc’s reading of the document couldn’t be understood: {error}";
-    old_pandoc(version) = "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version {version}.";
+    old_pandoc(version) = "Importing needs Pandoc 3.1.6 or later, and this Pandoc gave its document tree as version {version}.";
     raw(format) = "Raw {format}";
     merged_cells = "Merged table cells";
     citation_notes = "Page numbers and notes in citations";

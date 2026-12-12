@@ -80,7 +80,7 @@
       },
       {
         "name": "new_project",
-        "description": "Makes a project in TeXLocal's library from a template and opens it.",
+        "description": "Makes a project in TeXLocal's library from a template and opens it. A template is a document to start from: `blank`, `article`, `report` or `thesis`; slides, `presentation` or the same in another theme as `presentation_plain`, `presentation_berlin` or `presentation_berkeley`; `poster`, `cv` or `letter`; a paper in a publisher's class, `ieee`, `acm`, `springer` (LNCS), `elsevier` or `apa`; or `tour`, a first project that teaches by being edited. Each builds as it is made where the person's TeX has its class, and `compile` names a class that is missing.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -113,9 +113,74 @@
                       "const": "report"
                     },
                     {
-                      "description": "Beamer slides.",
+                      "description": "Beamer slides in the Madrid theme.",
                       "type": "string",
                       "const": "presentation"
+                    },
+                    {
+                      "description": "Widescreen Beamer slides in Beamer's default theme, with a list, steps, a figure, a table and maths.",
+                      "type": "string",
+                      "const": "presentation_plain"
+                    },
+                    {
+                      "description": "The same slides in the Berlin theme, which shows the sections along the top.",
+                      "type": "string",
+                      "const": "presentation_berlin"
+                    },
+                    {
+                      "description": "The same slides in the Berkeley theme, which lists the sections down the side.",
+                      "type": "string",
+                      "const": "presentation_berkeley"
+                    },
+                    {
+                      "description": "An A0 portrait poster in two columns of blocks, in the `tikzposter` class.",
+                      "type": "string",
+                      "const": "poster"
+                    },
+                    {
+                      "description": "A thesis in the `report` class: a title page, front matter, a file to a chapter, an appendix and a\nbibliography.",
+                      "type": "string",
+                      "const": "thesis"
+                    },
+                    {
+                      "description": "A one-page CV in the `article` class.",
+                      "type": "string",
+                      "const": "cv"
+                    },
+                    {
+                      "description": "A letter in the `letter` class.",
+                      "type": "string",
+                      "const": "letter"
+                    },
+                    {
+                      "description": "A two-column conference paper in the `IEEEtran` class.",
+                      "type": "string",
+                      "const": "ieee"
+                    },
+                    {
+                      "description": "A conference paper in the `acmart` class, in its `sigconf` format.",
+                      "type": "string",
+                      "const": "acm"
+                    },
+                    {
+                      "description": "A paper for Springer's Lecture Notes in Computer Science, in the `llncs` class.",
+                      "type": "string",
+                      "const": "springer"
+                    },
+                    {
+                      "description": "A journal manuscript in the `elsarticle` class.",
+                      "type": "string",
+                      "const": "elsevier"
+                    },
+                    {
+                      "description": "A manuscript in APA 7 style in the `apa7` class, with its reference list made by biber.",
+                      "type": "string",
+                      "const": "apa"
+                    },
+                    {
+                      "description": "A first project for a person new to LaTeX or to TeXLocal, which teaches by being edited.",
+                      "type": "string",
+                      "const": "tour"
                     }
                   ]
                 },
@@ -149,7 +214,7 @@
       },
       {
         "name": "import_document",
-        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. Needs Pandoc 3 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
+        "description": "Makes a project in TeXLocal's library from a document in a format Pandoc reads, such as Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown or a Jupyter notebook, and opens it. Its text becomes `main.tex`, its images go to `figures`, and the citations Zotero, Mendeley or EndNote left in it go to `references.bib`. The answer lists what the conversion left out, such as comments and tracked changes; read `main.tex` and compile to check the rest. A document with characters pdfLaTeX's fonts lack compiles with XeLaTeX or LuaLaTeX, and the answer's `notes` say so and which of them still need a font named in `main.tex`. Needs Pandoc 3.1.6 or later, which the person using TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -173,7 +238,7 @@
       },
       {
         "name": "project",
-        "description": "Describes a project: its main file, engine and settings, its files, its PDF, how its last build went, and which files are open in the editor with unsaved edits.",
+        "description": "Describes a project: its main file, engine and settings, its files, its word count and its PDF's page count, each against the limit the project sets with what is over, how its last build went, and which files are open in the editor with unsaved edits.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -476,7 +541,7 @@
       },
       {
         "name": "outline",
-        "description": "Gives the document's parts, chapters and sections in order, with where each is, and its word count.",
+        "description": "Gives the document's parts, chapters and sections in order, with where each is, and its word count, against the project's word limit when it has one. The count is of the text a reader sees: running text, headings, captions, footnotes, the abstract and table cells, through the files the main file inputs. Commands, maths, comments, verbatim text, labels, citation keys, file names and the bibliography are left out, so it can differ from a journal's own count.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -628,6 +693,44 @@
         },
         "annotations": {
           "title": "Resolve a comment",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "comment_as_todo",
+        "description": "Turns the thread at `line` into notes the PDF shows in its margin: a `\\todo{…}` of the `todonotes` package for each of its entries, with its author, in place of the thread's lines. When the document doesn't load `todonotes`, `\\usepackage{todonotes}` is added to its preamble in the same change, so it still compiles. Do it only when the person asked to see a comment in the PDF.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path",
+            "line"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The LaTeX file, relative to the project's folder.",
+              "type": "string"
+            },
+            "line": {
+              "description": "A line of the thread, from 1, as `comments` gives it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Show a comment in the PDF",
           "readOnlyHint": false,
           "destructiveHint": true,
           "openWorldHint": false
@@ -1162,7 +1265,7 @@
       },
       {
         "name": "import_references",
-        "description": "Adds the references of another reference manager's library to the project's bibliography: a BibTeX file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs Pandoc 3 or later. Entries the bibliography has already, by DOI or by title and year, are left out, and a key it uses already gets a letter added. The answer gives the keys to cite the new entries by.",
+        "description": "Adds the references of another reference manager's library to the project's bibliography: a BibTeX file as it is, and a RIS file, an EndNote XML library or CSL JSON as Pandoc converts them, which needs Pandoc 3.1.6 or later. Entries the bibliography has already, by DOI, by title and year, or by their fields when they have neither, are left out, and a key it uses already, in any case, gets a letter added. The answer gives the keys to cite the new entries by.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -1441,7 +1544,7 @@
       },
       {
         "name": "settings",
-        "description": "Changes the project's settings: its main file, its engine, and whether a build stops at its first error. Give only what changes. Shell escape, which lets TeX run programs, is for the person to turn on in TeXLocal, not for an agent.",
+        "description": "Changes the project's settings: its main file, its engine, whether a build stops at its first error, and its word limit and page limit, which `project` and `outline` show the counts against. Give only what changes; 0 takes a limit off. Shell escape, which lets TeX run programs, is for the person to turn on in TeXLocal, not for an agent.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -1480,11 +1583,84 @@
                 "boolean",
                 "null"
               ]
+            },
+            "word_limit": {
+              "description": "The most words the document may have, counted as `outline` counts them. 0 takes the limit off.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "page_limit": {
+              "description": "The most pages the built PDF may have. 0 takes the limit off.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
             }
           }
         },
         "annotations": {
           "title": "Project settings",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "tagging",
+        "description": "Says whether the main file asks LaTeX to tag the PDF, as an accessible PDF needs, and what tagging doesn't cover: a LaTeX too old for it or an engine it doesn't run on, the packages the document loads that the LaTeX Project's tagging-status list says don't work with tagging, and each graphic with no alternative text, by file and line. TeXLocal reports these and repairs none: give a graphic `alt={…}` in its options, or `artifact` if it is decoration.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Tagged PDF report",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "set_tagging",
+        "description": "Turns LaTeX's own PDF tagging on or off in the main file. On writes `\\DocumentMetadata{tagging=on}` on a line above `\\documentclass`, or adds the key to the `\\DocumentMetadata` the file has; off takes the key out again, and the line when the key was all it held. Needs LaTeX 2025-06-01 or later, with pdfLaTeX or LuaLaTeX. Refused when the file sets tagging with its own `testphase` or `tagging-setup` keys, which are left as they are. Compile afterwards, and read `tagging` for what tagging doesn't cover.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "on"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "True to have LaTeX tag the PDF, false to take that back.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Turn tagging on or off",
           "readOnlyHint": false,
           "destructiveHint": false,
           "idempotentHint": true,
@@ -1849,7 +2025,7 @@
       },
       {
         "name": "export_docx",
-        "description": "Saves the open documents, then converts the project to a new Word file through Pandoc, with its citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs Pandoc 3 or later, which the person using TeXLocal can install from it.",
+        "description": "Saves the open documents, then converts the project to a new Word file through Pandoc, with its citations and bibliography resolved, for someone who wants a `.docx`. It isn't for round trips: custom macros, TikZ and fine layout don't survive, and the answer lists what Pandoc said didn't convert. Needs Pandoc 3.1.6 or later, which the person using TeXLocal can install from it.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -1880,7 +2056,7 @@
       },
       {
         "name": "export_submission",
-        "description": "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main file with what it inputs and includes written into it and its comments taken out, the last build's `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written either way.",
+        "description": "Saves the open documents, then writes a copy of the project for a journal to a new zip file: the main file with what it inputs and includes written into it and its comments taken out, the last build's `.bbl` beside it, and only the figures, bibliographies, classes and packages it uses. Compile first, so that the `.bbl` is current. With `anonymous`, the answer also lists by file and line what gives the authors away, such as their names, affiliations, acknowledgements and `pdfauthor`; the zip is written either way. A finding in the `.bbl` names the zip's file, which the build writes from the bibliography.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [

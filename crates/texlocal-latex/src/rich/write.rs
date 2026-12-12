@@ -1,7 +1,10 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
+pub use super::glyphs::Script;
+use super::glyphs::{in_pdflatex, lacking};
 use super::{Block, Document, Inline};
 use crate::syntax::INDENT;
+use crate::syntax::catalog::CATALOG;
 use crate::syntax::table::tabular;
 
 pub struct Options {
@@ -26,26 +29,99 @@ struct Uses {
     citations: Cell<bool>,
 }
 
+#[derive(Default)]
 struct Writer {
     booktabs: bool,
     uses: Uses,
+    /// Whether what is written goes in a command's argument, where verbatim text can't.
+    argument: Cell<bool>,
+    /// Whether footnotes are left out of what is written, as for the short form of a heading or caption.
+    unnoted: Cell<bool>,
+    /// The texts of the footnotes in the table or float being written, which can hold only their marks.
+    marked: RefCell<Option<Vec<String>>>,
+}
+
+impl Writer {
+    /// What `write` writes where a footnote can only be marked, then a line for each mark's text. The marks are
+    /// numbered from the footnote counter, which they leave alone, as LaTeX may typeset a caption twice.
+    fn marking(&self, write: impl FnOnce() -> String) -> String {
+        let around = self.marked.replace(Some(Vec::new()));
+        let mut written = write();
+        for text in self.marked.replace(around).unwrap_or_default() {
+            written.push_str(&format!(
+                "\n\\stepcounter{{footnote}}\\footnotetext{{{text}}}"
+            ));
+        }
+        written
+    }
+
+    fn footnote(&self, blocks: &[Block]) -> String {
+        if self.unnoted.get() {
+            return String::new();
+        }
+        let (around, argument) = (self.marked.take(), self.argument.replace(true));
+        let text = self::blocks(blocks, self);
+        self.argument.set(argument);
+        let Some(mut marked) = around else {
+            return format!("\\footnote{{{text}}}");
+        };
+        marked.push(text);
+        let mark = format!(
+            "\\footnotemark[\\numexpr\\value{{footnote}}+{}\\relax]",
+            marked.len()
+        );
+        self.marked.replace(Some(marked));
+        mark
+    }
+
+    /// What `write` writes for the contents and running heads, which can't hold a footnote.
+    fn short(&self, write: impl FnOnce() -> String) -> String {
+        let unnoted = self.unnoted.replace(true);
+        let written = write();
+        self.unnoted.set(unnoted);
+        written
+    }
 }
 
 /// Blocks as LaTeX, a blank line between each.
 pub fn latex(blocks: &[Block], options: &Options) -> String {
     let writer = Writer {
         booktabs: options.booktabs,
-        uses: Uses::default(),
+        ..Writer::default()
     };
     self::blocks(blocks, &writer)
 }
 
+/// The engine a main file is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Pdflatex,
+    Xelatex,
+    Lualatex,
+}
+
+pub struct MainFile {
+    pub text: String,
+    pub engine: Engine,
+    /// What its characters that Latin Modern has no glyph for are part of, each once. Latin Modern is the font
+    /// XeLaTeX and LuaLaTeX start with.
+    pub lacking: Vec<Script>,
+}
+
+/// The font a main file takes where it is installed, for what Latin Modern lacks. It has Greek, Cyrillic, Hebrew
+/// and Arabic letters and many symbols, and no Chinese, Japanese or Korean characters.
+pub const FALLBACK_FONT: &str = "FreeSerif";
+
 /// A document as a main file: the packages it uses, its title, its abstract and its body, and when it cites and
 /// `bibliography` is so, the bibliography in `references.bib`.
-pub fn document(document: &Document, bibliography: bool) -> String {
+///
+/// It is written for pdfLaTeX while pdfLaTeX's fonts have every character in it. Otherwise it is written for
+/// XeLaTeX, or for LuaLaTeX when it has Hebrew or Arabic letters, which babel puts in their order there: it loads
+/// `fontspec`, breaks lines of Chinese, Japanese and Korean, and takes `FALLBACK_FONT` where that is installed.
+pub fn document(document: &Document, bibliography: bool) -> MainFile {
     let writer = Writer {
         booktabs: true,
-        uses: Uses::default(),
+        ..Writer::default()
     };
     let w = &writer;
     let mut front = Vec::new();
@@ -69,8 +145,20 @@ pub fn document(document: &Document, bibliography: bool) -> String {
     if bibliography && w.uses.citations.get() {
         body.push("\\bibliographystyle{plain}\n\\bibliography{references}".to_owned());
     }
+    let written = || front.iter().chain(&body).flat_map(|part| part.chars());
+    let mut scripts: Vec<Script> = Vec::new();
+    let mut engine = Engine::Pdflatex;
+    if !written().all(in_pdflatex) {
+        scripts = written().filter_map(lacking).collect();
+        scripts.sort();
+        scripts.dedup();
+        let leftward = |script: &Script| matches!(script, Script::Hebrew | Script::Arabic);
+        engine = match scripts.iter().any(leftward) {
+            true => Engine::Lualatex,
+            false => Engine::Xelatex,
+        };
+    }
     let packages = [
-        (true, "[T1]{fontenc}"),
         (w.uses.maths.get(), "{amsmath, amssymb}"),
         (w.uses.graphics.get(), "{graphicx}"),
         (w.uses.tables.get(), "{booktabs}"),
@@ -78,6 +166,7 @@ pub fn document(document: &Document, bibliography: bool) -> String {
     ];
     let packages = packages.iter().filter(|(used, _)| *used);
     let mut preamble = vec!["\\documentclass{article}".to_owned()];
+    preamble.extend(fonts(engine, &scripts));
     preamble.extend(packages.map(|(_, package)| format!("\\usepackage{package}")));
     let mut parts = vec![preamble.join("\n")];
     if !front.is_empty() {
@@ -86,7 +175,59 @@ pub fn document(document: &Document, bibliography: bool) -> String {
     parts.push("\\begin{document}".to_owned());
     parts.extend(body.into_iter().filter(|part| !part.is_empty()));
     parts.push("\\end{document}\n".to_owned());
-    parts.join("\n\n")
+    MainFile {
+        text: parts.join("\n\n"),
+        engine,
+        lacking: scripts,
+    }
+}
+
+/// The preamble's lines that set up the engine's fonts for a text that lacks glyphs for `scripts` in Latin Modern.
+fn fonts(engine: Engine, scripts: &[Script]) -> Vec<String> {
+    if engine == Engine::Pdflatex {
+        return vec!["\\usepackage[T1]{fontenc}".to_owned()];
+    }
+    let has = |script: Script| scripts.contains(&script);
+    let mut lines = vec!["\\usepackage{fontspec}".to_owned()];
+    // The language whose rules break lines of text written without spaces: Japanese when there is kana, as it
+    // is written with Chinese characters too.
+    let unspaced = [
+        (Script::Kana, "ja", "japanese"),
+        (Script::Hangul, "ko", "korean"),
+        (Script::Han, "zh", "chinese"),
+    ];
+    let unspaced = unspaced.iter().find(|(script, ..)| has(*script));
+    if engine == Engine::Lualatex {
+        // babel orders text written from right to left among the rest, and changes language at its letters.
+        lines.push("\\usepackage[bidi=basic]{babel}".to_owned());
+        let named = [(Script::Hebrew, "hebrew"), (Script::Arabic, "arabic")];
+        let named = named.iter().filter(|(script, _)| has(*script));
+        let languages = named.map(|(_, name)| *name);
+        for language in languages.chain(unspaced.map(|(.., name)| *name)) {
+            lines.push(format!(
+                "\\babelprovide[import, onchar=ids fonts]{{{language}}}"
+            ));
+        }
+    } else if let Some((_, locale, _)) = unspaced {
+        lines.push(format!("\\XeTeXlinebreaklocale \"{locale}\""));
+        lines.push("\\XeTeXlinebreakskip = 0pt plus 1pt".to_owned());
+    }
+    let spaced = |script: &Script| !matches!(script, Script::Han | Script::Kana | Script::Hangul);
+    if scripts.iter().any(spaced) {
+        lines.push(
+            "% Latin Modern lacks some of this text's characters: name a font that has them."
+                .to_owned(),
+        );
+        lines.push(format!(
+            "\\IfFontExistsTF{{{FALLBACK_FONT}}}{{\\setmainfont{{{FALLBACK_FONT}}}}}{{%\n  \\IfFontExistsTF{{{FALLBACK_FONT}.otf}}{{\\setmainfont{{{FALLBACK_FONT}.otf}}}}{{}}}}"
+        ));
+    } else if !scripts.is_empty() {
+        lines.push(
+            "% Latin Modern lacks this text's characters: name a font that has them.".to_owned(),
+        );
+        lines.push("% \\setmainfont{}".to_owned());
+    }
+    lines
 }
 
 fn blocks(blocks: &[Block], w: &Writer) -> String {
@@ -98,7 +239,7 @@ fn block(block: &Block, w: &Writer) -> String {
     match block {
         Block::Heading { level, inlines } => {
             let command = HEADINGS[(*level).clamp(1, 5) as usize - 1];
-            format!("\\{command}{{{}}}", self::inlines(inlines, w))
+            titled(command, inlines, w)
         }
         Block::Paragraph(inlines) => self::inlines(inlines, w).trim_matches('\n').to_owned(),
         Block::List { ordered, items } => {
@@ -107,32 +248,88 @@ fn block(block: &Block, w: &Writer) -> String {
             environment(name, &items.collect::<Vec<_>>().join("\n"))
         }
         Block::Quote(blocks) => environment("quote", &self::blocks(blocks, w)),
-        Block::Code(code) => format!("\\begin{{verbatim}}\n{code}\n\\end{{verbatim}}"),
-        Block::Table(table) => {
+        Block::Code(code) if w.argument.get() => typed(code),
+        Block::Code(code) => verbatim(code),
+        Block::Table(table) => w.marking(|| {
             w.uses.tables.set(w.booktabs);
+            let caption = titled("caption", &table.caption, w);
             let cells = |row: &Vec<Vec<Inline>>| row.iter().map(|cell| inlines(cell, w)).collect();
             let rows: Vec<_> = table.rows.iter().map(cells).collect();
             let tabular = tabular(&rows, table.header, w.booktabs);
             if table.caption.is_empty() {
                 return tabular;
             }
-            let caption = format!("\\caption{{{}}}", inlines(&table.caption, w));
             environment("table", &format!("\\centering\n{caption}\n{tabular}"))
-        }
+        }),
         Block::Math(tex) => display(tex, w),
-        Block::Image { path, caption } => {
+        Block::Image { path, caption } => w.marking(|| {
             w.uses.graphics.set(true);
             let mut lines = vec![
                 "\\centering".to_owned(),
                 format!("\\includegraphics{{{path}}}"),
             ];
             if !caption.is_empty() {
-                lines.push(format!("\\caption{{{}}}", inlines(caption, w)));
+                lines.push(titled("caption", caption, w));
             }
             environment("figure", &lines.join("\n"))
-        }
+        }),
         Block::Raw(tex) => tex.clone(),
     }
+}
+
+/// A heading or caption. One with a footnote gives its short form too, without it, as the footnote can't go where
+/// that form does: the contents, a list of figures or a running head.
+fn titled(command: &str, inlines: &[Inline], w: &Writer) -> String {
+    let title = self::inlines(inlines, w);
+    let short = w.short(|| self::inlines(inlines, w));
+    if short == title {
+        format!("\\{command}{{{title}}}")
+    } else {
+        format!("\\{command}[{{{short}}}]{{{title}}}")
+    }
+}
+
+const VERBATIM_END: &str = "\\end{verbatim}";
+
+/// Code as verbatim text. A line holding `\end{verbatim}` would end that text where it stands, so it is set with
+/// `\verb` between two runs of the rest.
+fn verbatim(code: &str) -> String {
+    let lines: Vec<&str> = code.split('\n').collect();
+    let ends = |line: &&str| line.contains(VERBATIM_END);
+    let runs = lines.chunk_by(|a, b| !ends(a) && !ends(b));
+    let written = runs.map(|run| match run {
+        [line] if ends(line) => {
+            let pieces = line.split('|').map(|piece| match piece {
+                "" => String::new(),
+                piece => format!("\\verb|{piece}|"),
+            });
+            let line = pieces.collect::<Vec<_>>().join("\\verb+|+");
+            format!("\\noindent{line}\\par")
+        }
+        run => format!("\\begin{{verbatim}}\n{}\n{VERBATIM_END}", run.join("\n")),
+    });
+    written.collect::<Vec<_>>().join("\n")
+}
+
+/// Code as lines of typewriter text, for a command's argument, where verbatim text can't go.
+fn typed(code: &str) -> String {
+    let lines = code.split('\n').map(|line| {
+        let text = match line {
+            "" => String::new(),
+            line => format!(
+                "\\texttt{{{}}}",
+                escaped(&line.replace([' ', '\t'], "\u{a0}"))
+            ),
+        };
+        // TeX drops the spaces a line starts with after `\\`, and a line with nothing on it is underfull.
+        let held = if line.is_empty() || line.starts_with([' ', '\t']) {
+            "\\mbox{}"
+        } else {
+            ""
+        };
+        format!("{held}{text}")
+    });
+    format!("\\noindent{}", lines.collect::<Vec<_>>().join("\\\\\n"))
 }
 
 /// An item's paragraphs a blank line apart, a list inside it on the next line.
@@ -145,7 +342,9 @@ fn item(blocks: &[Block], w: &Writer) -> String {
         }
         item.push_str(&self::block(block, w));
     }
-    format!("\\item {}", hanging(&item, INDENT))
+    // `\item` would take a `[` after it as the start of its label.
+    let gap = if item.starts_with('[') { "{} " } else { " " };
+    format!("\\item{gap}{}", hanging(&item, INDENT))
 }
 
 fn environment(name: &str, body: &str) -> String {
@@ -158,10 +357,21 @@ fn display(tex: &str, w: &Writer) -> String {
     format!("\\[\n{INDENT}{}\n\\]", hanging(tex.trim(), INDENT))
 }
 
-/// `text` with `indent` before every line after its first, blank lines left empty.
+/// `text` with `indent` before every line after its first, blank lines left empty. Lines of verbatim text, and the
+/// line that ends it, are left as they are, since spaces before them would be set as part of that text.
 pub(crate) fn hanging(text: &str, indent: &str) -> String {
+    let mut literal: Option<String> = None;
     let lines = text.split('\n').enumerate().map(|(index, line)| {
-        if index == 0 || line.is_empty() {
+        let kept = index == 0 || line.is_empty() || literal.is_some();
+        let (from, end) = match literal.take() {
+            Some(end) => (0, Some(end)),
+            None => match verbatim_begun(line) {
+                Some((name, after)) => (after, Some(format!("\\end{{{name}}}"))),
+                None => (0, None),
+            },
+        };
+        literal = end.filter(|end| !line[from..].contains(end.as_str()));
+        if kept {
             line.to_owned()
         } else {
             format!("{indent}{line}")
@@ -170,11 +380,30 @@ pub(crate) fn hanging(text: &str, indent: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// The verbatim environment a line begins, and where in the line its text starts.
+fn verbatim_begun(line: &str) -> Option<(&str, usize)> {
+    let begins = line.match_indices("\\begin{").filter_map(|(at, begin)| {
+        let name = at + begin.len();
+        let length = line[name..].find('}')?;
+        Some((&line[name..name + length], name + length + 1))
+    });
+    let mut verbatim = begins.filter(|(name, _)| CATALOG.verbatim_environments.contains(*name));
+    verbatim.next()
+}
+
+const LINE_BREAK: &str = "\\\\\n";
+
 fn inlines(inlines: &[Inline], w: &Writer) -> String {
-    inlines
-        .iter()
-        .map(|inline| self::inline(inline, w))
-        .collect()
+    let mut written = String::new();
+    for inline in inlines {
+        let next = self::inline(inline, w);
+        // `\\` would take a `*` or a `[` after it, even on the next line, as its own.
+        if written.ends_with(LINE_BREAK) && next.trim_start().starts_with(['*', '[']) {
+            written.insert_str(written.len() - 1, "{}");
+        }
+        written.push_str(&next);
+    }
+    written
 }
 
 fn inline(inline: &Inline, w: &Writer) -> String {
@@ -194,13 +423,13 @@ fn inline(inline: &Inline, w: &Writer) -> String {
                 _ => command(&format!("href{{{}}}", escaped_url(url)), inlines),
             }
         }
-        Inline::Footnote(blocks) => format!("\\footnote{{{}}}", self::blocks(blocks, w)),
+        Inline::Footnote(blocks) => w.footnote(blocks),
         Inline::Math(tex) => {
             w.uses.maths.set(true);
             format!("${tex}$")
         }
         Inline::DisplayMath(tex) => format!("\n{}\n", display(tex, w)),
-        Inline::LineBreak => "\\\\\n".to_owned(),
+        Inline::LineBreak => LINE_BREAK.to_owned(),
         Inline::Cite(keys) => {
             w.uses.citations.set(true);
             format!("\\cite{{{}}}", keys.join(","))
@@ -222,6 +451,13 @@ pub(crate) fn escaped(text: &str) -> String {
             '^' => escaped.push_str("\\textasciicircum{}"),
             '\\' => escaped.push_str("\\textbackslash{}"),
             '\u{a0}' => escaped.push('~'),
+            // Spaces and breaks no font has a glyph for, as the commands that make them.
+            '\u{ad}' => escaped.push_str("\\-"),
+            '\u{2002}' => escaped.push_str("\\enspace{}"),
+            '\u{2003}' => escaped.push_str("\\quad{}"),
+            '\u{2009}' | '\u{202f}' => escaped.push_str("\\,"),
+            '\u{200b}' => escaped.push_str("\\hspace{0pt}"),
+            '\u{feff}' => {}
             c => escaped.push(c),
         }
     }

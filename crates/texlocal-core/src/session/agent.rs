@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError};
 use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::logparse::Fix;
-use texlocal_latex::project::{self, Indexed};
+use texlocal_latex::project::{self, Indexed, Limit};
 use texlocal_latex::syntax::SymbolKind;
 use texlocal_latex::{is_text, utf16};
 
@@ -29,6 +29,10 @@ pub(crate) struct Summary {
     root: String,
     settings: ProjectSettings,
     files: Vec<String>,
+    // The words of the document the main file makes, as the outline counts them, once the project's files are read.
+    words: Option<usize>,
+    // The project's word limit beside `words`.
+    word_limit: Option<Limit>,
     // The PDF the last build made, as a full path.
     pdf: Option<String>,
     build: BuildSummary,
@@ -45,6 +49,10 @@ pub(crate) struct BuildSummary {
     // Whether the sources changed after the last build began.
     pub outdated: bool,
     pub last: Option<LastBuild>,
+    // The pages of the PDF the last build made, as the engine's log counts them.
+    pub pages: Option<u32>,
+    // The project's page limit beside `pages`, when a limit is set and the pages are known.
+    pub page_limit: Option<Limit>,
 }
 
 #[derive(Clone, Serialize, JsonSchema)]
@@ -139,9 +147,12 @@ pub(crate) enum AgentIssueFrom {
 }
 
 #[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct HeadingList {
     // The words of the document the main file makes.
     words: usize,
+    // The project's word limit beside `words`.
+    word_limit: Option<Limit>,
     headings: Vec<HeadingAt>,
 }
 
@@ -172,13 +183,27 @@ impl Actor {
             });
             ShownFile { path, line }
         });
+        let scan = Arc::clone(
+            &self
+                .tree
+                .scan
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let main = self.tree.main.as_deref();
+        let words = main
+            .filter(|main| scan.facts.contains_key(*main))
+            .map(|main| project::words(&scan, main));
+        let limit = self.core.limits.words;
         Summary {
             name: self.core.project.name(),
             root: self.core.project.root.to_string_lossy().into_owned(),
             settings: settings::shown(&self.core.project, self.tree.main.clone()),
             files,
+            words,
+            word_limit: words.and_then(|words| Some(Limit::of(limit?, words))),
             pdf: self.core.pdf.built.clone(),
-            build: self.builds.summary(),
+            build: self.builds.summary(&self.core),
             documents: documents.collect(),
             shown,
         }
@@ -272,7 +297,7 @@ impl Actor {
             return;
         }
         for reply in std::mem::take(&mut self.builds.waiting) {
-            reply.send(Ok(self.builds.issues()));
+            reply.send(Ok(self.builds.issues(&self.core)));
         }
     }
 }
@@ -289,11 +314,11 @@ impl Tree {
         });
     }
 
-    pub fn headings(&self, reply: Pending<HeadingList>) {
+    pub fn headings(&self, word_limit: Option<u32>, reply: Pending<HeadingList>) {
         let scan = Arc::clone(&self.scan.read().unwrap_or_else(PoisonError::into_inner));
         let main = self.main.clone();
         reply.spawn(move || {
-            let analysis = project::analyze(&scan, main.as_deref(), None);
+            let analysis = project::analyze(&scan, main.as_deref(), None).against(word_limit);
             let headings = analysis.outline.iter().map(|heading| HeadingAt {
                 depth: heading.depth(),
                 level: heading.level,
@@ -303,6 +328,7 @@ impl Tree {
             });
             Ok(HeadingList {
                 words: analysis.words(),
+                word_limit: analysis.word_limit(),
                 headings: headings.collect(),
             })
         });

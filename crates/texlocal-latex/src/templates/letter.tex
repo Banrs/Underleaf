@@ -1,0 +1,30 @@
+\documentclass[11pt]{letter}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+
+% Your address, printed at the top with the date. Two backslashes start a new line.
+\address{Your Name \\ Street and Number \\ Postcode and City}
+\signature{Your Name}
+\date{\today}
+
+\begin{document}
+
+% Who the letter is to.
+\begin{letter}{Recipient's Name \\ Their Organisation \\ Street and Number \\ Postcode and City}
+
+\opening{Dear Recipient's Name,}
+
+Say in the first paragraph why you are writing.
+
+A blank line starts a new paragraph. Say what you want the reader to know or to do, and keep it to a page.
+
+\closing{Yours sincerely,}
+
+% What comes with the letter, and who else gets a copy. Remove a line you don't need.
+\encl{Curriculum vitae}
+\cc{Another Reader}
+
+\end{letter}
+
+\end{document}

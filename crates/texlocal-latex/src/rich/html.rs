@@ -33,7 +33,16 @@ const VOID: [&str; 14] = [
 /// How deep elements may nest; one deeper is read as closed, so reading and dropping the tree can't exhaust the stack.
 const DEPTH: usize = 128;
 
-const DROPPED: [&str; 6] = ["head", "style", "script", "title", "o:p", "annotation"];
+const DROPPED: [&str; 8] = [
+    "head",
+    "style",
+    "script",
+    "title",
+    "o:p",
+    "annotation",
+    "template",
+    "noscript",
+];
 
 /// Word's `<![if !supportLists]>` block, read as an element, which holds a list paragraph's marker.
 const MARKER: &str = "[if !supportlists]";
@@ -135,13 +144,25 @@ impl Tree {
         }
     }
 
+    /// Opens an element, or adds it as closed when it closes itself or is as deep as elements may nest.
+    fn start(&mut self, element: Element, closed: bool) {
+        if closed || self.open.len() >= DEPTH {
+            self.top().children.push(Node::Element(element));
+        } else {
+            self.open.push(element);
+        }
+    }
+
     /// Word's conditional comments: the content of `[if !supportLists]` is a list marker.
     fn conditional(&mut self, comment: &str) {
         match comment.trim().to_ascii_lowercase().as_str() {
-            MARKER => self.open.push(Element {
-                name: MARKER.to_owned(),
-                ..Element::default()
-            }),
+            MARKER => {
+                let marker = Element {
+                    name: MARKER.to_owned(),
+                    ..Element::default()
+                };
+                self.start(marker, false);
+            }
             "[endif]" => self.close(MARKER),
             _ => {}
         }
@@ -175,13 +196,12 @@ fn parse(html: &str) -> Element {
             rest = after;
             if matches!(element.name.as_str(), "script" | "style") {
                 let end = format!("</{}", element.name);
-                rest = &rest[rest.to_ascii_lowercase().find(&end).unwrap_or(rest.len())..];
+                let ends = |tag: &[u8]| tag.eq_ignore_ascii_case(end.as_bytes());
+                let mut tags = rest.as_bytes().windows(end.len());
+                rest = &rest[tags.position(ends).unwrap_or(rest.len())..];
             }
-            if closed || VOID.contains(&element.name.as_str()) || tree.open.len() >= DEPTH {
-                tree.top().children.push(Node::Element(element));
-            } else {
-                tree.open.push(element);
-            }
+            let closed = closed || VOID.contains(&element.name.as_str());
+            tree.start(element, closed);
         } else {
             tree.text("<");
             rest = &rest[1..];
@@ -491,9 +511,19 @@ impl Reader {
     }
 }
 
+/// Whether the page an element is from doesn't show it.
 fn hidden(element: &Element) -> bool {
+    let unshown = |(property, value): (String, String)| {
+        let value = value.split('!').next().unwrap_or_default().trim_end();
+        matches!(
+            (property.as_str(), value),
+            ("display", "none") | ("mso-hide", "all")
+        )
+    };
     DROPPED.contains(&element.name.as_str())
+        || element.attribute("hidden").is_some()
         || element.attribute("aria-hidden") == Some("true")
+        || element.declarations().any(unshown)
         || marker(element)
 }
 

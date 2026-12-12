@@ -9,18 +9,33 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::edit::{Change, map_selections};
-use super::scan::{Group, Scanner, Visit, braced, tex_space};
+use super::scan::{Group, Scanner, Visit, blank_line, braced, tex_space};
 use super::{
-    NEWLINE, SourceDocument, TextEdit, TextRange, clamp, escaped, is, letter, span, splice,
+    NEWLINE, SourceDocument, TextEdit, TextRange, clamp, escaped, indentation, is, letter, span,
+    splice,
 };
 use crate::message::Message;
 use crate::messages;
 
+const NEWLINE_COMMAND: &str = "tabularnewline";
+
 const ENVIRONMENTS: [&str; 5] = ["tabular", "tabular*", "tabularx", "array", "longtable"];
 
-/// Commands that make rows, or mark a longtable's head and foot, which the grid can't see.
-const MAKING_ROWS: &str = "input include csvreader DTLforeach foreach pgfplotstabletypeset caption endhead \
-                           endfirsthead endfoot endlastfoot";
+/// Commands that make rows, or end one the grid would read on past.
+const MAKING_ROWS: &str = "input include csvreader DTLforeach foreach pgfplotstabletypeset kill";
+
+/// A longtable's caption, and the marks that end its heads and feet. Between its rows they stay as written; in a
+/// row, or in another table, they make the table one the grid can't read.
+const LONG: [&str; 5] = [
+    "caption",
+    "endfirsthead",
+    "endhead",
+    "endfoot",
+    "endlastfoot",
+];
+
+/// How long the copies a column spec's `*{n}{…}` stand for may be in all, in UTF-16 units.
+const WRITTEN_OUT: usize = 1000;
 
 static RULE_COLUMNS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -32,7 +47,7 @@ static RULE_COLUMNS: LazyLock<Regex> = LazyLock::new(|| {
 /// The arguments of a rule that goes between rows, each opening with one of these where it is there.
 fn rule(name: &str) -> Option<&'static str> {
     Some(match name {
-        "hline" | "morecmidrules" => "",
+        "hline" | "morecmidrules" | "endfirsthead" | "endhead" | "endfoot" | "endlastfoot" => "",
         "cline" | "hhline" | "noalign" => "{",
         "toprule" | "midrule" | "bottomrule" | "addlinespace" => "[",
         "cmidrule" => "[({",
@@ -51,7 +66,7 @@ pub(crate) struct TableGrid {
     // What the column spec has before, between and after its columns, as written: `|`, `@{}`, `!{…}`.
     pub(crate) rules: Vec<String>,
     pub(crate) rows: Vec<TableGridRow>,
-    // Rules and comments after the last row.
+    // Rules and comments after the last row, and a `longtable`'s caption there.
     pub(crate) after: Vec<String>,
     // Why the grid can't edit the table, which then has no columns or rows here.
     pub(crate) refused: Option<Message>,
@@ -69,12 +84,13 @@ pub(crate) struct TableGridColumn {
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct TableGridRow {
-    // Rules and comments on the lines above it.
+    // Rules and comments on the lines above it, and in a `longtable` a caption's row and the marks that end a head
+    // or foot.
     pub(crate) before: Vec<String>,
     pub(crate) cells: Vec<TableGridCell>,
-    // Its end as written, `\\` or `\\[2pt]`; empty for a last row without one.
+    // Its end as written, `\\`, `\\[2pt]` or `\tabularnewline`; empty for a last row without one.
     pub(crate) end: String,
-    // Rules and comments after its end on its line.
+    // The same after its end on its line.
     pub(crate) after: Vec<String>,
 }
 
@@ -94,6 +110,9 @@ pub(crate) enum ColumnAlign {
     Center,
     Right,
 }
+
+/// The tabs a line is indented with, and a number of characters after them.
+type Place<'a> = (&'a [u16], usize);
 
 /// Ranges of the source and their new text, and the selection once they are made, if not the old one moved.
 type Rewrite = (Vec<(Range<usize>, String)>, Option<TextRange>);
@@ -158,13 +177,13 @@ impl SourceDocument {
     pub(crate) fn edit_table(
         &mut self,
         selection: TextRange,
-        edit: impl FnOnce(&Table) -> Option<Rewrite>,
+        edit: impl FnOnce(&Table) -> Result<Option<Rewrite>, Message>,
     ) -> Result<Option<Change>, Message> {
         let Some(found) = self.table_at(selection) else {
             return Ok(None);
         };
         let table = found.table?;
-        let Some((mut rewrites, selected)) = edit(&table) else {
+        let Some((mut rewrites, selected)) = edit(&table)? else {
             return Ok(None);
         };
         rewrites.retain(|(range, text)| table.string(range) != *text);
@@ -183,6 +202,17 @@ impl SourceDocument {
                 }
                 _ => edits.push(splice(range.start, range.len(), text)),
             }
+        }
+        // A letter that an edit leaves straight after a command's name would read as more of the name.
+        let mut met = None;
+        for edit in &mut edits {
+            let (start, end) = (edit.start as usize, (edit.start + edit.length) as usize);
+            let written = edit.text.encode_utf16().next();
+            let next = written.or_else(|| table.units.get(end).copied());
+            if met != Some(start) && next.is_some_and(letter) && table.names(start) {
+                edit.text.insert(0, ' ');
+            }
+            met = Some(end);
         }
         let selection = selected.unwrap_or_else(|| map_selections(&edits, &[selection])[0]);
         let selections = vec![selection];
@@ -221,6 +251,9 @@ fn read(units: &[u16], mut scanner: Scanner) -> Found<'_> {
         units,
         ..Building::default()
     };
+    let long = environment == "longtable";
+    // Where a caption's row started, and whether a row ended on that line.
+    let mut caption: Option<(usize, bool)> = None;
     let close = loop {
         let at = scanner.i;
         if at >= units.len() {
@@ -241,30 +274,48 @@ fn read(units: &[u16], mut scanner: Scanner) -> Found<'_> {
         let word = control_word(units, at);
         let word = word.as_deref();
         let mut around = scanner.groups().take(inside);
-        let unseen = |w: &&str| *w == "multirow" || MAKING_ROWS.split(' ').any(|m| m == *w);
+        let unseen = |w: &&str| {
+            *w == "multirow" || LONG.contains(w) || MAKING_ROWS.split(' ').any(|m| m == *w)
+        };
         if let Some(word) = word.filter(unseen)
             && around.all(|g| g.environment().is_none())
         {
-            refused.get_or_insert_with(|| match word {
-                "multirow" => messages::table_multirow(),
-                _ => messages::table_rows_made(word),
-            });
+            let between = level == depth && at >= skip && rows.open.is_none() && caption.is_none();
+            if !(long && between && LONG.contains(&word)) {
+                refused.get_or_insert_with(|| match word {
+                    "multirow" => messages::table_multirow(),
+                    _ => messages::table_rows_made(word),
+                });
+            }
         }
         if at < skip || level != depth || refused.is_some() {
             continue;
         }
         let u = units[at];
-        let row_end = is(u, '\\') && units.get(at + 1).is_some_and(|&v| is(v, '\\'));
+        let ended = row_end(units, at, word).then(|| {
+            let starred = units.get(scanner.i).is_some_and(|&v| is(v, '*'));
+            arguments_end(units, scanner.i + starred as usize, "[")
+        });
         if u == NEWLINE {
             rows.ending = false;
+        } else if let Some((start, on_row)) = caption {
+            // A caption's row is the caption's as far as its end: nothing in it is a cell.
+            if let Some(end) = ended {
+                skip = end;
+                rows.item_on(start..end, on_row);
+                caption = None;
+            } else if is(u, '&') {
+                refused = Some(messages::table_rows_made("caption"));
+            }
         } else if is(u, '%') && rows.open.is_none() {
             rows.item(at..scanner.i);
         } else if is(u, '&') {
             rows.separate(at);
-        } else if row_end {
-            let starred = units.get(at + 2).is_some_and(|&v| is(v, '*'));
-            skip = arguments_end(units, scanner.i + starred as usize, "[");
-            rows.end(at, at..skip);
+        } else if let Some(end) = ended {
+            skip = end;
+            rows.end(at, at..end);
+        } else if word == Some("caption") {
+            caption = Some((at, rows.ending));
         } else if let Some(arguments) = word.and_then(rule).filter(|_| rows.open.is_none()) {
             skip = arguments_end(units, scanner.i, arguments);
             rows.item(at..skip);
@@ -272,6 +323,13 @@ fn read(units: &[u16], mut scanner: Scanner) -> Found<'_> {
             rows.content(at);
         }
     };
+    if let (Some((start, on_row)), Some(close)) = (caption, &close) {
+        // A caption after the last row needs no end.
+        let blank = |u: &&u16| tex_space(**u) || **u == NEWLINE;
+        let written = &units[start..close.start];
+        let end = close.start - written.iter().rev().take_while(blank).count();
+        rows.item_on(start..end, on_row);
+    }
     let range = open..close.as_ref().map_or(units.len(), |close| close.end);
     let table = match (close, refused) {
         (None, _) => Err(messages::never_ended(&environment)),
@@ -356,8 +414,12 @@ struct Building<'a> {
 impl Building<'_> {
     /// A rule or comment: after the last row while on the line it ends, before the next row otherwise.
     fn item(&mut self, range: Range<usize>) {
+        self.item_on(range, self.ending);
+    }
+
+    fn item_on(&mut self, range: Range<usize>, ending: bool) {
         match self.rows.last_mut() {
-            Some(row) if self.ending => row.after.push(range),
+            Some(row) if ending => row.after.push(range),
             _ => self.items.push(range),
         }
     }
@@ -433,6 +495,13 @@ fn control_word(units: &[u16], at: usize) -> Option<String> {
         .then(|| String::from_utf16_lossy(&units[at + 1..at + 1 + name]))
 }
 
+/// Whether a row ends at `at`: at `\\`, or at `\tabularnewline`, which ends one where a column has given `\\`
+/// another meaning.
+fn row_end(units: &[u16], at: usize, word: Option<&str>) -> bool {
+    let slashes = is(units[at], '\\') && units.get(at + 1).is_some_and(|&v| is(v, '\\'));
+    slashes || word == Some(NEWLINE_COMMAND)
+}
+
 fn multicolumn(units: &[u16], at: usize) -> Option<usize> {
     let end = at + "\\multicolumn".len();
     let name = units
@@ -476,9 +545,11 @@ fn arguments_end(units: &[u16], mut end: usize, arguments: &str) -> usize {
 }
 
 /// The columns of a spec: `l`, `c`, `r`, `p{…}`, `m{…}`, `b{…}` and `X`, with `|`, `@{…}` and `!{…}` between them,
-/// `>{…}` before and `<{…}` after one, and `*{n}{…}` as n copies.
+/// `>{…}` before and `<{…}` after one, and `*{n}{…}` as n copies. A spec whose `*`s would write out longer than
+/// `WRITTEN_OUT` between them isn't read.
 fn columns(spec: &[u16]) -> Option<Spec> {
     let mut text = spec.to_vec();
+    let mut left = WRITTEN_OUT;
     while let Some(star) = text.iter().position(|&u| is(u, '*')) {
         let count = past_group(&text, star + 1)?;
         let n: usize = String::from_utf16_lossy(&text[star + 2..count - 1])
@@ -486,8 +557,12 @@ fn columns(spec: &[u16]) -> Option<Spec> {
             .parse()
             .ok()?;
         let end = past_group(&text, count)?;
-        let copies = text[count + 1..end - 1].repeat(n);
-        (copies.len() < 1000).then_some(())?;
+        let copied = count + 1..end - 1;
+        // Counted before a copy is made, and over every `*`, as one inside another multiplies what it writes. One
+        // that writes nothing counts too, or enough of them nested would never be done.
+        let written = n.checked_mul(copied.len())?.max(1);
+        left = left.checked_sub(written).filter(|&left| left > 0)?;
+        let copies = text[copied].repeat(n);
         text.splice(star..end, copies);
     }
     let (mut columns, mut cores, mut prefix): (Vec<Range<usize>>, Vec<_>, _) =
@@ -657,16 +732,57 @@ impl Table<'_> {
             .all(|&u| is(u, ' ') || is(u, '\t'))
     }
 
-    /// The place of `at` on its line in characters, or none after a tab.
-    fn place(&self, at: usize) -> Option<usize> {
+    /// The place of `at` on its line: the tabs its line is indented with, and how many characters follow them. Two
+    /// places are one where both are the same. None after a tab further along the line, which is as wide as the
+    /// person's editor makes it.
+    fn place(&self, at: usize) -> Option<Place<'_>> {
         let before = &self.units[self.line_start(at)..at];
+        let indent = &before[..indentation(before)];
+        let tabs = indent.iter().rposition(|&u| is(u, '\t'));
+        let (tabs, rest) = before.split_at(tabs.map_or(0, |tab| tab + 1));
         let low_surrogate = |u: &&u16| (0xDC00..0xE000).contains(*u);
-        let tab = before.iter().any(|&u| is(u, '\t'));
-        (!tab).then(|| before.iter().filter(|u| !low_surrogate(u)).count())
+        let tab = rest.iter().any(|&u| is(u, '\t'));
+        (!tab).then(|| (tabs, rest.iter().filter(|u| !low_surrogate(u)).count()))
     }
 
+    /// Whether what lies between rows at `item` is a longtable's caption or one of its marks, which no edit takes,
+    /// copies or reaches past.
+    fn stays(&self, item: &Range<usize>) -> bool {
+        control_word(self.units, item.start).is_some_and(|word| LONG.contains(&word.as_str()))
+    }
+
+    /// Where a row's own line ends: after its end and the rules and comments that follow it there, as far as a
+    /// caption or mark.
     fn line_end(&self, row: &Row) -> usize {
-        row.after.last().map_or(row.end.end, |item| item.end)
+        let own = row.after.iter().take_while(|item| !self.stays(item));
+        own.last().map_or(row.end.end, |item| item.end)
+    }
+
+    /// How a row put beside `row` ends: as that row does, or else the nearest row above or below that has an end.
+    fn row_end(&self, row: usize) -> &'static str {
+        let (above, below) = self.rows.split_at((row + 1).min(self.rows.len()));
+        let mut ended = above
+            .iter()
+            .rev()
+            .chain(below)
+            .filter(|r| !r.end.is_empty());
+        let word = ended
+            .next()
+            .and_then(|r| control_word(self.units, r.end.start));
+        match word.as_deref() {
+            Some(NEWLINE_COMMAND) => "\\tabularnewline",
+            _ => "\\\\",
+        }
+    }
+
+    /// Whether a command's name ends at `at`, so that a letter put there would read as more of it.
+    fn names(&self, at: usize) -> bool {
+        let name = self.units[..at].iter().rev().take_while(|&&u| letter(u));
+        let slash = at - name.count();
+        slash < at
+            && slash > 0
+            && is(self.units[slash - 1], '\\')
+            && !escaped(self.units, slash - 1)
     }
 
     fn indent(&self, row: &Row) -> String {
@@ -679,7 +795,7 @@ impl Table<'_> {
 
     /// The cells starting column `j` that a separator follows on their line, and the place of those separators, if
     /// it is the same for all of them.
-    fn ends(&self, j: usize) -> Option<(Vec<&Cell>, usize)> {
+    fn ends(&self, j: usize) -> Option<(Vec<&Cell>, Place<'_>)> {
         let (mut cells, mut place) = (Vec::new(), None);
         for row in &self.rows {
             let Some((i, start)) = row.at(j) else {
@@ -699,8 +815,8 @@ impl Table<'_> {
 
     /// Column `j`'s cells and the place of their separators, if the table was written with its columns padded into
     /// alignment: some column's separators line up, some after more than the table's space.
-    fn aligned(&self, j: usize) -> Option<(Vec<&Cell>, usize)> {
-        let padded = |(cells, _): (Vec<&Cell>, usize)| {
+    fn aligned(&self, j: usize) -> Option<(Vec<&Cell>, Place<'_>)> {
+        let padded = |(cells, _): (Vec<&Cell>, Place)| {
             let mut filled = cells.into_iter().filter(|c| !c.text.is_empty());
             filled.any(|c| c.raw.end - c.text.end > self.gap().len())
         };
@@ -762,18 +878,39 @@ impl Table<'_> {
         }
     }
 
-    /// A cell's text set to `text`, an `&` in it that isn't escaped escaped. Text in a cell that was or becomes empty
-    /// gets the spaces the table puts around a cell; in an aligned column the column is padded again.
-    pub(crate) fn set_cell(&self, row: usize, cell: usize, text: &str) -> Option<Rewrite> {
-        let r = self.rows.get(row)?;
-        let c = r.cells.get(cell)?;
-        let text = ampersands_escaped(text);
+    /// A cell's text set to `text` as `contained` writes it, or refused as it refuses it. Text in a cell that was or
+    /// becomes empty gets the spaces the table puts around a cell; in an aligned column the column is padded again.
+    pub(crate) fn set_cell(
+        &self,
+        row: usize,
+        cell: usize,
+        text: &str,
+    ) -> Result<Option<Rewrite>, Message> {
+        let found = self
+            .rows
+            .get(row)
+            .and_then(|r| Some((r, r.cells.get(cell)?)));
+        let Some((r, c)) = found else {
+            return Ok(None);
+        };
+        let line = &self.units[c.text.end..self.line_end_from(c.text.end)];
+        let text = contained(text, if blank_line(line) { '\n' } else { '&' })?;
+        Ok(self.cell_set(r, cell, text))
+    }
+
+    fn line_end_from(&self, at: usize) -> usize {
+        let line = self.units[at..].iter().position(|&u| u == NEWLINE);
+        line.map_or(self.units.len(), |line| at + line)
+    }
+
+    fn cell_set(&self, r: &Row, cell: usize, text: String) -> Option<Rewrite> {
+        let c = &r.cells[cell];
         let column = r.cells[..cell].iter().map(|c| c.columns).sum();
         let aligned = self
             .aligned(column)
             .filter(|(cells, _)| cells.iter().any(|&a| a.raw == c.raw));
-        if let Some((cells, place)) = aligned {
-            let place_of = |at| self.place(at).unwrap_or_default();
+        if let Some((cells, (_, place))) = aligned {
+            let place_of = |at| self.place(at).map_or(0, |(_, place)| place);
             let written = |a: &Cell| {
                 if a.raw == c.raw {
                     text.clone()
@@ -822,11 +959,12 @@ impl Table<'_> {
         let r = self.rows.get(row)?;
         let unended = r.end.is_empty();
         let indent = self.indent(r);
-        let line = self.blank_row(&indent, below && unended);
+        let ending = self.row_end(row);
+        let line = self.blank_row(&indent, (!(below && unended)).then_some(ending));
         let start = r.start();
         let (at, text, offset) = if below {
             let end = if unended {
-                format!("{}\\\\", self.gap())
+                format!("{}{ending}", self.gap())
             } else {
                 String::new()
             };
@@ -844,24 +982,29 @@ impl Table<'_> {
         Some((vec![(at..at, text)], Some(span(at + offset, 0))))
     }
 
-    /// A row of empty cells, padded to the separators' places in an aligned table.
-    fn blank_row(&self, indent: &str, unended: bool) -> String {
+    /// A row of empty cells with the end given, padded to the separators' places in an aligned table whose lines are
+    /// indented as this one is.
+    fn blank_row(&self, indent: &str, end: Option<&str>) -> String {
+        let indent: Vec<u16> = indent.encode_utf16().collect();
         let mut line = String::new();
         for j in 0..self.spec.columns.len() {
             if j > 0 {
                 line = format!("{line}&{}", self.gap());
             }
-            if let Some((_, place)) = self.aligned(j) {
-                let width = indent.chars().count() + line.chars().count();
-                line.push_str(&" ".repeat(place.saturating_sub(width)));
+            let place = self.aligned(j).and_then(|(_, (tabs, place))| {
+                let rest = indent.strip_prefix(tabs)?;
+                (!rest.iter().any(|&u| is(u, '\t'))).then(|| place.saturating_sub(rest.len()))
+            });
+            if let Some(place) = place {
+                line.push_str(&" ".repeat(place.saturating_sub(line.chars().count())));
             }
         }
-        if unended {
+        let Some(end) = end else {
             return line.trim_end().to_owned();
-        }
+        };
         let rules = |row: &Row| {
-            row.after
-                .iter()
+            let rules = row.after.iter().filter(|item| !self.stays(item));
+            rules
                 .map(|item| self.string(item))
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -869,24 +1012,33 @@ impl Table<'_> {
         let mut ends = self.rows.iter().map(rules);
         let first = ends.next().unwrap_or_default();
         match first.is_empty() || !ends.all(|end| end == first) {
-            true => format!("{line}\\\\"),
-            false => format!("{line}\\\\ {first}"),
+            true => format!("{line}{end}"),
+            false => format!("{line}{end} {first}"),
         }
     }
 
     /// A row taken out with what follows its end on its line. Where rules are both above and below it, those below
-    /// go too, or those above for the last row, so the rows either side keep one rule between them.
+    /// go too, or those above for the last row, so the rows either side keep one rule between them. A longtable's
+    /// caption or mark stays, and so do the rules beyond it.
     pub(crate) fn delete_row(&self, row: usize) -> Option<Rewrite> {
         let r = self.rows.get(row).filter(|_| self.rows.len() > 1)?;
         let rules = |items: &[Range<usize>]| {
             let rules = !items.iter().any(|item| is(self.units[item.start], '%'));
             rules.then_some(items.first()?.start..items.last()?.end)
         };
+        let stays = |item: &Range<usize>| self.stays(item);
         let below = self
             .rows
             .get(row + 1)
             .map_or(&self.after, |next| &next.before);
-        let gone = match (rules(&r.before), rules(below)) {
+        let below = below.split(stays).next().unwrap_or_default();
+        let below = if r.after.iter().any(stays) {
+            &[]
+        } else {
+            below
+        };
+        let above = r.before.rsplit(stays).next().unwrap_or_default();
+        let gone = match (rules(above), rules(below)) {
             (Some(above), Some(_)) if row + 1 == self.rows.len() => Some(above),
             (Some(_), below) => below,
             _ => None,
@@ -991,17 +1143,60 @@ impl Table<'_> {
     }
 }
 
-/// `text` with each `&` that would end a cell escaped.
-fn ampersands_escaped(text: &str) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let (mut scanner, mut escaped) = (Scanner::default(), Vec::with_capacity(units.len()));
-    while scanner.i < units.len() {
-        let at = scanner.i;
-        scanner.run(&units, at + 1, &[], &mut ());
-        if is(units[at], '&') && scanner.groups().next().is_none() {
-            escaped.push(u16::from(b'\\'));
-        }
-        escaped.extend_from_slice(&units[at..scanner.i.min(units.len())]);
+/// What the scanner read of one token of the text for a cell.
+#[derive(Default)]
+struct Token {
+    comment: bool,
+    closed: bool,
+}
+
+impl Visit for Token {
+    fn comment(&mut self, _from: usize, _to: usize) {
+        self.comment = true;
     }
-    String::from_utf16_lossy(&escaped)
+
+    fn closed(&mut self, _group: &Group, _close: Range<usize>) {
+        self.closed = true;
+    }
+}
+
+/// `text` as one cell holds it, when `follows` comes after it on its line: an `&` that would end the cell is escaped,
+/// and so is a `%` whose comment would take in what follows. Text that would end the row is refused, and so is text
+/// that isn't whole without what is around it: a group it opens and doesn't close or closes and didn't open, or a
+/// last command that would read on past it.
+fn contained(text: &str, follows: char) -> Result<String, Message> {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let length = units.len();
+    units.push(follows as u16);
+    let (mut scanner, mut written) = (Scanner::default(), Vec::with_capacity(length));
+    while scanner.i < length {
+        let (at, before, mut token) = (scanner.i, scanner.clone(), Token::default());
+        scanner.run(&units, at + 1, &[], &mut token);
+        let (u, top) = (units[at], before.groups().next().is_none());
+        if scanner.i > length && token.comment {
+            scanner = before;
+            scanner.pass_escaped();
+            written.extend([u16::from(b'\\'), u]);
+            continue;
+        }
+        let word = control_word(&units, at);
+        let ended = word.as_deref() == Some("end") && scanner.i > at + 4;
+        if scanner.i > length || (is(u, '}') || ended) && !token.closed {
+            return Err(messages::table_cell_unbalanced());
+        }
+        if top
+            && (row_end(&units, at, word.as_deref())
+                || matches!(word.as_deref(), Some("cr" | "crcr")))
+        {
+            return Err(messages::table_cell_ends_row());
+        }
+        if top && is(u, '&') {
+            written.push(u16::from(b'\\'));
+        }
+        written.extend_from_slice(&units[at..scanner.i]);
+    }
+    if scanner.groups().next().is_some() {
+        return Err(messages::table_cell_unbalanced());
+    }
+    Ok(String::from_utf16_lossy(&written))
 }

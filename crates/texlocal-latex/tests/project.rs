@@ -1,11 +1,12 @@
 mod common;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use texlocal_latex::FileKind;
 use texlocal_latex::facts::{self, Facts, Place};
 use texlocal_latex::project::Scan;
 use texlocal_latex::syntax::Installed;
-use texlocal_latex::{bib, project};
+use texlocal_latex::tagging::{GraphicKind, TaggingSupport};
+use texlocal_latex::{bib, project, tagging};
 
 fn project(files: &[(&str, &str)], installed: &[&str]) -> Scan {
     let installed = Installed {
@@ -69,6 +70,28 @@ fn checks_trust_inputs_tex_has_and_skip_citations_without_their_bib() {
     let found = found(&scan);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].2, "No label “nowhere” is defined.");
+}
+
+#[test]
+fn checks_read_what_the_import_package_brings_in_from_the_folders_it_reads_from() {
+    let main = "\\begin{document}\n\\import{a/}{sub/file}\n\\inputfrom{c}{d}\n\
+        See \\ref{in-x}, \\ref{in-y} and \\ref{in-d}.\n\\end{document}\n";
+    let scan = project(
+        &[
+            ("main.tex", main),
+            ("a/sub/file.tex", "\\subimport*{b/}{x}\n\\input{y}\n"),
+            ("a/b/x.tex", "\\label{in-x}\n"),
+            ("a/y.tex", "\\label{in-y}\n"),
+            ("c/d.tex", "\\label{in-d}\n\\subincludefrom{e/}{gone}\n"),
+        ],
+        &["article"],
+    );
+    let item = (
+        "c/d.tex".to_owned(),
+        2,
+        "No file “gone” is in the project.".to_owned(),
+    );
+    assert_eq!(found(&scan), [item]);
 }
 
 #[test]
@@ -284,4 +307,117 @@ fn the_index_lists_each_label_and_key_with_where_it_is_defined_and_used() {
     );
     assert_eq!(keys[1].used, [at("main.tex", 4)]);
     assert!(index(&scan, SymbolKind::Command).is_empty());
+}
+
+#[test]
+fn a_word_limit_is_set_beside_the_count_of_the_main_files_document_with_what_is_over() {
+    let main = "\\documentclass{article}\n\\begin{document}\n\\section{One}\nA b c.\n\\input{ch}\n\\end{document}\n";
+    let scan = project(
+        &[
+            ("main.tex", main),
+            ("ch.tex", "\\section{Two}\nD e.\n"),
+            ("lone.tex", "\\section{Lone}\nF g h.\n"),
+        ],
+        &[],
+    );
+    assert_eq!(project::words(&scan, "main.tex"), 7);
+    let against = |limit, shown| {
+        let analysis = project::analyze(&scan, Some("main.tex"), shown).against(limit);
+        let analysis = serde_json::to_value(analysis).unwrap();
+        (analysis["words"].clone(), analysis["wordLimit"].clone())
+    };
+    assert_eq!(against(None, None), (json!(7), Value::Null));
+    assert_eq!(
+        against(Some(7), None),
+        (json!(7), json!({ "limit": 7, "over": 0 }))
+    );
+    assert_eq!(
+        against(Some(5), Some("ch.tex")),
+        (json!(7), json!({ "limit": 5, "over": 2 }))
+    );
+    // A file the main file doesn't reach is counted alone, and the limit isn't for it.
+    assert_eq!(against(Some(2), Some("lone.tex")), (json!(4), Value::Null));
+}
+
+/// What the one word count counts, as `docs/handoff.md` says it for a person comparing with a journal's count.
+#[test]
+fn the_word_count_takes_the_text_a_reader_sees_and_leaves_out_what_only_latex_reads() {
+    let words = |body: &str| {
+        let main =
+            format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n");
+        project::words(&project(&[("main.tex", &main)], &[]), "main.tex")
+    };
+    assert_eq!(words("Plain words here."), 3);
+    assert_eq!(words("\\section[Short]{Long title}"), 3);
+    assert_eq!(words("\\caption{A cat} text\\footnote{One more}"), 5);
+    assert_eq!(words("\\begin{abstract}\nWe show it.\n\\end{abstract}"), 3);
+    assert_eq!(
+        words("\\begin{tabular}{ll}\nName & Value \\\\\n\\end{tabular}"),
+        3
+    );
+    assert_eq!(words("$x + y$ and \\[ a = b \\]"), 1);
+    assert_eq!(words("$x \\text{if so}$"), 2);
+    assert_eq!(words("% a comment\nText % and another"), 1);
+    assert_eq!(
+        words("\\begin{verbatim}\nnot counted\n\\end{verbatim}\n\\verb|nor this|"),
+        0
+    );
+    assert_eq!(words("\\label{sec:one} \\ref{sec:one} \\cite{key2020}"), 0);
+    assert_eq!(words("\\includegraphics[width=3cm]{figure}"), 0);
+    assert_eq!(words("In 2024 we met."), 3);
+    assert_eq!(words("A well-known state-of-the-art method don't fail."), 6);
+    assert_eq!(words("na\\\"ive so~on"), 4);
+    assert_eq!(words("\\url{https://example.org/a}"), 1);
+    let whole = "\\documentclass[11pt]{article}\n\\usepackage[utf8]{inputenc}\n\\title{My Paper}\n\\begin{document}\nBody.\n\\end{document}\nNotes after the end.\n";
+    assert_eq!(
+        project::words(&project(&[("main.tex", whole)], &[]), "main.tex"),
+        3
+    );
+}
+
+#[test]
+fn the_tagging_report_lists_each_listed_package_once_and_the_graphics_with_no_alternative_text() {
+    let main = "\\documentclass{article}\n\\usepackage{graphicx,caption}\n\\usepackage{bidi}\n\\input{pre}\n\\begin{document}\n\\includegraphics{a}\n\\includegraphics[width=3cm, alt={A cat}]{b}\n\\includegraphics[artifact]{c}\n\\input{fig}\n\\end{document}\n\\includegraphics{after}\n";
+    let pre = "\\usepackage{amsmath}\n\\RequirePackage{caption}\n";
+    let fig = "\\begin{tikzpicture}\n\\end{tikzpicture}\n\\begin{tikzpicture}[alt={A graph}]\n\\end{tikzpicture}\n\\tikz \\draw (0,0) -- (1,1);\n\\begin{picture}(10,10)\n\\end{picture}\n\\includegraphics[actualtext=A]{d}\n";
+    let lone = "\\usepackage{arabtex}\n\\includegraphics{x}\n";
+    let scan = project(
+        &[
+            ("main.tex", main),
+            ("pre.tex", pre),
+            ("fig.tex", fig),
+            ("lone.tex", lone),
+        ],
+        &[],
+    );
+    let found = tagging::untagged(&scan, "main.tex");
+    let packages = found.packages.iter();
+    let packages: Vec<_> = packages
+        .map(|package| (&*package.name, package.status, &*package.file, package.line))
+        .collect();
+    assert_eq!(
+        packages,
+        [
+            (
+                "caption",
+                TaggingSupport::CurrentlyIncompatible,
+                "main.tex",
+                2
+            ),
+            ("bidi", TaggingSupport::NoSupport, "main.tex", 3),
+        ]
+    );
+    let figures = found.figures.iter();
+    let figures: Vec<_> = figures
+        .map(|figure| (figure.kind, &*figure.file, figure.line))
+        .collect();
+    assert_eq!(
+        figures,
+        [
+            (GraphicKind::Image, "main.tex", 6),
+            (GraphicKind::Tikz, "fig.tex", 1),
+            (GraphicKind::Tikz, "fig.tex", 5),
+            (GraphicKind::Picture, "fig.tex", 6),
+        ]
+    );
 }

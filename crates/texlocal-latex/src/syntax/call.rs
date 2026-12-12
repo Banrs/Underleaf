@@ -44,22 +44,22 @@ calls! {
         ToggleStyle { selections: Vec<TextRange>, style: TextStyle } -> Change = doc.toggle_style(&selections, style);
         Wrap { selections: Vec<TextRange>, template: String } -> Change = doc.wrap(&selections, &template);
         PasteTable { selection: TextRange, cells: String, booktabs: bool } -> Option<Change> = doc.paste_table(selection, &cells, booktabs);
+        InsertTable { selection: TextRange, rows: u32, columns: u32, booktabs: bool } -> Option<Change> = doc.insert_table(selection, rows, columns, booktabs);
         PasteRich { selection: TextRange, html: String, booktabs: bool } -> Option<Change> = doc.paste_rich(selection, &html, booktabs);
         MapSelections { edits: Vec<TextEdit>, selections: Vec<TextRange> } -> Vec<TextRange> = map_selections(&edits, &selections);
         Folds {} -> Vec<Fold> = doc.folds();
         TableAt { selection: TextRange } -> Option<TableGrid> = doc.table_grid(selection);
         SetTableCell { selection: TextRange, row: u32, cell: u32, text: String } -> Option<Change> = doc.edit_table(selection, |t| t.set_cell(row as usize, cell as usize, &text))?;
-        InsertTableRow { selection: TextRange, row: u32, below: bool } -> Option<Change> = doc.edit_table(selection, |t| t.insert_row(row as usize, below))?;
-        DeleteTableRow { selection: TextRange, row: u32 } -> Option<Change> = doc.edit_table(selection, |t| t.delete_row(row as usize))?;
-        InsertTableColumn { selection: TextRange, column: u32, right: bool } -> Option<Change> = doc.edit_table(selection, |t| t.insert_column(column as usize, right))?;
-        DeleteTableColumn { selection: TextRange, column: u32 } -> Option<Change> = doc.edit_table(selection, |t| t.delete_column(column as usize))?;
-        AlignTableColumn { selection: TextRange, column: u32, align: ColumnAlign } -> Option<Change> = doc.edit_table(selection, |t| t.align_column(column as usize, align))?;
-        NextTableCell { selection: TextRange, step: i64 } -> Option<Change> = doc.edit_table(selection, |t| t.next_cell(selection.start as usize, step))?;
+        InsertTableRow { selection: TextRange, row: u32, below: bool } -> Option<Change> = doc.edit_table(selection, |t| Ok(t.insert_row(row as usize, below)))?;
+        DeleteTableRow { selection: TextRange, row: u32 } -> Option<Change> = doc.edit_table(selection, |t| Ok(t.delete_row(row as usize)))?;
+        InsertTableColumn { selection: TextRange, column: u32, right: bool } -> Option<Change> = doc.edit_table(selection, |t| Ok(t.insert_column(column as usize, right)))?;
+        DeleteTableColumn { selection: TextRange, column: u32 } -> Option<Change> = doc.edit_table(selection, |t| Ok(t.delete_column(column as usize)))?;
+        AlignTableColumn { selection: TextRange, column: u32, align: ColumnAlign } -> Option<Change> = doc.edit_table(selection, |t| Ok(t.align_column(column as usize, align)))?;
+        NextTableCell { selection: TextRange, step: i64 } -> Option<Change> = doc.edit_table(selection, |t| Ok(t.next_cell(selection.start as usize, step)))?;
         Threads {} -> Vec<Thread> = comments::threads(&doc.text);
         AddComment { line: u32, author: String, date: String, text: String, selections: Vec<TextRange> } -> Option<Change> = comments::add(&doc.text, line, &author, &date, &text).map(|e| Change::one(e, &selections));
         ReplyComment { line: u32, author: String, date: String, text: String, selections: Vec<TextRange> } -> Option<Change> = comments::reply(&doc.text, line, &author, &date, &text).map(|e| Change::one(e, &selections));
         ResolveComment { line: u32, selections: Vec<TextRange> } -> Option<Change> = comments::resolve(&doc.text, line).map(|e| Change::one(e, &selections));
-        CommentAsTodo { line: u32, selections: Vec<TextRange> } -> Option<Change> = comments::as_todonote(&doc.text, line).map(|e| Change::one(e, &selections));
     }
 }
 

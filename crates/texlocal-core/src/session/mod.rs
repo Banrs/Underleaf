@@ -31,7 +31,9 @@ mod live;
 mod navigate;
 mod scans;
 mod state;
+mod tagging;
 mod watch;
+mod zipchanges;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -212,6 +214,7 @@ impl Sessions {
         let _ = service.hub.set(hub.queue.clone());
         // Before TeX is looked for, so the agents are always published first.
         service.publish_agents();
+        service.publish_updates();
         tokio::spawn(service.call("CheckTex", json!({})));
         Self {
             service,

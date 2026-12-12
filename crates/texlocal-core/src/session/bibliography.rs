@@ -128,7 +128,7 @@ impl Actor {
         keyed: bool,
         agent: bool,
     ) -> Result<(ImportedReferences, Option<Then<ProjectEdits>>), CoreError> {
-        let taken = self.defined(SymbolKind::Citation)?;
+        let taken = self.key_taken()?;
         let bibs = self.bibliography_texts();
         let texts: Vec<&str> = bibs.iter().map(|(_, text)| text.as_str()).collect();
         let library = cite::library(source, keyed, &texts, taken)

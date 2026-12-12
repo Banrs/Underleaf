@@ -9,8 +9,8 @@ change makes a line here wrong, change the line in the same commit.
 
 | Crate | What it holds | What it may use |
 | --- | --- | --- |
-| `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, comments taken out, the files it uses and what gives an anonymous submission away), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
-| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source (`session/comments.rs`), import and export, a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, and finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
+| `texlocal-latex` | Everything that is a rule about LaTeX: scanning and highlighting, typing and edits, completion, a file's facts (labels, citations, inputs, comment threads), comments written into the source as `%` lines (`syntax/comments.rs`: reading their threads and writing, replying, resolving and turning one into `todonotes`; `project::loading` says whether the document a file is part of loads a package, and else which file's preamble takes it), the grid for tables (`syntax/grid.rs`: a table's columns, rows and cells read from its source, and each edit written back in its style), project checks, search, log and SyncTeX reading, diffs, templates, where to look a reference up and how to read the answer (`cite`, `lookup`), tidying a bibliography (`tidy`), a copy for a journal (`submission`: inputs read in, those of the `import` package by its rules, comments taken out, the files it uses and what gives an anonymous submission away), a tagged PDF (`tagging`: the `\DocumentMetadata` switch as edits to a main file's text, and the loaded packages the LaTeX Project's tagging-status list says don't work with tagging, kept as data in `tagging_status.txt`, with the graphics that have no alternative text), and rich text as LaTeX (`rich`: a document model shaped after Pandoc's, readers of pasted HTML and of Pandoc's JSON tree, and a writer of LaTeX fragments and whole main files, each main file for the engine whose fonts have its characters: `rich/glyphs.rs` holds which ones pdfLaTeX and Latin Modern typeset, measured with TeX Live 2023) | No disk, no process, no clock. Builds for `wasm32-unknown-unknown` |
+| `texlocal-core` | Everything that is a rule about a project: the library, sessions, documents and autosave, what agents change, compiling, Live Preview, history, looking references up (by DOI or arXiv identifier, by words through Crossref and PubMed, in the person's Zotero library through Zotero 7's local API and Better BibTeX on the loopback, and from a paper's PDF: `citations.rs`), tidying a bibliography and importing another reference manager's library (`session/bibliography.rs`), an agent's comments, replies and resolutions in the source, and a thread turned into `todonotes` with the package added to the preamble (`session/comments.rs`), import and export, a newer zip of the open project compared with it and brought in file by file (`zipchanges.rs`), a copy for a journal (`zipexport.rs`), a PDF of what changed since a version (`changes.rs`, with `latexdiff`), a project's word and page limits (`settings.rs`) and the tagged-PDF switch and report (`session/tagging.rs`), documents made into projects and projects into Word files through Pandoc (`convert.rs`), Git through the system's `git` (`git.rs`), finding TeX, finding and installing Pandoc (`pandoc.rs`, downloads in `release.rs`), and checking for a newer TeXLocal (`update.rs`) | Disk, processes, threads, tokio. System calls only through `src/sys.rs` |
 | `texlocal-mcp` | The MCP server agents reach an open project through: its tools, the socket the app listens on, and the `texlocal-mcp` helper clients start (`docs/mcp.md`) | `texlocal-core`, `rmcp`; the helper only `std` and `serde_json` |
 | `texlocal-ffi` | The C ABI in `include/texlocal.h`, and nothing else | The crates above |
 | `texlocal-wire` | Writes an app's wire types from the core's JSON schemas: `apps/macos/TeXLocal/Models/Wire.swift` today | The schemas |
@@ -103,7 +103,9 @@ timer alone, so it fires at most that often.
 `-synctex=-1` and the build folder as `-outdir` and `-auxdir`. A project that hasn't been granted shell escape
 runs with `-norc` and the user's own `latexmkrc`, so the project's isn't read. When the run ends, the last
 16 MB of the log is read and parsed (`logparse.rs`), the result is published, and the SyncTeX is parsed ahead
-of the first click.
+of the first click. The same log gives the PDF's page count ("Output written on … (N pages") and the LaTeX release
+(`LaTeX2e <2025-06-01>`), so nothing opens the PDF to count its pages; for a PDF an earlier run of the app left, the
+log beside it is read when the project opens.
 
 SyncTeX is written plain (`-synctex=-1`): gzipping it took pdfLaTeX a sixth as long again on the 400-page book
 (1.85 s a pass against 1.55 s), and a plain file parses in 50 ms where the gzipped one took 71 ms. It is four
@@ -117,6 +119,36 @@ as above (`compile::start_in`, shell escape only if the project has it) into a t
 **Live Preview** runs a patched TeXpresso (`tools/texpresso`) as a child process speaking JSON lines
 (`texpresso.rs`, `session/live.rs`). Each revision of the document is written to the run's own temporary
 folder as `live.pdf.N.pdf` with `live.pdf.N.synctex` beside it, and TeXpresso removes the one before last.
+
+## Limits and a tagged PDF
+
+A project's `.texlocal.json` holds an optional `wordLimit` and `pageLimit`. `SetSettings` sets one with a number and
+takes it off with 0, since a field left out of its patch changes nothing; a change of only the limits starts no
+build. The counts are published with their limits, each as the limit and how far the count is over it: the `outline`
+section's `words` with `wordLimit`, and the `build` section's `pages` with `pageLimit`. A change to the limits, in
+the app or in the file on disk, republishes both.
+
+There is one word count, `Prose::words` in `texlocal-latex/src/syntax/prose.rs`, behind the count of a selection and
+of the project. The project's is the sum over the files the main file reads, each up to its `\end{document}`. It
+counts the text a reader sees: running text, headings, captions, footnotes, the abstract, table cells and `\text{}`
+in maths, with a hyphenated or apostrophed word as one and a URL as one. It leaves out commands and their labels,
+keys and file names, maths, comments, verbatim, numbers standing alone and the bibliography.
+`the_word_count_takes_the_text_a_reader_sees_and_leaves_out_what_only_latex_reads` pins this.
+
+Tagging is LaTeX's own. `tagging::switch` gives the edits that write `\DocumentMetadata{tagging=on}` on a line above
+`\documentclass`, or add the key to the `\DocumentMetadata` the file has, and that take the key out again, with its
+line when the key was all the line held; a person's other keys stay, and a file whose own `testphase` or
+`tagging-setup` keys decide is left as it is. `SetTagging` applies them as any project edit, with a "Before Changing
+Tagging" version first. The key and the release that takes it (2025-06-01) are from the LaTeX Project's usage
+guidelines and LaTeX News 41, as `tagging.rs` says with the day they were read.
+
+`TaggingReport` reads the files as the editor has them and lists what the main file's document loads from
+`tagging_status.txt`: the packages the LaTeX Project's tagging-status list
+(`https://latex3.github.io/tagging-project/tagging-status/`) marks `currently-incompatible` or `no-support`. The file
+is a copy, with the day it was read, and the list changes as packages are updated, so the copy ages and is renewed by
+hand; `LIST_THROUGH` names how far a copy that isn't whole reaches. The report also lists each `\includegraphics`,
+`\tikz`, `tikzpicture` and `picture` with none of `alt`, `artifact` and `actualtext`, and says when the last build's
+log names a LaTeX older than the key or the project's engine is XeLaTeX, which the tagging code doesn't run on.
 
 ## What an import goes through
 
@@ -133,8 +165,8 @@ runs outside the sandbox, which would keep it from those files and from its own 
 Another reference manager's library is read by `convert::library`: a `.bib` as it is, and RIS, EndNote XML and CSL
 JSON through Pandoc in its sandbox, written as BibTeX and as biblatex at once, since its BibTeX leaves out the DOI.
 `cite::library` leaves out the entries the bibliography has (`cite::Work`: the same DOI, else the same title and
-year), gives a clashing key a letter, and keys converted RIS and EndNote entries as a fetched reference is keyed. The
-entries are added where `AddReference` would add one.
+year, else the same fields), gives a key that clashes in any case a letter, and keys converted RIS and EndNote entries
+as a fetched reference is keyed. The entries are added where `AddReference` would add one.
 
 ## How Git is run
 
@@ -148,12 +180,19 @@ line tools are installed, as until then it only offers to install them. Every ru
   locale is C, paths come after `--`, and git's answers are read in their `-z` and porcelain forms.
 - The repository is the `.git` in the project's folder, else in the nearest folder above it, named to git with
   `--git-dir` and `--work-tree`, so a config's `core.worktree` can't move the work tree. A project inside a larger
-  repository lists only its own files; staging, committing and pulling act on the repository, as git does.
+  repository lists only its own files, and a commit from it takes only what is staged under its folder. While
+  something is staged elsewhere, the commit's tree is put together in an index of its own (`GIT_INDEX_FILE`, in a
+  folder in the git directory that is removed after): the last commit read in, and the project's folder put in its
+  place as the repository's index has it (`read-tree`, `write-tree --prefix`, `commit-tree`, then `update-ref` naming
+  the commit the branch was at). The repository's index keeps what it holds, so what is staged elsewhere stays
+  staged, and the commit is signed when the person's `commit.gpgSign` says so, as `git commit` signs it. A pull, and
+  the commit that concludes a merge, act on the repository, as git does.
 - A project folder can arrive with someone else's `.git`, whose config and hooks name programs. Every run turns hooks
   and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), guesses no identity, and
   allows only https, ssh and local transports (`ext::` runs a command). A setting that names a program and can't be
   turned off for good that way (a filter, merge or diff driver, a credential helper, a signing program,
-  `core.sshCommand`, `core.alternateRefsCommand`) is refused when the repository's own config sets it, naming it; the
+  `core.sshCommand`, `core.alternateRefsCommand`) is refused when the repository's own config sets it, naming it. So
+  is one that says which transports git may use, or sets a proxy or how a server's certificate is checked. The
   person's global config and the system's are theirs, and used as they are. Pulls, pushes and clones name
   `git-upload-pack` and `git-receive-pack`, which a remote's config could replace; diffs are made by
   `texlocal_latex::diff::compare` from what `cat-file` reads, and no command that runs a diff driver is used. A URL
@@ -164,7 +203,67 @@ line tools are installed, as until then it only offers to install them. Every ru
   an Overleaf project too, where they'd be a stray file; a clone finds its main file as a zip does, and a repository
   that tracks them keeps them.
 - A pull, a discard and an abort save a version first, then the session takes what changed as it takes a change on
-  disk: open documents reload, the tree follows, and History keeps the result as a change from outside.
+  disk: open documents reload, the tree follows, and History keeps the result as a change from outside. A pull is
+  refused while conflicts from before are left, since git merges nothing then.
+
+## How a newer zip comes in
+
+`zipchanges.rs` compares a zip with the open project and brings in the files chosen of it, for a project whose
+co-authors work on Overleaf without Git. The zip is read as an import reads one (`import::zip_files`): without litter
+or `.git`, without a path that leaves the folder, and refused when it holds more than an import takes.
+
+- Both sides hold what History keeps and an export holds: no file or folder whose name begins with `.`, nothing in the
+  build folder, none of TeXLocal's own files. A folder that wraps the whole zip is dropped, unless the zip holds the
+  project's main file with that folder in its path. A zip's file whose path differs from a project file's only in case
+  is compared with that file.
+- Two files are the same when their bytes are, or when both are text and differ only in line endings. An open document
+  counts as the editor has it, and a comparison saves and writes nothing. Each file is read once into SHA-256 and
+  never held whole.
+- `compared` is a hash over the path and content hash of every file compared in the zip. Accepting reads the whole zip
+  again, keeping the chosen files' bytes as it hashes them, and is refused unless that reading gives `compared` again.
+  So what is written is what was compared, whatever became of the file on disk meanwhile, and a zip packed again with
+  the same files still passes.
+- An accept goes as a restore does: edits are saved, a "Before Changes from a Zip" version is taken, the shown document
+  gets its change as an edit for the editor, and the other files are written all or none. A text file the project has
+  keeps its own line endings. A chosen file the zip lacks goes to the Trash, and is put back if a write then fails.
+  The main file is never one of those. Nothing is written through a link that leads out of the project, over a file
+  too large for History to put back, or where a folder stands.
+- All three requests are refused to agents in `refused_to_agents`, as opening a zip is.
+
+## What the core sends by itself
+
+One thing, and only once the person has turned it on: the check for a newer TeXLocal (`update.rs`). Everything else
+that reaches the network runs because the person, or an agent they let in, asked for it then: looking a reference
+up, installing TinyTeX, Pandoc or a TeX package, and Git's clone, pull and push.
+
+- The app's settings, `.texlocal-app.json` in the state folder, hold `updateChecks`: absent until the person has been
+  asked, then `on` or `off`. The library publishes it as its `updates` section (`checks`: `notAsked`, `on` or `off`)
+  and `SetUpdateChecks` sets it.
+- `CheckForUpdateByItself` is what an app calls at launch without knowing the rule. It asks only while `updateChecks`
+  is `on` and a day has passed since `lastUpdateCheck`, the time of the last request, kept beside the setting.
+  Otherwise it sends nothing and answers nothing. `CheckForUpdate` is the person's own Check for Updates: it asks
+  whatever the setting says. Both note the time before the request is made, so a request that learns nothing counts
+  as the day's too.
+- A check is one run of `/usr/bin/curl` for `https://api.github.com/repos/Banrs/Underleaf/releases/latest`, the
+  constant `RELEASE` in `update.rs`, made by `release.rs` as it asks about a program to install: over HTTPS only,
+  redirects too, without the person's `~/.curlrc`, keeping at most 1,000,000 bytes of the answer. The request has
+  curl's own headers and nothing added: no project, no file name, no version of TeXLocal, nothing of the person or
+  the Mac.
+- The answer is read for the release's tag, name and notes and whether it is a draft or a pre-release, and for
+  nothing else. A tag is a version when it is numbers between dots, after a `v` it may begin with. Versions compare
+  number by number, so 0.10.0 is newer than 0.9.2 and 0.3 is 0.3.0, against the workspace's version, which a test
+  holds `MARKETING_VERSION` to. A draft, a pre-release and a tag that isn't a version are no update.
+- The name and notes are text to show: cut to 100 and 2000 characters, without control characters, and never read
+  for anything to do. The page to open is built from the tag,
+  `https://github.com/Banrs/Underleaf/releases/tag/<tag>`; a URL in the answer isn't read.
+- The core downloads nothing and runs nothing for an update. Installing one is the app's, once a signed download
+  exists.
+- No release yet (GitHub answers 404), no network, and GitHub's limit for a network without an account (403 or 429)
+  are answered with nothing by `CheckForUpdateByItself` and with a message by `CheckForUpdate`.
+- The three requests are the library's. `Sessions::ask`, an agent's way in, takes only a session's, and no MCP tool
+  sends them.
+- Tests point the check at a server of their own on the loopback (`Service::ask_for_updates_at`), which is asked over
+  plain HTTP and sees each request whole. Nothing in an app calls it.
 
 ## What is kept on disk, and how hard it is flushed
 
