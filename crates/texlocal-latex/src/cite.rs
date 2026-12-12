@@ -482,12 +482,9 @@ const STOP_WORDS: [&str; 15] = [
     "a", "an", "the", "on", "of", "in", "for", "and", "to", "with", "from", "at", "by", "is", "are",
 ];
 
-/// A title's letters and digits to tell a work by: as `ascii_word` gives them, unless more of them are another
-/// script's, which then stay, in lower case.
+/// Keep every script in a title, even when a Latin name or acronym makes up most of it.
 fn work_title(title: &str) -> String {
-    let (ascii, all) = (ascii_word(title), word(title, true));
-    let others = all.chars().filter(|c| !c.is_ascii()).count();
-    if others > ascii.len() { all } else { ascii }
+    word(title, true)
 }
 
 /// Lower-case ASCII letters, with accents dropped, whether written as TeX (`{\"o}`) or as Unicode (`ö`).
@@ -507,6 +504,21 @@ fn word(text: &str, any_script: bool) -> String {
             }
             if name.is_empty() {
                 chars.next();
+            }
+            // A letter in a formula can be written either as a command or as its Unicode glyph.
+            if any_script
+                && !name.is_empty()
+                && let Some(symbol) = crate::syntax::catalog::CATALOG
+                    .symbol_groups
+                    .iter()
+                    .flat_map(|group| &group.symbols)
+                    .find(|s| {
+                        s.command.strip_prefix('\\') == Some(&name)
+                            && s.glyph.chars().all(char::is_alphabetic)
+                    })
+            {
+                word.push_str(&symbol.glyph.to_lowercase());
+                continue;
             }
             word.push_str(match name.as_str() {
                 "o" | "O" => "o",
@@ -880,6 +892,15 @@ mod tests {
         assert_eq!(kept.added, ["Smith2000", "smith2000a", "SMITH2000b"]);
         let made = super::library(library, false, &[], |key| key == "one").unwrap();
         assert_eq!(made.added, ["onea", "two", "smith2000three"]);
+    }
+
+    #[test]
+    fn short_non_latin_words_distinguish_titles_with_the_same_acronym() {
+        let bib = "@article{one, title={ChatGPT 教育}, year={2025}}\n@article{two, title={ChatGPT 医学}, year={2025}}\n";
+        assert_eq!(
+            library(bib, true, &[], |_| false).unwrap().added,
+            ["one", "two"]
+        );
     }
 
     #[test]

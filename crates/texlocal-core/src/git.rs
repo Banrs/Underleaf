@@ -400,19 +400,27 @@ impl Git {
         Ok(id.trim().to_owned())
     }
 
-    /// Whether something is staged outside the project's folder. Not while a file anywhere has conflicts, when git
-    /// commits nothing and says so.
+    /// Ask Git directly. A status listing can be truncated before the first staged file outside the project.
     async fn staged_elsewhere(&self, top: &Path, prefix: &str) -> Result<bool, CoreError> {
         if prefix.is_empty() {
             return Ok(false);
         }
-        let status = "status --porcelain=v2 -z --untracked-files=no".split(' ');
-        let whole = parse(&self.local(top, status).await?, "");
-        let elsewhere = |file: &GitFile| {
-            let mut paths = std::iter::once(&file.path).chain(&file.from);
-            file.staged.is_some() && paths.any(|path| !path.starts_with(prefix))
-        };
-        Ok(!whole.conflicted() && whole.files.iter().any(elsewhere))
+        let except = format!(":(top,exclude,literal){prefix}");
+        let diff = [
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            "--",
+            ":/",
+            &except,
+        ];
+        let ran = self.run(Some(top), diff, LOCAL).await?;
+        match ran.code {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(failed(&lossy_string(ran.err))),
+        }
     }
 
     /// Commits the project's folder as the index has it over the last commit, whose other files the new commit keeps

@@ -600,3 +600,50 @@ async fn an_agent_has_its_own_git() {
     }
     assert!(!rig.root().join(".git").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_listing_longer_than_the_output_limit_cannot_hide_an_unrelated_staged_file() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    let root = rig.root();
+    let top = root.parent().unwrap();
+    let run = |args: &[&str]| git(&rig.library, top, args);
+    run(&["init", "--quiet"]);
+    fs::write(top.join("zz-outside.txt"), "unrelated\n").unwrap();
+    let folder = root.file_name().unwrap().to_str().unwrap();
+    let hash = run(&["hash-object", "-w", "zz-outside.txt"]);
+    // Stage enough paths to fill the status buffer without creating thousands of files on disk.
+    let mut index = String::new();
+    for i in 0..4400 {
+        index.push_str(&format!(
+            "100644 {}\t{folder}/{i:04}-{}.tex\n",
+            hash.trim(),
+            "a".repeat(175)
+        ));
+    }
+    let list = top.join("index-list");
+    fs::write(&list, index).unwrap();
+    assert!(
+        Command::new("git")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .current_dir(top)
+            .args(["update-index", "--index-info"])
+            .stdin(fs::File::open(list).unwrap())
+            .status()
+            .unwrap()
+            .success()
+    );
+    run(&["add", "zz-outside.txt"]);
+    let status = run(&["status", "--porcelain=v2", "-z", "--untracked-files=no"]);
+    assert!(status.find("zz-outside.txt").unwrap() > 1_000_000);
+    rig.call("GitCommit", json!({"message":"Project only"}));
+    assert_eq!(
+        run(&["diff", "--cached", "--name-only"]),
+        "zz-outside.txt\n"
+    );
+    assert_eq!(
+        run(&["ls-tree", "--name-only", "HEAD", "--", "zz-outside.txt"]),
+        ""
+    );
+}

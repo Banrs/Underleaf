@@ -9,7 +9,7 @@ use super::scans::texts;
 use crate::paths::{RelPath, within};
 use crate::projects::{History, Reason, Taken, Written};
 use crate::zipchanges::{self, Accepted, ZipChanges};
-use crate::{CoreError, lf, lossy_string, messages, settings};
+use crate::{CoreError, lf, messages, settings};
 
 impl Actor {
     /// How a zip differs from the project as the editor has it, unsaved edits and all. Nothing is saved or written.
@@ -54,13 +54,15 @@ impl Actor {
             for (path, bytes) in accepted.write {
                 match &open {
                     Some(open) if open.path == path => {
-                        edits = edit_to(&open.text, &lf(lossy_string(bytes))).map(|edit| {
-                            DocumentEdits {
-                                path,
-                                version: open.version,
-                                edits: vec![edit],
-                                agent: None,
-                            }
+                        let text = String::from_utf8(bytes)
+                            .ok()
+                            .filter(|s| !s.contains('\0'))
+                            .ok_or_else(|| CoreError::bad_request(messages::not_text(&path)))?;
+                        edits = edit_to(&open.text, &lf(text)).map(|edit| DocumentEdits {
+                            path,
+                            version: open.version,
+                            edits: vec![edit],
+                            agent: None,
                         });
                     }
                     _ => others.push((path, bytes)),
