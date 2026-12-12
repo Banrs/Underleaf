@@ -337,10 +337,11 @@ async fn reads_the_project(modern: bool) {
         "{issues}"
     );
 
+    // The project has no SyncTeX until it builds. A machine with TeX can answer this after compile.
+    refused(&call(&client, "page_lines", json!({ "page": 1 })).await);
     let built = call(&client, "compile", json!({ "wait_seconds": 120 })).await;
     let built = ok(&built);
     assert!(built.starts_with("The last build"), "{built}");
-    refused(&call(&client, "page_lines", json!({ "page": 1 })).await);
     let elsewhere = refused(&call(&client, "outline", json!({ "project": "Q" })).await);
     assert_eq!(elsewhere, "“Q” isn’t open in TeXLocal. Open now: “P”.");
     let bad = client
