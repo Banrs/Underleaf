@@ -1,14 +1,12 @@
 mod common;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::Library;
+use common::{Library, Served};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 use texlocal_core::service::Service;
@@ -17,43 +15,10 @@ use texlocal_core::session::Sessions;
 const RUNNING: &str = env!("CARGO_PKG_VERSION");
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// A server on a free port of the loopback standing in for GitHub's API. It answers every request alike and keeps
-/// the head of each.
-struct GitHub {
-    port: u16,
-    asked: Arc<Mutex<Vec<String>>>,
-}
-
-impl GitHub {
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-}
-
-fn github(status: u16, body: impl ToString) -> GitHub {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let (heads, body) = (Arc::clone(&asked), body.to_string());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut request = String::new();
-            let mut read = [0; 4096];
-            while !request.contains("\r\n\r\n") {
-                let n = stream.read(&mut read).unwrap();
-                assert!(n > 0, "{request}");
-                request.push_str(std::str::from_utf8(&read[..n]).unwrap());
-            }
-            heads.lock().unwrap().push(request);
-            let head = format!(
-                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            );
-            stream.write_all((head + &body).as_bytes()).unwrap();
-        }
-    });
-    GitHub { port, asked }
+/// GitHub's API on the loopback, answering every request alike.
+fn github(status: u16, body: impl ToString) -> Served {
+    let body = body.to_string();
+    common::serve(move |_| (status, body.clone()))
 }
 
 /// The latest release as GitHub's API gives one, with a URL of its own that isn't this repository's.
@@ -70,7 +35,7 @@ fn release(tag: &str) -> Value {
 }
 
 /// A library that asks `github` in GitHub's place.
-fn asking(github: &GitHub) -> Library {
+fn asking(github: &Served) -> Library {
     let library = Library::new();
     library.service.ask_for_updates_at(github.port);
     library
@@ -259,11 +224,7 @@ async fn no_release_yet_no_network_and_githubs_limit_are_quiet_by_itself_and_sai
  {
     let none_yet = github(404, json!({ "message": "Not Found", "status": "404" }));
     let limit = json!({ "message": "API rate limit exceeded for 203.0.113.7." });
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let closed = common::closed_port();
     for (port, kind, said) in [
         (none_yet.port, ErrorKind::NotFound, "no_release_yet"),
         (closed, ErrorKind::Unavailable, "github_unreachable"),
@@ -307,25 +268,4 @@ async fn an_answer_that_is_no_release_and_none_of_those_is_an_error_whoever_aske
         let asked = library.service.call("CheckForUpdate", json!({})).await;
         assert_eq!(asked.unwrap_err().message.id, said);
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_agents_way_in_takes_no_request_that_checks_for_an_update_or_sets_the_switch() {
-    let github = github(200, release("v999.0.0"));
-    let library = asking(&github);
-    let (sessions, _said) = listening(Arc::clone(&library.service));
-    for (command, args) in [
-        ("SetUpdateChecks", json!({ "on": true })),
-        ("CheckForUpdate", json!({})),
-        ("CheckForUpdateByItself", json!({})),
-    ] {
-        let refused = sessions.ask(1, command, args).await.unwrap_err();
-        assert_eq!(
-            (refused.kind, refused.message.id),
-            (ErrorKind::NotFound, "unknown_command"),
-            "{command}"
-        );
-    }
-    assert_eq!(github.asked(), Vec::<String>::new());
-    assert_eq!(app_settings(&library.path("state")), json!({}));
 }

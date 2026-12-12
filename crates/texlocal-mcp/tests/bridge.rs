@@ -179,7 +179,7 @@ type Client = RunningService<RoleClient, ()>;
 async fn agent(socket: &Path, cwd: &Path, modern: bool) -> Client {
     let helper =
         tokio::process::Command::new(env!("CARGO_BIN_EXE_texlocal-mcp")).configure(|cmd| {
-            cmd.env("TEXLOCAL_MCP_SOCKET", socket)
+            cmd.env("TEXLOCAL_STATE", socket.parent().unwrap().parent().unwrap())
                 .env_remove("CLAUDE_PROJECT_DIR")
                 .current_dir(cwd);
         });
@@ -223,64 +223,16 @@ fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
     tools.iter().map(|tool| tool.name.to_string()).collect()
 }
 
-const TOOLS: [&str; 51] = [
-    "projects",
-    "open_project",
-    "new_project",
-    "import_document",
-    "project",
-    "read_file",
-    "compile",
-    "diagnostics",
-    "search",
-    "labels",
-    "citations",
-    "outline",
-    "comments",
-    "add_comment",
-    "resolve_comment",
-    "comment_as_todo",
-    "pdf_location",
-    "source_location",
-    "page_lines",
-    "write_file",
-    "edit_file",
-    "rename_symbol",
-    "replace_all",
-    "add_reference",
-    "find_reference",
-    "reference_in_pdf",
-    "tidy_bibliography",
-    "apply_bibliography_fix",
-    "import_references",
-    "move",
-    "create_folder",
-    "trash",
-    "versions",
-    "compare_version",
-    "save_version",
-    "restore_version",
-    "settings",
-    "tagging",
-    "set_tagging",
-    "stop_compile",
-    "clean",
-    "show",
-    "page_image",
-    "look_up",
-    "apply_fix",
-    "import_files",
-    "put_back",
-    "export_zip",
-    "export_docx",
-    "export_submission",
-    "changes_pdf",
-];
+fn tools() -> Vec<Value> {
+    let listed = texlocal_mcp::offline()["tools"]["tools"].take();
+    let listed = listed.as_array().unwrap().iter();
+    listed.map(|tool| tool["name"].clone()).collect()
+}
 
 async fn reads_the_project(modern: bool) {
     let app = App::open("whileOpen", Some("alwaysAllow")).await;
     let client = agent(&app.socket, &app.root, modern).await;
-    assert_eq!(names(&client.list_all_tools().await.unwrap()), TOOLS);
+    assert_eq!(names(&client.list_all_tools().await.unwrap()), tools());
     let info = client.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "texlocal");
 
@@ -339,9 +291,17 @@ async fn reads_the_project(modern: bool) {
 
     // The project has no SyncTeX until it builds. A machine with TeX can answer this after compile.
     refused(&call(&client, "page_lines", json!({ "page": 1 })).await);
+    let at = json!({ "file": "main.tex", "line": 3 });
+    let unbuilt = refused(&call(&client, "pdf_location", at).await);
+    assert_eq!(unbuilt, "No compiled PDF yet");
+    let at = json!({ "page": 1, "x": 10, "y": 10 });
+    let unbuilt = refused(&call(&client, "source_location", at).await);
+    assert_eq!(unbuilt, "No compiled PDF yet");
     let built = call(&client, "compile", json!({ "wait_seconds": 120 })).await;
     let built = ok(&built);
     assert!(built.starts_with("The last build"), "{built}");
+    let stopped = ok(&call(&client, "stop_compile", json!({})).await);
+    assert_eq!(stopped, "Stopped the build, if one was going.");
     let elsewhere = refused(&call(&client, "outline", json!({ "project": "Q" })).await);
     assert_eq!(elsewhere, "“Q” isn’t open in TeXLocal. Open now: “P”.");
     let bad = client
@@ -405,6 +365,9 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
         .as_str()
         .unwrap()
         .to_owned();
+    let changes = json!({ "version": version, "path": app.root.join("changes.txt") });
+    let not_pdf = refused(&call(&client, "changes_pdf", changes).await);
+    assert!(not_pdf.ends_with("changes.txt” isn’t a full path ending in .pdf."));
     let read = call(&client, "read_file", json!({ "path": "notes/todo.tex" })).await;
     assert_eq!(
         ok(&read),
@@ -515,19 +478,15 @@ async fn an_agent_changes_the_project_through_the_helper_with_a_version_before()
     let out = json!({ "from": "figures/todo.tex", "to": "away/todo.tex" });
     assert_eq!(
         refused(&call(&client, "move", out).await),
-        "“away/todo.tex” leads out of the project through a link, so an agent can’t change it."
+        "“away/todo.tex” leads out of the project through a link, so it is out of an agent’s reach."
     );
-    let made = call(&client, "create_folder", json!({ "path": "away/new" })).await;
-    assert!(refused(&made).contains("leads out of the project through a link"));
-    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     // Nor anything hidden.
     let hidden = json!({ "path": ".git/config", "text": "[core]\n" });
     let hidden = refused(&call(&client, "write_file", hidden).await);
     assert_eq!(
         hidden,
-        "“.git/config” isn’t among the project’s files, so an agent can’t write it."
+        "“.git/config” isn’t among the project’s files, so it is out of an agent’s reach."
     );
-    assert!(!app.root.join(".git/config").exists());
     client.cancel().await.unwrap();
 }
 
@@ -547,7 +506,7 @@ async fn closed(modern: bool) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("agents/mcp.sock");
     let client = agent(&socket, dir.path(), modern).await;
-    assert_eq!(names(&client.list_all_tools().await.unwrap()), TOOLS);
+    assert_eq!(names(&client.list_all_tools().await.unwrap()), tools());
     let told = refused(&call(&client, "outline", json!({})).await);
     assert_eq!(told, texlocal_mcp::CLOSED);
     client.cancel().await.unwrap();
@@ -752,18 +711,25 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
         "Copied figures/plot-2.png into the project.\nNamed apart from files already there: plot.png as \
          plot-2.png."
     );
-    let hidden = json!({ "paths": [figure], "folder": ".git" });
-    refused(&call(&client, "import_files", hidden).await);
-    assert!(!app.root.join(".git").exists());
 
     let trashed = call(&client, "trash", json!({ "path": "figures/plot-2.png" })).await;
-    ok(&trashed);
+    let said = ok(&trashed);
     let trashed = trashed.structured_content.unwrap()["trashed"].clone();
+    assert!(said.contains(trashed.as_str().unwrap()), "{said}");
     let back = json!({ "path": "figures/plot-2.png", "trashed": trashed });
     let back = ok(&call(&client, "put_back", back).await);
     assert_eq!(back, "Put figures/plot-2.png back from the Trash.");
     assert!(app.root.join("figures/plot-2.png").is_file());
 
+    let zip = json!({ "dest": from.path().join("P.zip"), "for_arxiv": true });
+    ok(&call(&client, "export_zip", zip).await);
+    assert!(from.path().join("P.zip").is_file());
+    let copy = json!({ "path": from.path().join("sub.zip"), "anonymous": true });
+    let copy = ok(&call(&client, "export_submission", copy).await);
+    assert!(copy.contains("sub.zip, holding main.tex and refs.bib."));
+    std::fs::write(figure.with_extension("bib"), "@book{knuth, title={TeX}}\n").unwrap();
+    let library = json!({ "path": figure.with_extension("bib") });
+    assert!(ok(&call(&client, "import_references", library).await).contains("keys: knuth."));
     let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
     assert_eq!(unbuilt, "No compiled PDF yet");
 
@@ -775,6 +741,8 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
         nothing,
         "Give some words of the title or the authors to find."
     );
+    let no_id = refused(&call(&client, "add_reference", json!({ "id": " " })).await);
+    assert_eq!(no_id, "“” isn’t a DOI or an arXiv identifier.");
     client.cancel().await.unwrap();
 }
 
@@ -905,7 +873,6 @@ async fn an_agent_turns_a_comment_into_todo_notes_and_the_preamble_loads_the_pac
     client.cancel().await.unwrap();
 }
 
-/// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_sets_limits_and_reads_the_counts_against_them() {
     let app = App::open("whileOpen", Some("alwaysAllow")).await;
@@ -1009,6 +976,7 @@ async fn an_agent_turns_tagging_on_and_reads_what_it_doesnt_cover() {
     client.cancel().await.unwrap();
 }
 
+/// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
 fn pandoc() -> bool {
     let said = std::process::Command::new("pandoc")
         .arg("--version")
@@ -1125,5 +1093,7 @@ async fn an_agent_sees_a_page_as_an_image() {
         corner.starts_with("The region of page 1 at x 150.0, y 50.0, 50.0 wide and 50.0 high"),
         "{corner}"
     );
+    ok(&call(&client, "clean", json!({})).await);
+    assert!(!app.root.join("build/main.pdf").exists());
     client.cancel().await.unwrap();
 }

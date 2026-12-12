@@ -171,10 +171,10 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
 
 /// The engine a main file's project compiles with, when it isn't pdfLaTeX, and what to say of it and of its fonts.
 fn engine(main: &write::MainFile) -> (Option<Engine>, Vec<Message>) {
-    let (engine, mut notes) = match main.engine {
-        write::Engine::Pdflatex => return (None, Vec::new()),
-        write::Engine::Xelatex => (Engine::Xelatex, vec![messages::imported_for_xelatex()]),
-        write::Engine::Lualatex => (Engine::Lualatex, vec![messages::imported_for_lualatex()]),
+    let mut notes = match main.engine {
+        Engine::Pdflatex => return (None, Vec::new()),
+        Engine::Xelatex => vec![messages::imported_for_xelatex()],
+        Engine::Lualatex => vec![messages::imported_for_lualatex()],
     };
     let unspaced = |script: &Script| matches!(script, Script::Han | Script::Kana | Script::Hangul);
     if !main.lacking.iter().all(unspaced) {
@@ -183,7 +183,7 @@ fn engine(main: &write::MainFile) -> (Option<Engine>, Vec<Message>) {
     if main.lacking.iter().any(unspaced) {
         notes.push(messages::imported_font_needed());
     }
-    (Some(engine), notes)
+    (Some(main.engine), notes)
 }
 
 /// A reference manager's library as BibTeX, and whether its keys are its own: a `.bib` as it is, and a RIS file, an

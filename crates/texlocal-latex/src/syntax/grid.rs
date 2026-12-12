@@ -375,7 +375,11 @@ fn table(
         .ok_or_else(|| unread(format!("{{{}}}", String::from_utf16_lossy(written))))?;
     for (index, row) in rows.iter_mut().enumerate() {
         for cell in &mut row.cells {
-            if control_word(units, cell.text.start).as_deref() != Some("multicolumn") {
+            let spans = |at| control_word(units, at).as_deref() == Some("multicolumn");
+            if !spans(cell.text.start) {
+                if cell.text.clone().any(spans) {
+                    return Err(unread(r"\multicolumn".into()));
+                }
                 continue;
             }
             let count = braced(units, cell.text.start + r"\multicolumn".len()).0;
@@ -1102,6 +1106,7 @@ impl Table<'_> {
             };
             let cells = &row.cells;
             let unended = i + 1 == cells.len() && row.end.is_empty();
+            let mut guard = "";
             let gone = match (cells[i].columns > 1, i.checked_sub(1), cells.get(1)) {
                 (true, ..) => {
                     rewrites.push(self.recount(&cells[i], -1));
@@ -1109,10 +1114,16 @@ impl Table<'_> {
                 }
                 (_, Some(before), _) if unended => cells[before].text.end..cells[i].raw.end,
                 (_, Some(before), _) => cells[before].raw.end..cells[i].raw.end,
-                (_, None, Some(next)) => cells[0].raw.start..next.text.start,
+                (_, None, Some(next)) => {
+                    let starts = self.source.units[next.text.clone()].first();
+                    if starts.is_some_and(|&u| u == b'[' as u16 || u == b'*' as u16) {
+                        guard = "{}";
+                    }
+                    cells[0].raw.start..next.text.start
+                }
                 (_, None, None) => cells[0].text.clone(),
             };
-            rewrites.push((gone, String::new()));
+            rewrites.push((gone, guard.to_owned()));
         }
         let gone = column + 1;
         rewrites.extend(self.renumbered(|a, b| {

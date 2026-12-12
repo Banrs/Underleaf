@@ -206,11 +206,13 @@ pub fn resolve(text: &Text, line: u32) -> Option<TextEdit> {
 }
 
 /// The thread `line` is in, as `todonotes` notes shown in the PDF: a `\todo{text}%` line for each of its entries, with
-/// `[author={name}]` when it has one, in its place at the start of what it is about. The document needs `todonotes`.
-pub fn as_todonote(text: &Text, line: u32) -> Option<TextEdit> {
-    let thread = thread_at(text, line)?;
+/// `[author={name}]` when it has one, in its place at the start of what it is about, as where the thread is and what
+/// goes there. The document needs `todonotes`.
+pub fn todonotes(source: &str, line: u32) -> Option<(Place, String)> {
+    let text = Text::new(source);
+    let thread = thread_at(&text, line)?;
     let (first, last) = thread.rows();
-    let indent = indent(text, first);
+    let indent = indent(&text, first);
     let notes: Vec<String> = (thread.entries.iter())
         .map(|entry| {
             let author = (entry.author.as_deref())
@@ -218,24 +220,8 @@ pub fn as_todonote(text: &Text, line: u32) -> Option<TextEdit> {
             format!("{indent}\\todo{author}{{{}}}%", escaped(&entry.text))
         })
         .collect();
-    let start = text.lines[first] as usize;
-    Some(splice(
-        start,
-        text.bounds(last).end - start,
-        notes.join(text.newline(first)),
-    ))
-}
-
-/// `as_todonote`'s change to a whole text, as where it is and what goes there.
-pub fn todonotes(source: &str, line: u32) -> Option<(Place, String)> {
-    let text = Text::new(source);
-    let TextEdit {
-        start,
-        length,
-        text: notes,
-    } = as_todonote(&text, line)?;
-    let range = start as usize..(start + length) as usize;
-    Some((Place::of(&text, range), notes))
+    let range = text.lines[first] as usize..text.bounds(last).end;
+    Some((Place::of(&text, range), notes.join(text.newline(first))))
 }
 
 /// The text with every thread's lines taken out, or none when it has no thread.

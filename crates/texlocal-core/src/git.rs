@@ -10,7 +10,7 @@
 //! The person's own config and the system's are theirs, and used as they are.
 
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -180,13 +180,8 @@ impl Git {
         }
         if let Some(top) = top {
             // Named, so that a config's core.worktree can't move the work tree.
-            let named = |flag: &str, path: &Path| {
-                let mut named = OsString::from(flag);
-                named.push(path);
-                named
-            };
-            command.arg(named("--git-dir=", &top.join(".git")));
-            command.arg(named("--work-tree=", top));
+            command.arg("--git-dir").arg(top.join(".git"));
+            command.arg("--work-tree").arg(top);
         }
         for setting in SAFE {
             command.args(["-c", setting]);
@@ -242,9 +237,13 @@ impl Git {
         let mut paths = paths.lines().map(|path| self.root.join(path));
         let prefix = self.prefix(top);
         if let Some(exclude) = paths.next() {
-            self.exclude(&exclude, &prefix)?;
+            // A repository that can't be written to still has a status, with TeXLocal's own files in it.
+            let _ = self.exclude(&exclude, &prefix);
         }
-        let status = "status --porcelain=v2 -z --branch --untracked-files=all -- .".split(' ');
+        // A submodule has its own config, which nothing here has read: git doesn't look inside one.
+        let status =
+            "status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=all -- .";
+        let status = status.split(' ');
         let status = self.local(top, status).await?;
         let mut state = parse(&status, &prefix);
         state.repository = true;

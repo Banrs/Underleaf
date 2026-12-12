@@ -205,6 +205,10 @@ fn needed(kind: &str) -> &'static [&'static str] {
 
 fn missing(entry: &Entry) -> Vec<&'static str> {
     let given = |name| field(&entry.fields, name).is_some_and(|value| !value.trim().is_empty());
+    // BibTeX and biblatex fill what an entry lacks from the one its `crossref` or `xdata` names.
+    if given("crossref") || given("xdata") {
+        return Vec::new();
+    }
     let needed = needed(&entry.kind).iter();
     let missing = needed.filter(|names| !names.split(' ').any(given));
     missing
@@ -251,11 +255,19 @@ fn unlike_most<'e, 'a>(entries: &'e [Entry<'a>]) -> Vec<(&'e Entry<'a>, &'a str,
     let unlike = entries
         .iter()
         .filter(|entry| !entry.repeated && !regex.is_match(entry.key));
-    let unlike = unlike.map(|entry| {
+    let unlike = unlike.filter_map(|entry| {
         let base = in_shape(shape, cite::key_parts(&entry.fields));
+        // A key that is what the shape makes of its entry is in it, whatever the letters of its word: `bragg1913x`.
+        if base
+            .as_ref()
+            .is_some_and(|base| base.eq_ignore_ascii_case(entry.key))
+        {
+            return None;
+        }
         let key = base.map(|base| cite::free(&base, |key| taken.contains(&key.to_lowercase())));
+        let key = key.filter(|key| regex.is_match(key));
         taken.extend(key.as_ref().map(|key| key.to_lowercase()));
-        (entry, like, key)
+        Some((entry, like, key))
     });
     unlike.collect()
 }
@@ -445,8 +457,23 @@ mod tests {
                 (FindingKind::InconsistentKey, "anon".into(), None),
             ]
         );
-        let mixed = "@misc{knuth1984}\n@misc{lamport1994}\n@misc{Lovelace1843}\n@misc{turing:1936}\n@misc{anon}\n";
-        assert!(tidied(mixed, &["*"]).is_empty());
+        let mixed = "@misc{knuth1984,}\n@misc{lamport1994,}\n@misc{Lovelace1843,}\n@misc{turing:1936,}\n@misc{anon,}\n";
+        assert_eq!(entries(&[(String::new(), mixed.to_owned())]).len(), 5);
+        assert_eq!(tidied(mixed, &["*"]), []);
+        // A key as the shape makes it from a title's first word, whatever that word's letters.
+        let made = "@misc{knuth1984texbook, author={Donald Knuth}, year={1984}, title={The TeXbook}}\n\
+                    @misc{lamport1994latex, author={Leslie Lamport}, year={1994}, title={LaTeX}}\n\
+                    @misc{lovelace1843notes, author={Ada Lovelace}, year={1843}, title={Notes}}\n\
+                    @misc{turing1936computable, author={Alan Turing}, year={1936}, title={On Computable Numbers}}\n\
+                    @misc{bragg1913x, author={W. H. Bragg}, year={1913}, title={X-ray reflection}}\n";
+        assert_eq!(tidied(made, &["*"]), []);
+    }
+
+    #[test]
+    fn an_entry_with_a_crossref_takes_the_fields_it_lacks_from_its_parent() {
+        let bib = "@inproceedings{paper, author={X}, title={T}, crossref={proc}}\n\
+                   @proceedings{proc, title={Proc}, year={2020}}\n";
+        assert_eq!(tidied(bib, &["*"]), []);
     }
 
     #[test]

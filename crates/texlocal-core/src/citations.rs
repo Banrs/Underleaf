@@ -12,9 +12,9 @@ use texlocal_latex::lookup::{self, BETTER_BIBTEX, Candidate};
 use texlocal_latex::message::Message;
 use tokio::process::Command;
 
+use crate::curl::{self, HTTPS, LOOPBACK, Unanswered};
 use crate::error::{CoreError, ErrorKind};
-use crate::packages::said;
-use crate::process::{self, Processes};
+use crate::process::Processes;
 use crate::service::Service;
 use crate::{messages, sys};
 
@@ -173,10 +173,8 @@ async fn get(
 ) -> Result<String, CoreError> {
     let host = host(url);
     let mut command = curl(url, path_env);
-    command
-        .args(["--location", "--proto", "=https", "--proto-redir", "=https"])
-        .arg("--header")
-        .arg(format!("Accept: {accept}"));
+    command.arg("--location").args(HTTPS);
+    command.arg("--header").arg(format!("Accept: {accept}"));
     let refused = |status| messages::reference_refused(host, status);
     let unreachable = messages::reference_unreachable(host);
     match answer(processes, owner, command, host, unreachable).await? {
@@ -196,14 +194,7 @@ async fn zotero(
 ) -> Result<(u16, String), CoreError> {
     let url = format!("{}{path}", service.zotero());
     let mut command = curl(&url, &service.tool_paths().0);
-    command.args([
-        "--proto",
-        "=http",
-        "--noproxy",
-        "*",
-        "--connect-timeout",
-        "2",
-    ]);
+    command.args(LOOPBACK).args(["--connect-timeout", "2"]);
     command.args(["--header", "Zotero-API-Version: 3"]);
     if let Some(request) = &request {
         let json = [
@@ -228,41 +219,27 @@ async fn zotero(
 async fn answer(
     processes: &Processes,
     owner: u64,
-    mut command: Command,
+    command: Command,
     host: &str,
     unreachable: Message,
 ) -> Result<(u16, String), CoreError> {
     let body = tempfile::NamedTempFile::new()?;
-    command
-        .args(["--write-out", "%{http_code}"])
-        .arg("--output")
-        .arg(body.path());
-    let (code, out, timed_out) =
-        process::run(processes, Some(owner), command, Some(TIMEOUT)).await?;
-    // `--write-out` goes to stdout, which comes before anything curl said on stderr.
-    let status = out.get(..3).and_then(|status| status.parse::<u16>().ok());
-    match (code, status) {
-        _ if timed_out => Err(CoreError::unavailable(messages::reference_timed_out(host))),
-        (0, Some(status)) => Ok((status, crate::lossy_string(fs::read(body.path())?))),
-        (6 | 7, _) => Err(CoreError::unavailable(unreachable)),
-        (28, _) => Err(CoreError::unavailable(messages::reference_timed_out(host))),
-        _ => Err(CoreError::internal(messages::reference_failed(
-            host,
-            said(&out),
-        ))),
+    let timed_out = || CoreError::unavailable(messages::reference_timed_out(host));
+    match curl::status(processes, Some(owner), command, body.path(), Some(TIMEOUT)).await? {
+        Ok(status) => Ok((status, crate::lossy_string(fs::read(body.path())?))),
+        Err(Unanswered::Unreachable) => Err(CoreError::unavailable(unreachable)),
+        Err(Unanswered::Stalled) => Err(timed_out()),
+        Err(Unanswered::Otherwise(said)) => {
+            Err(CoreError::internal(messages::reference_failed(host, said)))
+        }
     }
 }
 
+/// curl asking `url` for something small: a BibTeX entry or a page of search results.
 fn curl(url: &str, path_env: &str) -> Command {
-    let mut command = process::tool(Path::new("/usr/bin/curl"), path_env);
-    command
-        // Not the person's ~/.curlrc, which must come first to be skipped; and a BibTeX entry or a page of search
-        // results is small.
-        .arg("--disable")
-        .args(["--max-filesize", "4000000"])
-        .args(["--silent", "--show-error"])
-        .args(["--max-time", MAX_TIME])
-        .arg(url);
+    let mut command = curl::curl(path_env);
+    command.args(["--max-filesize", "4000000", "--max-time", MAX_TIME]);
+    command.arg(url);
     command
 }
 

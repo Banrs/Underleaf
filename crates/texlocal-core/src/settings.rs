@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use texlocal_latex::message::Message;
+pub use texlocal_latex::rich::write::Engine;
 
 use crate::agents::{AgentAccess, AgentGrant};
 use crate::atomic::{self, Flush};
@@ -61,28 +62,6 @@ impl StoredSettings {
         let base = Path::new(&main).file_stem().unwrap_or_default();
         let name = format!("{}.{ext}", base.to_string_lossy());
         Ok(build.join(name))
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum Engine {
-    #[default]
-    #[schemars(title = "pdfLaTeX")]
-    Pdflatex,
-    #[schemars(title = "XeLaTeX")]
-    Xelatex,
-    #[schemars(title = "LuaLaTeX")]
-    Lualatex,
-}
-
-impl Engine {
-    pub(crate) fn flag(self) -> &'static str {
-        match self {
-            Self::Pdflatex => "-pdf",
-            Self::Xelatex => "-xelatex",
-            Self::Lualatex => "-lualatex",
-        }
     }
 }
 

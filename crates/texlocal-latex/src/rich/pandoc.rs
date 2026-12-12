@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Block, Document, Inline, Table, normalised, trimmed};
+use super::{Block, Document, Inline, Table, covered, normalised, trimmed};
 use crate::message::Message;
 use crate::messages;
 
@@ -306,13 +306,5 @@ impl<F: FnMut(&str) -> Option<String>> Reader<F> {
             header: !head.is_empty(),
             caption,
         })
-    }
-}
-
-/// Leaves empty the cells a merged cell in a row above covers, from where the row has got to.
-fn covered(cells: &mut Vec<Vec<Inline>>, below: &mut [u64]) {
-    while let Some(spanned) = below.get_mut(cells.len()).filter(|spanned| **spanned > 0) {
-        *spanned -= 1;
-        cells.push(Vec::new());
     }
 }

@@ -7,12 +7,15 @@ use serde::Serialize;
 use texlocal_latex::facts::{Facts, Place};
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::{self, SymbolKind};
-use texlocal_latex::{file_kind, is_source};
+use texlocal_latex::{file_kind, is_source, is_text};
 
 use super::actor::Actor;
 use super::{Document, Pending};
 use crate::projects::{self, SearchGroup};
 use crate::{CoreError, lf, lossy_string, paths};
+
+/// The most matches a project search gives.
+pub const SEARCH_MAX: usize = 100;
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Usages {
@@ -41,12 +44,16 @@ impl Actor {
         ))
     }
 
-    pub fn search(&self, query: Query, reply: Pending<Vec<SearchGroup>>) {
+    pub fn search(&self, query: Query, agent: bool, reply: Pending<Vec<SearchGroup>>) {
         let (project, docs) = (self.core.project.clone(), self.docs.handles());
         reply.spawn(move || {
             let found = |_: &str, text: &str| query.places(text);
             let open = texts(&docs);
-            projects::search_project(&project, &open, &texlocal_latex::is_text, &found, 100)
+            // An agent reads nothing through a link that leads out of the project, as `agent_path` has it.
+            let root = project.root.canonicalize()?;
+            let within = |rel: &str| !agent || projects::inside(&root, &project.root.join(rel));
+            let chosen = |rel: &str| is_text(rel) && within(rel);
+            projects::search_project(&project, &open, &chosen, &found, SEARCH_MAX)
         });
     }
 

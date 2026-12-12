@@ -260,8 +260,8 @@ up, installing TinyTeX, Pandoc or a TeX package, and Git's clone, pull and push.
   exists.
 - No release yet (GitHub answers 404), no network, and GitHub's limit for a network without an account (403 or 429)
   are answered with nothing by `CheckForUpdateByItself` and with a message by `CheckForUpdate`.
-- The three requests are the library's. `Sessions::ask`, an agent's way in, takes only a session's, and no MCP tool
-  sends them.
+- The three requests are the library's. `Sessions::ask`, an agent's way into a session, takes only a session's,
+  and of the library's requests the MCP crate sends only `CreateProject`, `ImportDocument` and `OpenPath`.
 - Tests point the check at a server of their own on the loopback (`Service::ask_for_updates_at`), which is asked over
   plain HTTP and sees each request whole. Nothing in an app calls it.
 
@@ -273,6 +273,10 @@ up, installing TinyTeX, Pandoc or a TeX package, and Git's clone, pull and push.
 - History's unlisted `working.json` holds the files as TeXLocal last wrote or read them, so a change from outside can
   be told from the session's own writes and kept as a version (`projects/history.rs`).
 - What only this machine should know (where you were, the shell-escape grant) is in the state folder.
+- The app's own settings are `.texlocal-app.json` in the state folder: the TeX and TeXpresso folders chosen, whether
+  agents may use TeXLocal and the grants given them, whether TeXLocal checks for updates and when it last asked.
+- The Pandoc that TeXLocal downloads goes in the state folder's `pandoc`. An install unpacks beside its target, in a
+  folder whose name starts `.texlocal-pandoc-` or `.texlocal-tinytex-`; one left unfinished is removed by the next.
 - Writes go through `atomic.rs`: a temporary file beside the target, flushed, then renamed over it.
   `Flush::Full` (`F_FULLFSYNC` on a Mac) is for documents, settings and a snapshot's record, where losing
   the write loses work. `Flush::Ordered` (`F_BARRIERFSYNC`) is for a snapshot's objects, one for each file
@@ -366,6 +370,10 @@ a comment or in this file is one somebody measured.
 - Raw BibTeX expressions beside normalized metadata: writing must preserve macros, braces and concatenation; `a1f37945`.
 - Persistent syntax stacks, iterative drop and checkpoint reach: cheap copies, bounded stack use and valid lookahead; `35b4b2e9`, `5512f02d`.
 - Retaining history objects after an unreadable record: its references are unknown, so collection could lose them; `3b270d44`.
+- A nested commit built by hand (`commit_folder`: `write-tree`, `commit-tree`, `update-ref`) where `git commit` on the scratch index would be shorter: `update-ref`'s old value refuses a branch that moved meanwhile; `25742e04`.
+- The agent grants held in memory beside the app's settings file: a file that becomes unreadable while the app runs doesn't lock agents out, and no call reads it; `b0cf5ba9`.
+- The four connection keys checked through real git in `tests/git.rs` beside the unit test's list: they prove git itself refuses them.
+- `refused_to_agents` beside the `agent` flag each request takes: it refuses what an agent may never ask (Git, a zip's changes, Zotero, shell escape, opening and closing) and the five requests whose agent form has other arguments; `a55f49bd`.
 
 ## Known gaps, left on purpose
 
@@ -377,3 +385,10 @@ Found by the review of 14 Nov 2026 and not fixed, each because the fix costs mor
 - A project folder moved or deleted while open keeps its old tree in the window with no alert.
 - A selected file that can't be reopened with its project shows No File Open without the reason; opening it by hand gives the reason.
 - A SyncTeX file is read whole with no size ceiling. Nesting is capped at 512 open boxes.
+
+Found by the review of 12 Dec 2026 and not fixed:
+
+- An agent's `labels`, `citations` and `outline` answer from the last finished scan, so for 150 ms or more after its own edit they don't show it. A model's round trip is longer than that.
+- The MCP listener says only on its errors that it couldn't start: a state folder that is a link, or a socket path over the 104 bytes a Unix socket's takes, leaves agents unable to connect with nothing in Settings.
+- `git restore` and `git push` aren't told to stay out of submodules as status, pull and clone are. A repository that sets `submodule.recurse` or `push.recurseSubmodules` could run a submodule's own filter or ssh command; no test shows it.
+- Whether a client gives its model a tool's text or only its `structuredContent` wasn't checked for Codex. If only the latter, it never reads the paging hints and notes in `text.rs`.

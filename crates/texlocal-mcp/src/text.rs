@@ -234,9 +234,6 @@ pub(crate) fn file(read: &Value) -> String {
     if lines == 0 {
         return format!("{path} is empty{unsaved}.");
     }
-    if from > lines {
-        return format!("{path} has {}{unsaved}.", plural(lines, "line", "lines"));
-    }
     let mut text = format!("{path}, lines {from}–{to} of {lines}{unsaved}:");
     let width = to.to_string().len();
     for (number, line) in (from..).zip(str(&read["text"]).lines()) {
@@ -253,9 +250,9 @@ pub(crate) fn file(read: &Value) -> String {
     text
 }
 
-fn fix_hint(fix: &Value, for_agents: bool) -> String {
+fn fix_hint(fix: &Value, title: &Value, for_agents: bool) -> String {
     match (fix["id"].as_str(), for_agents) {
-        (Some(id), true) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
+        (Some(id), true) => format!(" [fix: apply_fix {id}, “{}”]", str(title)),
         (Some(_), false) => " [fix: shell escape, which only the person can turn on]".to_owned(),
         (None, _) => String::new(),
     }
@@ -273,7 +270,7 @@ fn issue(issue: &Value) -> String {
         ""
     };
     let fix = &issue["fix"];
-    let fix = fix_hint(fix, fix["forAgents"] == true);
+    let fix = fix_hint(fix, &fix["title"], fix["forAgents"] == true);
     format!(
         "{}: {kind}{from}: {}{fix}",
         at(issue),
@@ -298,6 +295,13 @@ pub(crate) fn issues(mut list: Value, page: Paged) -> (String, Value) {
     (text, value)
 }
 
+/// What `compile` answers once the build ends. It takes no offset, so `diagnostics` gives the rest of a long list.
+pub(crate) fn built(list: Value) -> (String, Value) {
+    let (text, value) = issues(list, Paged::FIRST);
+    let text = text.replace("; call again with", "; call `diagnostics` with");
+    (text, value)
+}
+
 pub(crate) fn still_building(wait: Duration, list: Value) -> (String, Value) {
     let (_, value) = issues(list, Paged::FIRST);
     let text = format!(
@@ -308,16 +312,13 @@ pub(crate) fn still_building(wait: Duration, list: Value) -> (String, Value) {
     (text, value)
 }
 
-/// The most matches a project search gives, as in the app.
-const SEARCH_CAP: usize = 100;
-
 pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value) {
     let hits = owned_items(groups)
         .into_iter()
         .flat_map(|mut group| owned_items(group["hits"].take()));
     let heading = |total| match total {
         0 => format!("Nothing matches “{query}”."),
-        SEARCH_CAP.. => {
+        texlocal_core::session::SEARCH_MAX.. => {
             format!(
                 "The first {total} matches for “{query}”; a search stops there, so narrow it for the rest:"
             )
@@ -861,16 +862,11 @@ pub(crate) fn moved(renamed: &Value) -> String {
     )
 }
 
-pub(crate) fn folder_made(asked: &str, made: &str) -> String {
-    if asked == made {
-        format!("Made the folder {made}.")
-    } else {
-        format!("{asked} is taken, so the folder made is {made}.")
-    }
-}
-
-pub(crate) fn trashed(path: &str) -> String {
-    format!("Moved {path} to the Trash. It can be put back from the Trash in Finder.")
+pub(crate) fn trashed(path: &str, trashed: &Value) -> String {
+    format!(
+        "Moved {path} to the Trash as {}. `put_back` with that path puts it back, as the person can in Finder.",
+        str(trashed)
+    )
 }
 
 pub(crate) fn shown(path: &Value) -> String {
@@ -1121,7 +1117,7 @@ pub(crate) fn changes_pdf(version: &str, path: &str, made: &Value) -> String {
     let mut text = "No PDF was written:".to_owned();
     for issue in items(&made["issues"]) {
         let fix = &issue["fix"];
-        let fix = fix_hint(fix, fix["id"] != "shellEscape");
+        let fix = fix_hint(fix, &fix["title"]["text"], fix["id"] != "shellEscape");
         let _ = write!(text, "\n- {}{fix}", str(&issue["message"]["text"]));
     }
     text
@@ -1283,7 +1279,7 @@ mod tests {
     #[test]
     fn a_pdf_of_what_changed_that_wasnt_written_gives_why_and_its_fixes() {
         let made = json!({ "written": false, "issues": [
-            { "message": { "text": "latexdiff isn’t installed." }, "fix": { "id": "install:latexdiff.pl", "title": "Install" } },
+            { "message": { "text": "latexdiff isn’t installed." }, "fix": { "id": "install:latexdiff.pl", "title": { "text": "Install" } } },
         ] });
         assert_eq!(
             changes_pdf("3", "/tmp/c.pdf", &made),
@@ -1293,6 +1289,17 @@ mod tests {
         assert!(
             changes_pdf("3", "/tmp/c.pdf", &made)
                 .starts_with("Wrote what changed since version 3 to /tmp/c.pdf")
+        );
+    }
+
+    #[test]
+    fn a_build_with_more_problems_than_a_page_says_which_tool_gives_the_rest() {
+        let issues: Vec<Value> = (0..101).map(|_| json!({ "message": "m" })).collect();
+        let (text, _) = built(json!({ "build": {}, "issues": issues }));
+        let last = text.lines().last().unwrap();
+        assert_eq!(
+            last,
+            "Showing 1–100 of 101; call `diagnostics` with offset 100 for the rest."
         );
     }
 
