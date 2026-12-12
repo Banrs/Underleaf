@@ -150,17 +150,24 @@ requests! {
         Comments { path: Option<RelPath> } -> Vec<FileThreads> => actor.comments(path, pending),
         CommentAsTodo { path: RelPath, line: u32 } -> TodoNotes => actor.comment_as_todo(path, line, false, pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
-        WriteText { path: RelPath, text: String } -> ProjectEdits => actor.agent_write(path, text, pending),
+        WriteText { path: RelPath, text: String } -> ProjectEdits
+            => actor.change_file(path.0, |_| Ok((crate::lf(text), 0)), pending),
         EditText { path: RelPath, old: String, new: String, all: bool } -> ProjectEdits
             => actor.agent_edit(path, old, new, all, pending),
         AgentRename { kind: SymbolKind, from: String, to: String } -> ProjectEdits
-            => actor.agent_rename(kind, from, to, pending),
+            => {
+                let rename = actor.rename_symbol(kind, from, to, true);
+                actor.as_agent(rename, pending);
+            },
         AgentReplace { query: String, replacement: String, match_case: bool, whole_word: bool } -> ProjectEdits
             => actor.agent_replace(Query::new(&query, match_case, whole_word), replacement, pending),
         AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
             => actor.history_restore(id, paths, true, pending),
         AgentAddReference { id: String } -> AddedCitation => actor.add_reference(id, true, pending),
-        AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => actor.agent_tidy_fix(fix, pending),
+        AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => {
+            let fix = actor.tidy_fix(fix, true);
+            actor.as_agent(fix, pending);
+        },
         AgentImportReferences { path: PathBuf } -> ImportedReferences
             => actor.import_references(path, true, pending),
         AgentSetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, true, pending),
@@ -196,16 +203,12 @@ impl Session {
     /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, to read the
     /// person's Zotero library, or to bring in a zip's changes, which the person chooses file by file.
     pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
-        match self {
-            Self::OpenProject(_) | Self::CloseProject(_) => {
-                Some(CoreError::bad_request(messages::not_for_agents()))
+        let message = match self {
+            Self::OpenProject(_) | Self::CloseProject(_) => messages::not_for_agents(),
+            Self::ApplyFix(_) => messages::shell_escape_not_for_agents(),
+            Self::SetSettings(SetSettings { patch }) if patch.shell_escape.is_some() => {
+                messages::shell_escape_not_for_agents()
             }
-            Self::ApplyFix(_) => Some(CoreError::bad_request(
-                messages::shell_escape_not_for_agents(),
-            )),
-            Self::SetSettings(SetSettings { patch }) if patch.shell_escape.is_some() => Some(
-                CoreError::bad_request(messages::shell_escape_not_for_agents()),
-            ),
             Self::GitStatus(_)
             | Self::GitDiff(_)
             | Self::GitStage(_)
@@ -215,23 +218,40 @@ impl Session {
             | Self::GitInit(_)
             | Self::GitPull(_)
             | Self::GitPush(_)
-            | Self::GitAbortMerge(_) => {
-                Some(CoreError::bad_request(messages::git_not_for_agents()))
-            }
-            Self::FindInZotero(_) => {
-                Some(CoreError::bad_request(messages::zotero_not_for_agents()))
-            }
+            | Self::GitAbortMerge(_) => messages::git_not_for_agents(),
+            Self::FindInZotero(_) => messages::zotero_not_for_agents(),
             Self::CompareZip(_) | Self::ZipDiff(_) | Self::AcceptZip(_) => {
-                Some(CoreError::bad_request(messages::zip_not_for_agents()))
+                messages::zip_not_for_agents()
             }
             Self::AddReference(AddReference { id })
             | Self::AgentAddReference(AgentAddReference { id })
                 if lookup::zotero_key(id).is_some() =>
             {
-                Some(CoreError::bad_request(messages::zotero_not_for_agents()))
+                messages::zotero_not_for_agents()
             }
-            _ => None,
-        }
+            // Only the agent variants enforce the path, overwrite and history rules.
+            Self::Resolve(_)
+            | Self::Replace(_)
+            | Self::RenameSymbol(_)
+            | Self::AddCitation(_)
+            | Self::AddReference(_)
+            | Self::ApplyTidyFix(_)
+            | Self::ImportReferences(_)
+            | Self::SetTagging(_)
+            | Self::CommentAsTodo(_)
+            | Self::RestoreVersion(_)
+            | Self::Rename(_)
+            | Self::CreateEntry(_)
+            | Self::Trash(_)
+            | Self::PutBack(_)
+            | Self::ImportFiles(_)
+            | Self::ExportZip(_)
+            | Self::ExportDocx(_)
+            | Self::ExportSubmission(_)
+            | Self::ChangesPdf(_) => messages::invalid_command(),
+            _ => return None,
+        };
+        Some(CoreError::bad_request(message))
     }
 }
 
@@ -465,7 +485,7 @@ impl Actor {
             self.builds.stop();
             self.live.stop(&mut self.core, &self.docs);
         }));
-        self.core.stop_history();
+        self.core.stop_history(false);
         let stopped = Stopped {
             unsaved: self.docs.dirty_paths(),
         };
@@ -597,7 +617,7 @@ impl Actor {
         if self.builds.busy() || self.snapshots > 0 || !matches!(self.stage, Stage::Closing(..)) {
             return;
         }
-        self.core.stop_history();
+        self.core.stop_history(true);
         let closes = self.end();
         self.core
             .publish(SessionSection::Lifecycle(Lifecycle::Closed));
