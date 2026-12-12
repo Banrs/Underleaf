@@ -34,9 +34,12 @@ extension SourceTextView {
     /// Pastes rich text as LaTeX, in line when it's a single paragraph: the pasteboard's HTML, its RTF as AppKit writes it
     /// in HTML, or its plain text.
     func pasteLaTeX(from board: NSPasteboard = .general, booktabs: Bool) -> Bool {
-        guard isEditable, let html = board.string(forType: .html) ?? board.data(forType: .rtf).flatMap({ Self.html(rtf: $0) })
-                ?? board.string(forType: .string).map({ Self.html(plain: $0) }) else { return false }
-        return apply(document.pasteRich(html, at: selectedRange(), booktabs: booktabs), named: String(localized: "Paste as LaTeX"))
+        guard isEditable, document.editable else { return false }
+        func convert(_ html: String) -> Change? { document.pasteRich(html, at: selectedRange(), booktabs: booktabs) }
+        let change = board.string(forType: .html).flatMap(convert)
+            ?? board.data(forType: .rtf).flatMap(Self.html(rtf:)).flatMap(convert)
+            ?? board.string(forType: .string).flatMap { convert(Self.html(plain: $0)) }
+        return apply(change, named: String(localized: "Paste as LaTeX"))
     }
 
     private static func html(rtf: Data) -> String? {
@@ -50,7 +53,8 @@ extension SourceTextView {
     private static func html(plain: String) -> String {
         let escaped = plain.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        return "<p>" + escaped.replacingOccurrences(of: "\n\n", with: "</p><p>") + "</p>"
+        let lines = escaped.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        return "<p>" + lines.joined(separator: "\n").replacing("\n\n", with: "</p><p>") + "</p>"
     }
 
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {

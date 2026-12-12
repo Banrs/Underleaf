@@ -2,6 +2,7 @@ import Foundation
 
 extension ProjectModel {
     func replaceAll() async {
+        guard search.canReplace, navigator.searchFilter.isEmpty else { return }
         let asked = search.searched
         let replace = Replace(query: asked.query, replacement: search.replacement, matchCase: asked.matchCase, wholeWord: asked.wholeWords)
         guard let answer = await alerting("Couldn’t Replace “\(asked.query)”", {
@@ -17,8 +18,7 @@ extension ProjectModel {
     var shownGroups: [SearchGroup] { navigator.filtered(search.groups ?? []) }
 
     func replaceChosen() async {
-        let shown = shownGroups.flatMap(\.hits)
-        guard let hit = shown.first(where: { $0.id == search.chosen }) else { return }
+        guard search.canReplace, let hit = shownGroups.lazy.flatMap(\.hits).first(where: { $0.id == search.chosen }) else { return }
         let replacement = search.replacement
         guard views?.replace(hit, with: replacement) == true else {
             // The hit's text changed since the search, so it isn't replaced unseen.

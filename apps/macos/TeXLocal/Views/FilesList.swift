@@ -176,10 +176,7 @@ struct FilesList: View {
     private func commitRename(_ node: TreeNode) {
         guard let name = rename.end(node.path, from: node.name) else { return }
         let path = node.path.parentFolder.appending(component: name)
-        Task {
-            await project.renameEntry(node.path, to: path)
-            if selection == node.path, project.files.node(at: path) != nil { selection = path }
-        }
+        Task { await project.renameEntry(node.path, to: path) }
     }
 }
 

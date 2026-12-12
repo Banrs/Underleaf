@@ -193,6 +193,22 @@ struct EditorTests {
         #expect(text.string == "Say  now" && text.document.text == text.string)
     }
 
+    @Test(arguments: ["\n", "\r", "\r\n"])
+    func plainPasteAsLaTeXKeepsParagraphsWhenHTMLHasNoContent(_ newline: String) {
+        let (editor, window) = Self.editor("before")
+        defer { window.close() }
+        let text = editor.textView, board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.declareTypes([.html, .string], owner: nil)
+        board.setString("<html><body></body></html>", forType: .html)
+        board.setString("one & two\(newline)\(newline)three", forType: .string)
+        text.selection = NSRange(location: 0, length: text.length)
+        #expect(text.pasteLaTeX(from: board, booktabs: false))
+        #expect(text.string == "one \\& two\n\nthree" && text.document.text == text.string)
+        text.undo.undo()
+        #expect(text.string == "before" && !text.undo.canUndo)
+    }
+
     @Test func continuityCamerasImagesComeInAsFiguresThroughTheFigurePath() async throws {
         let (editor, window) = Self.editor("")
         defer { window.close() }

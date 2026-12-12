@@ -303,6 +303,14 @@ private struct Renaming: View {
 struct SwitchTests {
     private let defaults = TestDefaults()
 
+    @Test func aFailedAgentAnswerIsReportedInTheWindowThatAsked() async throws {
+        let app = defaults.app(), other = app.showHome()
+        let window = app.openWindow("P")
+        window.answerAgent(.max, .dontAllow)
+        try await waitUntil { window.alert != nil }
+        #expect(window.alert?.title == "Couldn’t Change Agent Access" && other.alert == nil)
+    }
+
     @Test func eachProjectOpensInAWindowOfItsOwnOnceEvenWhenOpenedTwiceAtOnceAndHomeNeverHoldsOne() async throws {
         let (first, second) = (try await newProject(), try await newProject())
         let app = defaults.app()
@@ -463,6 +471,21 @@ struct SwitchTests {
 struct ViewsTests {
     private let defaults = TestDefaults()
 
+    @Test func commandsReachOnlyTheirIntendedHandler() {
+        let window = defaults.window(), host = UndoHost()
+        window.controller = host
+        let project = ProjectModel(id: "P", window: window)
+        let views = Views(project)
+        views.hasPDF = true
+        project.handle(.section(.openFile(OpenFile(path: "main.tex", kind: .tex, text: true))))
+        window.perform(.editBold, on: project)
+        window.perform(.pdfFind, on: project)
+        window.perform(.editPasteLaTeX, on: project)
+        #expect(views.edits == [.bold])
+        #expect(host.pdfActions.count == 1)
+        #expect(views.commands == [.editPasteLaTeX])
+    }
+
     @Test func aProjectOnItsCoreTellsItsViewsWhatTheStoreShows() async throws {
         let info = try await newProject()
         let window = defaults.window()
@@ -477,6 +500,7 @@ struct ViewsTests {
         #expect(await project.createEntry(in: "", directory: true) == "untitled-folder")
         await project.renameEntry("untitled.tex", to: "notes.tex")
         #expect(views.shown == ["main.tex", "untitled.tex", "notes.tex"])
+        #expect(project.navigator.recentFiles == ["notes.tex", "main.tex"])
         #expect(views.revealed == ["main.tex:3", "untitled.tex"])
         #expect(views.moved == ["untitled.tex", "notes.tex"])
         #expect(await project.close().value)
@@ -485,6 +509,26 @@ struct ViewsTests {
         project.engine = .xelatex
         await project.compile()
         #expect(window.alert == nil && views.shown.count == 3)
+    }
+
+    @Test func anAgentMovingAFolderKeepsTheOpenFileAndNavigationTogether() async throws {
+        let info = try await newProject(template: .blank)
+        let project = ProjectModel(id: info.id, window: defaults.window())
+        try await project.load()
+        let folder = try #require(await project.createEntry(in: "", directory: true))
+        let path = try #require(await project.createEntry(in: folder, directory: false))
+        project.navigator.fileSelection = path
+        project.expandedFolders = [folder]
+        project.foldedHeadings = ["\(path)\tIntro"]
+        project.trail.jumped(from: Place(path: path, line: 2))
+        try await project.session.call(AgentMove(from: folder, to: "chapters"))
+        let moved = "chapters/\(path.fileName)"
+        #expect(project.openPath == moved && project.navigator.fileSelection == moved)
+        #expect(project.navigator.recentFiles == [moved, "main.tex"])
+        #expect(project.expandedFolders == ["chapters"])
+        #expect(project.foldedHeadings == ["\(moved)\tIntro"])
+        #expect(project.trail.back == [Place(path: moved, line: 2)])
+        #expect(await project.close().value)
     }
 
     @Test func aFolderOpenedOrAHeadingFoldedWhileARenameOrItsUndoIsPendingStaysThatWayAndIsSaved() async throws {
@@ -523,6 +567,29 @@ struct ViewsTests {
         #expect(await project.close().value)
         let saved = try await reopened()
         #expect(saved.0 == expanded && saved.1 == folded)
+    }
+
+    @Test func aQueuedRedoCannotTrashAReplacementAfterPutBackFailed() async throws {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        var finished = false, calls: [String] = []
+        let older = UndoableTrash(undoManager: undo, trash: { "older" }, putBack: { _ in finished = true; return true })
+        let item = UndoableTrash(undoManager: undo, trash: { calls.append("trash"); return "file" }, putBack: { _ in
+            calls.append("restore")
+            return false
+        })
+        for entry in [older, item] {
+            undo.beginUndoGrouping()
+            await entry.moveToTrash()
+            undo.endUndoGrouping()
+        }
+        // Queue all four before the first restore can finish. The older action should still work.
+        undo.undo()
+        undo.redo()
+        undo.undo()
+        undo.undo()
+        try await waitUntil { finished }
+        #expect(calls == ["trash", "restore"])
     }
 
     @Test func deletingAnEntryMovesItToTheTrashWithItsUndoOnTheWindow() async throws {
@@ -775,6 +842,7 @@ struct ViewsTests {
         var shown: [String] = [], revealed: [String] = [], moved: [String] = [], refused: [String] = []
         var hasPDF = false, attention = 0
         var onApply: ((DocumentEdits, String) -> Bool)?
+        var edits: [EditorCommand] = [], commands: [MenuCommand] = []
 
         init(_ project: ProjectModel) {
             self.project = project
@@ -802,9 +870,9 @@ struct ViewsTests {
         func trashed(_ path: String) {}
         func beep() {}
         func requestAttention() { attention += 1 }
-        func perform(_ command: EditorCommand) {}
-        func perform(_ command: MenuCommand) {}
-        func validates(_ command: MenuCommand) -> Bool { false }
+        func perform(_ command: EditorCommand) { edits.append(command) }
+        func perform(_ command: MenuCommand) { commands.append(command) }
+        func validates(_ command: MenuCommand) -> Bool { command == .editPasteLaTeX }
     }
 
     private final class UndoHost: AppWindow {

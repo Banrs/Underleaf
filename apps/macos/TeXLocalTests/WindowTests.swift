@@ -295,6 +295,33 @@ struct WindowTests {
         for split in [ColumnsSplitView(), DraggedSplitView()] { #expect(!split.gestureRecognizers.isEmpty) }
     }
 
+    @Test func aNameClashKeepsTheOriginalFileSelectedUntilARenameSucceeds() async throws {
+        let info = try await newProject(template: .blank)
+        let window = defaults.window(), project = ProjectModel(id: info.id, window: window)
+        try await project.load()
+        let path = try #require(await project.createEntry(in: "", directory: false))
+        project.navigator.fileSelection = path
+        await project.renameEntry(path, to: "main.tex")
+        #expect(window.alert != nil && project.openPath == path && project.navigator.fileSelection == path)
+        window.alert = nil
+        await project.renameEntry(path, to: "notes.tex")
+        #expect(window.alert == nil && project.openPath == "notes.tex" && project.navigator.fileSelection == "notes.tex")
+        #expect(await project.close().value)
+    }
+
+    @Test func openQuicklyReopensWhileTheClosedPanelIsStillRetained() throws {
+        let model = defaults.window(), window = pixelWindow(NSSize(width: 800, height: 600), dark: false, key: false)
+        defer { window.close() }
+        let project = ProjectModel(id: "P", window: model)
+        OpenQuickly.show(for: project, over: window)
+        let first = try #require(window.childWindows?.first as? OpenQuickly)
+        first.close()
+        OpenQuickly.show(for: project, over: window)
+        let second = try #require(window.childWindows?.first as? OpenQuickly)
+        defer { second.close() }
+        #expect(first !== second && first.parent == nil)
+    }
+
     @Test func newRowsInAChoiceListRevealTheFirst() {
         let rows = ChoiceRows<Int> { _ in [] }
         rows.items = Array(0..<30)

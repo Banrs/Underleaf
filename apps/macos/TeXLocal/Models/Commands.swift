@@ -91,34 +91,6 @@ enum MenuCommand {
         }
     }
 
-    var action: Action? {
-        switch self {
-        case .editBold: .edit(.bold)
-        case .editItalic: .edit(.italic)
-        case .editUnderline: .edit(.underline)
-        case .editMath: .edit(.math)
-        case .editComment: .edit(.comment)
-        case .editMoveLineUp: .edit(.moveLineUp)
-        case .editMoveLineDown: .edit(.moveLineDown)
-        case .editDuplicateLine: .edit(.duplicateLine)
-        case .editDeleteLine: .edit(.deleteLine)
-        case .editFold: .edit(.fold)
-        case .editUnfold: .edit(.unfold)
-        case .editFoldAll: .edit(.foldAll)
-        case .editUnfoldAll: .edit(.unfoldAll)
-        case .pdfFind: .pdf(.find)
-        case .viewZoomIn: .pdf(.zoomIn)
-        case .viewZoomOut: .pdf(.zoomOut)
-        case .viewActualSize: .pdf(.zoom(.scale(1)))
-        case .viewFitWidth: .pdf(.zoom(.fitWidth))
-        case .viewFitPage: .pdf(.zoom(.fitPage))
-        case .syncInverse: .pdf(.inverseFromView)
-        default: nil
-        }
-    }
-
-    enum Action { case edit(EditorCommand), pdf(PDFAction) }
-
     var style: (symbol: String, help: String)? {
         switch self {
         case .editBold: ("bold", String(localized: "Make text bold"))
@@ -217,11 +189,6 @@ extension WindowModel {
 
     func perform(_ command: MenuCommand, on project: ProjectModel?) {
         guard app.isEnabled(command, on: project) else { return }
-        switch command.action {
-        case .edit(let edit)?: project?.views?.perform(edit)
-        case .pdf(let action)?: requestPDF(action)
-        case nil: break
-        }
         switch command {
         case .projectNew: newProject()
         case .projectOpen: openingProject = true
@@ -244,9 +211,28 @@ extension WindowModel {
         case .fileSaveVersion: prompt = .saveVersion
         case .pdfSave: if let project, let url = project.buildPDF { exporting = ExportFile(name: "\(project.name).pdf", type: .pdf) { url } }
         case .fileBrowseVersions: prompt = .versionHistory
+        case .editBold: project?.views?.perform(.bold)
+        case .editItalic: project?.views?.perform(.italic)
+        case .editUnderline: project?.views?.perform(.underline)
+        case .editMath: project?.views?.perform(.math)
+        case .editComment: project?.views?.perform(.comment)
+        case .editMoveLineUp: project?.views?.perform(.moveLineUp)
+        case .editMoveLineDown: project?.views?.perform(.moveLineDown)
+        case .editDuplicateLine: project?.views?.perform(.duplicateLine)
+        case .editDeleteLine: project?.views?.perform(.deleteLine)
+        case .editFold: project?.views?.perform(.fold)
+        case .editUnfold: project?.views?.perform(.unfold)
+        case .editFoldAll: project?.views?.perform(.foldAll)
+        case .editUnfoldAll: project?.views?.perform(.unfoldAll)
         case .editGotoLine: prompt = .gotoLine
         case .goBack, .goForward: Task { await project?.retrace(back: command == .goBack) }
+        case .pdfFind: requestPDF(.find)
         case .pdfGotoPage: prompt = .gotoPage
+        case .viewZoomIn: requestPDF(.zoomIn)
+        case .viewZoomOut: requestPDF(.zoomOut)
+        case .viewActualSize: requestPDF(.zoom(.scale(1)))
+        case .viewFitWidth: requestPDF(.zoom(.fitWidth))
+        case .viewFitPage: requestPDF(.zoom(.fitPage))
         case .viewToggleSource: toggleSource()
         case .viewTogglePDF: togglePDF()
         case .viewToggleLogs: project?.panel.shown.toggle()
@@ -255,11 +241,14 @@ extension WindowModel {
         case .compileStop: project?.stopCompile()
         case .compileClean: Task { await project?.cleanBuildFolder() }
         case .syncForward: Task { await project?.forwardSync() }
+        case .syncInverse: requestPDF(.inverseFromView)
         case .issueNext: project?.goToIssue(next: true)
         case .issuePrevious: project?.goToIssue(next: false)
         case .symbolLibrary: SymbolLibrary.toggle(app: app)
         case .insertCitation: prompt = .addCitation
-        default: project?.views?.perform(command)
+        case .openQuickly, .filePrint, .pdfOpen, .editShiftRight, .editShiftLeft, .jumpToDefinition, .findUsages, .quickHelp,
+             .editRename, .editPasteTable, .editPasteLaTeX, .viewToggleInspector:
+            project?.views?.perform(command)
         }
     }
 }

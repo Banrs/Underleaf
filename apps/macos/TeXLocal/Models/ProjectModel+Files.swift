@@ -30,27 +30,28 @@ extension ProjectModel {
     }
 
     func renameEntry(_ from: String, to: String, action: String = String(localized: "Rename")) async {
-        if let result = await performRename(from, to: to) { registerRenameUndo(from: result.from, to: result.to, action: action) }
-    }
-
-    private func registerRenameUndo(from: String, to: String, action: String) {
-        window?.undoManager?.registerAsyncUndo(withTarget: self, actionName: action, reversal: {
-            self.registerRenameUndo(from: to, to: from, action: action)
-        }, work: {
-            await self.performRename(to, to: from) != nil
+        guard let move = await performRename(from, to: to) else { return }
+        window?.undoManager?.registerAsyncUndo(withTarget: self, actionName: action, undo: {
+            await self.performRename(move.to, to: move.from) != nil
+        }, redo: {
+            await self.performRename(move.from, to: move.to) != nil
         })
     }
 
     private func performRename(_ from: String, to: String) async -> RenameResult? {
-        guard to != from, let renamed = await alerting("Couldn’t Rename “\(from.fileName)”", {
+        guard to != from else { return nil }
+        return await alerting("Couldn’t Rename “\(from.fileName)”") {
             try await session.call(Rename(from: from, to: to))
-        }), let result = renamed else { return nil }
-        trail.moved(result.from, to: result.to)
-        let remap = { (path: String) in remapPath(path, from: result.from, to: result.to) }
+        } ?? nil
+    }
+
+    /// Both the window and an agent can move an entry. Follow the event before the new open path joins Recents.
+    func renamed(_ move: Renamed) {
+        trail.moved(move.from, to: move.to)
+        let remap = { (path: String) in remapPath(path, from: move.from, to: move.to) }
         expandedFolders = Set(expandedFolders.map(remap))
         navigator.renamed(remap)
         foldedHeadings = Set(foldedHeadings.map { key in key.firstIndex(of: "\t").map { remap(String(key[..<$0])) + key[$0...] } ?? key })
-        return result
     }
 
     func deleteEntry(_ path: String) async {

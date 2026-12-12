@@ -25,6 +25,9 @@ final class ProjectSearch {
 
     var hitCount: Int { groups?.reduce(0) { $0 + $1.hits.count } ?? 0 }
 
+    /// Keep showing the last results while typing, but only replace when the field and its options match them.
+    var canReplace: Bool { usages == nil && asked == searched && hitCount > 0 }
+
     func show(_ found: Usages) {
         generation += 1
         (usages, groups, failure, chosen) = (found, found.groups, nil, nil)

@@ -92,19 +92,16 @@ final class WindowModel {
     }
 
     func rename(_ project: ProjectInfo, to name: String) async {
-        if let renamed = await renameProject(project, to: name) { registerRenameUndo(current: renamed, previous: project) }
+        guard let renamed = await renameProject(project, to: name) else { return }
+        undoManager?.registerAsyncUndo(withTarget: self, actionName: String(localized: "Rename"), undo: {
+            await self.renameProject(renamed, to: project.name) != nil
+        }, redo: {
+            await self.renameProject(project, to: renamed.name) != nil
+        })
     }
 
     private func renameProject(_ project: ProjectInfo, to name: String) async -> ProjectInfo? {
         await alerting("Couldn’t Rename “\(project.name)”") { try await app.rename(project.id, to: name) }
-    }
-
-    private func registerRenameUndo(current: ProjectInfo, previous: ProjectInfo) {
-        undoManager?.registerAsyncUndo(withTarget: self, actionName: String(localized: "Rename"), reversal: {
-            self.registerRenameUndo(current: previous, previous: current)
-        }, work: {
-            await self.renameProject(current, to: previous.name) != nil
-        })
     }
 
     func duplicate(_ project: ProjectInfo) async -> String? {
@@ -147,6 +144,12 @@ final class WindowModel {
 
     func report(_ title: String, _ error: any Error) {
         if !(error is CancellationError) { report(title, error.localizedDescription) }
+    }
+
+    func answerAgent(_ id: UInt64, _ answer: AgentAnswer) {
+        Task {
+            await alerting("Couldn’t Change Agent Access") { try await app.core.call(AnswerAgent(id: id, answer: answer)) }
+        }
     }
 
     @ObservationIgnored private var loading: Task<Bool, Never>?
