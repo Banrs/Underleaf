@@ -14,6 +14,7 @@ use crate::syntax::headings::plain_title;
 use crate::syntax::prose::Reading;
 use crate::syntax::scan::{Group, Scanner, Visit, braced};
 use crate::syntax::{SymbolKind, Text, headings, is, letter, scan};
+use crate::tagging::{self, GraphicKind};
 use crate::{FileKind, utf16};
 
 static MAGIC_COMMENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -61,7 +62,11 @@ pub struct Facts {
     pub(crate) uses: Vec<Named>,
     pub(crate) class: Option<String>,
     pub packages: Vec<String>,
+    /// The line each of `packages` is loaded on.
+    pub(crate) package_lines: Vec<u32>,
     pub new_package: Option<Place>,
+    /// The graphics with no alternative text, nor a mark that they are decoration.
+    pub(crate) undescribed: Vec<(GraphicKind, Place)>,
     pub(crate) bibliographies: Vec<String>,
     pub(crate) slips: Vec<Slip>,
     pub(crate) end: Option<Place>,
@@ -140,6 +145,19 @@ enum Folder {
     Sub(String),
 }
 
+/// The commands that read a file in: LaTeX's own, `\subfile`, and those of the `import` package.
+pub(crate) const INPUTS: [&str; 9] = [
+    "input",
+    "include",
+    "subfile",
+    "import",
+    "subimport",
+    "inputfrom",
+    "subinputfrom",
+    "includefrom",
+    "subincludefrom",
+];
+
 impl Input {
     /// The file an input command names, read from after the command's name, and where the command ends.
     pub(crate) fn read(text: &Text, command: &str, name_end: usize) -> Option<(Self, usize)> {
@@ -154,35 +172,38 @@ impl Input {
         Some((input, end))
     }
 
-    /// Whether `\import` or `\subimport` brings it in, from a folder of its own.
-    pub(crate) fn imported(&self) -> bool {
-        !matches!(self.folder, Folder::Inherited)
+    /// The name TeX is given for it, and the folders it and what it reads in are looked for in before the project's
+    /// own, the nearest first, when the file that names it is read with `within` as its folders. The `import`
+    /// package's rules: `\import` reads from the folder it names, `\subimport` from that folder under the one the
+    /// file around it is imported from, and what an imported file reads in is looked for in each folder an import
+    /// around it reads from.
+    pub(crate) fn named(&self, within: &[String]) -> (String, Vec<String>) {
+        let folder = match &self.folder {
+            Folder::Inherited => return (self.name.clone(), within.to_vec()),
+            Folder::Import(folder) => folder.clone(),
+            Folder::Sub(folder) => joined(within.first().map_or("", String::as_str), folder),
+        };
+        let name = joined(&folder, &self.name);
+        let folders = [folder].into_iter().chain(within.iter().cloned());
+        (name, folders.collect())
     }
 
+    /// The file it reads in, as `found` gives a path that is one, and the folders that file's own inputs are looked
+    /// for in.
     pub(crate) fn resolve(
         &self,
-        file: &str,
-        within: &str,
+        within: &[String],
         mut found: impl FnMut(&str) -> Option<String>,
-    ) -> Option<(String, String)> {
-        let parent = file.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let folder = match &self.folder {
-            Folder::Inherited => None,
-            Folder::Import(folder) => Some(folder.clone()),
-            Folder::Sub(folder) => Some(joined(parent, folder)),
-        };
-        let folders = match (&folder, within) {
-            (Some(folder), _) => vec![folder.as_str()],
-            (None, "") => vec![""],
-            (None, within) => vec![within, ""],
-        };
-        let name = &self.name;
-        let tex = format!("{}.tex", name.strip_suffix(".tex").unwrap_or(name));
+    ) -> Option<(String, Vec<String>)> {
+        let (name, folders) = self.named(within);
+        let tex = format!("{}.tex", name.strip_suffix(".tex").unwrap_or(&name));
         let input = folders
             .iter()
-            .flat_map(|folder| [joined(folder, &tex), joined(folder, name)])
+            .map(String::as_str)
+            .chain([""])
+            .flat_map(|folder| [joined(folder, &tex), joined(folder, &name)])
             .find_map(|rel| found(&rel))?;
-        Some((input, folder.unwrap_or_else(|| within.to_owned())))
+        Some((input, folders))
     }
 }
 
@@ -303,7 +324,12 @@ impl Visit for Reader<'_> {
                 facts.new_package = Some(after_line(text, name_end));
             }
             "usepackage" | "RequirePackage" if active => {
-                facts.packages.extend(names(true));
+                for at in listed(&text.units, name_end, true) {
+                    facts.package_lines.push(Place::of(text, at.clone()).line);
+                    facts
+                        .packages
+                        .push(String::from_utf16_lossy(&text.units[at]));
+                }
                 if name == "usepackage" {
                     facts.new_package = Some(after_line(text, name_end));
                 }
@@ -328,7 +354,7 @@ impl Visit for Reader<'_> {
                 });
                 self.defined.environments.extend(environment);
             }
-            "input" | "include" | "subfile" | "import" | "subimport" => {
+            _ if INPUTS.contains(&name) => {
                 if let Some((input, _)) = Input::read(text, name, name_end) {
                     let before = facts.headings.len();
                     facts.inputs.push(Input { before, ..input });
@@ -377,6 +403,10 @@ impl Reader<'_> {
 
     fn used(&mut self, name: &str, start: usize, name_end: usize) {
         let (text, catalog) = (self.text, &*CATALOG);
+        if let Some(graphic) = tagging::undescribed(&text.units, name, name_end) {
+            let place = Place::of(text, start..name_end);
+            self.facts.undescribed.push((graphic, place));
+        }
         let kind = match name {
             "begin" | "end" => SymbolKind::Environment,
             "includegraphics" => SymbolKind::File,
@@ -542,11 +572,11 @@ fn input(
             let end = stop + utf16::len(&name);
             (name, Folder::Inherited, stop..end, end)
         }
-        ("import" | "subimport", (Some((folder, _)), stop)) => {
+        (_, (Some((folder, _)), stop)) if INPUTS.contains(&command) => {
             let folder = folder.trim().to_owned();
-            let folder = match command {
-                "import" => Folder::Import(folder),
-                _ => Folder::Sub(folder),
+            let folder = match command.starts_with("sub") {
+                false => Folder::Import(folder),
+                true => Folder::Sub(folder),
             };
             let (Some((name, at)), end) = braced(units, stop) else {
                 return None;

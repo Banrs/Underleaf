@@ -1,0 +1,80 @@
+% A two-column conference paper. For a journal article, change conference to journal.
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+% Sorts the numbers in a citation and joins a run of them: [1]--[3].
+\usepackage{cite}
+
+\title{Paper Title}
+
+% One block for each author: \IEEEauthorblockN has the name, \IEEEauthorblockA the affiliation.
+\author{\IEEEauthorblockN{First Author}
+\IEEEauthorblockA{Department, First University\\
+City, Country\\
+first.author@example.org}
+\and
+\IEEEauthorblockN{Second Author}
+\IEEEauthorblockA{Department, Second University\\
+City, Country\\
+second.author@example.org}}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+A summary of the paper in one paragraph: the problem, what you did, and what you found.
+\end{abstract}
+
+\begin{IEEEkeywords}
+first keyword, second keyword, third keyword
+\end{IEEEkeywords}
+
+\section{Introduction}
+Say what problem the paper solves and why it matters. Cite what you build on, a paper~\cite{knuth1984} or
+several sources at once~\cite{lamport1994, shannon1948}; the entries are in the file references.bib.
+
+\section{Method}
+Describe what you did. A numbered equation has a label:
+\begin{equation}
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+  \label{eq:gauss}
+\end{equation}
+and the text refers to it by that label, as in~\eqref{eq:gauss}.
+
+\section{Results}
+Fig.~\ref{fig:example} is one column wide, and Table~\ref{tab:results} has its caption above it, as IEEE asks.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/example}
+  \caption{What the figure shows.}
+  \label{fig:example}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{What the Table Shows}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+Say what you found and what comes next.
+
+\section*{Acknowledgment}
+Thank the people and the funding that helped.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

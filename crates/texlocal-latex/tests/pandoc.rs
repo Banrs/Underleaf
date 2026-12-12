@@ -1,4 +1,5 @@
-use texlocal_latex::rich::{Block, Inline, pandoc, write};
+use texlocal_latex::rich::write::{Engine, Script};
+use texlocal_latex::rich::{Block, Document, Inline, pandoc, write};
 
 fn fixture(name: &str) -> String {
     let path = format!(
@@ -109,7 +110,7 @@ Inside a div.
 
 \end{document}
 "#;
-    assert_eq!(write::document(&document, true), expected);
+    assert_eq!(write::document(&document, true).text, expected);
     let left = [("Page numbers and notes in citations", 2), ("Raw HTML", 2)];
     assert_eq!(left_out(&document), left);
 }
@@ -117,13 +118,92 @@ Inside a div.
 #[test]
 fn without_a_bibliography_or_anything_needing_a_package_a_main_file_is_bare() {
     let document = pandoc::read(&fixture("everything.json"), |_| None).unwrap();
-    let written = write::document(&document, false);
+    let written = write::document(&document, false).text;
     assert!(!written.contains("\\bibliography"));
     assert!(!written.contains("graphicx"));
     let json = r#"{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"Hi"}]}]}"#;
     let document = pandoc::read(json, |_| None).unwrap();
     let expected = "\\documentclass{article}\n\\usepackage[T1]{fontenc}\n\n\\begin{document}\n\nHi\n\n\\end{document}\n";
-    assert_eq!(write::document(&document, true), expected);
+    assert_eq!(write::document(&document, true).text, expected);
+}
+
+fn main_file(text: &str) -> (String, Engine, Vec<Script>) {
+    let document = Document {
+        title: Vec::new(),
+        authors: Vec::new(),
+        date: Vec::new(),
+        r#abstract: Vec::new(),
+        blocks: vec![Block::Paragraph(vec![Inline::Text(text.to_owned())])],
+        left_out: Vec::new(),
+    };
+    let written = write::document(&document, false);
+    let preamble = written.text.split("\n\n").next().unwrap();
+    let preamble = preamble.strip_prefix("\\documentclass{article}\n").unwrap();
+    (preamble.to_owned(), written.engine, written.lacking)
+}
+
+#[test]
+fn a_main_file_is_written_for_pdflatex_while_its_fonts_have_every_character() {
+    let (preamble, engine, lacking) = main_file("Café, naïve Œuvre: “quoted” – 5 € © Łódź ǎ");
+    assert_eq!(preamble, "\\usepackage[T1]{fontenc}");
+    assert_eq!((engine, lacking), (Engine::Pdflatex, vec![]));
+    // Spaces and breaks no font has a glyph for are written as the commands that make them.
+    let document = "A\u{2009}thin, a\u{202f}narrow, an\u{2002}en, an\u{2003}em, a\u{200b}zero, soft\u{ad}hyphen\u{feff}.";
+    let (_, engine, _) = main_file(document);
+    assert_eq!(engine, Engine::Pdflatex);
+    let blocks = [Block::Paragraph(vec![Inline::Text(document.to_owned())])];
+    assert_eq!(
+        write::latex(&blocks, &write::Options { booktabs: true }),
+        "A\\,thin, a\\,narrow, an\\enspace{}en, an\\quad{}em, a\\hspace{0pt}zero, soft\\-hyphen."
+    );
+}
+
+#[test]
+fn a_main_file_with_characters_pdflatex_lacks_is_written_for_an_engine_that_takes_any_font() {
+    // Latin Modern has this letter, so no font is looked for.
+    let (preamble, engine, lacking) = main_file("Għajn");
+    assert_eq!(preamble, "\\usepackage{fontspec}");
+    assert_eq!((engine, lacking), (Engine::Xelatex, vec![]));
+
+    let (preamble, engine, lacking) = main_file("Ελληνικά, Привет and ✓");
+    assert_eq!(
+        preamble,
+        "\\usepackage{fontspec}\n\
+         % Latin Modern lacks some of this text's characters: name a font that has them.\n\
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{}"
+    );
+    assert_eq!(engine, Engine::Xelatex);
+    assert_eq!(lacking, [Script::Greek, Script::Cyrillic, Script::Other]);
+
+    let (preamble, engine, lacking) = main_file("日本語の文章");
+    assert_eq!(
+        preamble,
+        "\\usepackage{fontspec}\n\
+         \\XeTeXlinebreaklocale \"ja\"\n\\XeTeXlinebreakskip = 0pt plus 1pt\n\
+         % Latin Modern lacks this text's characters: name a font that has them.\n\
+         % \\setmainfont{}"
+    );
+    assert_eq!(
+        (engine, lacking),
+        (Engine::Xelatex, vec![Script::Han, Script::Kana])
+    );
+}
+
+#[test]
+fn a_main_file_with_hebrew_or_arabic_letters_is_written_for_lualatex_with_babel_ordering_them() {
+    let (preamble, engine, lacking) = main_file("שלום, مرحبا and 한국어");
+    assert_eq!(
+        preamble,
+        "\\usepackage{fontspec}\n\
+         \\usepackage[bidi=basic]{babel}\n\
+         \\babelprovide[import, onchar=ids fonts]{hebrew}\n\
+         \\babelprovide[import, onchar=ids fonts]{arabic}\n\
+         \\babelprovide[import, onchar=ids fonts]{korean}\n\
+         % Latin Modern lacks some of this text's characters: name a font that has them.\n\
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{}"
+    );
+    assert_eq!(engine, Engine::Lualatex);
+    assert_eq!(lacking, [Script::Hebrew, Script::Arabic, Script::Hangul]);
 }
 
 #[test]
@@ -174,7 +254,7 @@ fn a_tree_from_before_pandoc_3_is_refused_naming_its_version_and_one_nested_with
     let refused = pandoc::read(json, |_| None).unwrap_err();
     assert_eq!(
         refused.text,
-        "Importing needs Pandoc 3 or later, and this Pandoc gave its document tree as version 1.22.2.1."
+        "Importing needs Pandoc 3.1.6 or later, and this Pandoc gave its document tree as version 1.22.2.1."
     );
     assert!(pandoc::read("[1,", |_| None).is_err());
     let nested = "{\"t\":\"Div\",\"c\":[[\"\",[],[]],[".repeat(100_000);

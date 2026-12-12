@@ -124,7 +124,7 @@ pub(crate) fn import_files(
     })
 }
 
-fn validate<'a>(
+pub(crate) fn validate<'a>(
     files: impl Iterator<Item = &'a str>,
 ) -> Result<(Vec<String>, HashSet<String>), CoreError> {
     let mut seen = HashSet::new();
@@ -171,7 +171,7 @@ fn keep_both(path: &str, clashes: &[Clash]) -> String {
     renamed.unwrap_or_else(|| path.to_string())
 }
 
-fn occupant(base: &Path, rel: &str) -> Option<String> {
+pub(crate) fn occupant(base: &Path, rel: &str) -> Option<String> {
     for end in rel
         .match_indices('/')
         .map(|(end, _)| end)
@@ -226,38 +226,73 @@ struct Opened {
     main: Option<String>,
 }
 
-impl Opened {
-    fn of_zip(base: String, mut zip: ZipArchive<File>) -> Result<Self, CoreError> {
-        if zip.len() > projects::MAX_FILES {
-            return Err(CoreError::bad_request(messages::zip_too_many_files(&base)));
-        }
-        let mut files = Vec::new();
-        for i in 0..zip.len() {
-            let entry = zip.by_index_raw(i)?;
-            let Ok(name) = entry.name() else { continue };
-            let name = name.replace('\\', "/");
-            let segments = match normalize_segments(&name, messages::path_escapes) {
-                Ok(s) if entry.is_file() && !s.is_empty() && !name.contains('\0') => s,
-                _ => continue,
-            };
-            if !segments.iter().any(|s| projects::is_litter(s)) {
-                files.push((segments.join("/"), Source::Zip(i)));
-            }
-        }
-        let top =
-            (files.first()).and_then(|(path, _)| Some(format!("{}/", path.split_once('/')?.0)));
-        if let Some(top) = top.filter(|top| files.iter().all(|(path, _)| path.starts_with(top))) {
-            for (path, _) in &mut files {
-                path.drain(..top.len());
-            }
-        }
-        Ok(Self {
-            base,
-            zip: Some(zip),
-            files,
-            main: None,
-        })
+/// A zip's files, each by its path and its place in the zip.
+pub(crate) type Zipped = Vec<(String, usize)>;
+
+/// A zip opened for reading and the files it holds, without what a project never takes from one.
+pub(crate) fn zip_files(src: &Path) -> Result<(ZipArchive<File>, Zipped), CoreError> {
+    let file = File::open(src).map_err(CoreError::at(src))?;
+    let mut zip = ZipArchive::new(file).map_err(|err| match err {
+        ZipError::Io(err) => CoreError::at(src)(err),
+        err => CoreError::bad_request(messages::not_a_zip(file_name(src), err)),
+    })?;
+    if zip.len() > projects::MAX_FILES {
+        let stem = src.file_stem().unwrap_or_default().to_string_lossy();
+        return Err(CoreError::bad_request(messages::zip_too_many_files(stem)));
     }
+    let mut files = Vec::new();
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i)?;
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/");
+        let segments = match normalize_segments(&name, messages::path_escapes) {
+            Ok(s) if entry.is_file() && !s.is_empty() && !name.contains('\0') => s,
+            _ => continue,
+        };
+        if !segments.iter().any(|s| projects::is_litter(s)) {
+            files.push((segments.join("/"), i));
+        }
+    }
+    Ok((zip, files))
+}
+
+/// Drops the folder that holds every file, as a zip of a folder has one.
+pub(crate) fn without_top_folder<T>(files: &mut [(String, T)]) {
+    let top = (files.first()).and_then(|(path, _)| Some(format!("{}/", path.split_once('/')?.0)));
+    if let Some(top) = top.filter(|top| files.iter().all(|(path, _)| path.starts_with(top))) {
+        for (path, _) in files {
+            path.drain(..top.len());
+        }
+    }
+}
+
+/// Refuses files that unpack to more than a project holds.
+pub(crate) fn check_unzipped(
+    zip: &mut ZipArchive<File>,
+    entries: impl IntoIterator<Item = usize>,
+) -> Result<(), CoreError> {
+    let mut unzipped = 0;
+    for i in entries {
+        unzipped += u128::from(zip.by_index_raw(i)?.size());
+    }
+    if unzipped > MAX_UNZIPPED {
+        return Err(CoreError::bad_request(messages::zip_too_large()));
+    }
+    Ok(())
+}
+
+/// Unpacks one file of a zip into `dest`, no further than the size the zip gives for it.
+pub(crate) fn unzip(
+    zip: &mut ZipArchive<File>,
+    i: usize,
+    dest: &mut impl Write,
+) -> Result<(), CoreError> {
+    let mut entry = zip.by_index(i)?;
+    let size = entry.size();
+    if io::copy(&mut Read::take(&mut entry, size + 1), dest)? > size {
+        return Err(CoreError::bad_request(messages::zip_too_large()));
+    }
+    Ok(())
 }
 
 fn open(src: &Path) -> Result<Opened, CoreError> {
@@ -268,15 +303,15 @@ fn open(src: &Path) -> Result<Opened, CoreError> {
         .into_owned();
     let ext = src.extension().map(|ext| fold_case(&ext.to_string_lossy()));
     if ext.as_deref() == Some("zip") {
-        let file = File::open(src).map_err(CoreError::at(src))?;
-        let zip = ZipArchive::new(file).map_err(|err| match err {
-            ZipError::Io(err) => CoreError::at(src)(err),
-            err => {
-                let name = file_name(src);
-                CoreError::bad_request(messages::not_a_zip(name, err))
-            }
-        })?;
-        return Opened::of_zip(stem, zip);
+        let (zip, mut files) = zip_files(src)?;
+        without_top_folder(&mut files);
+        let files = files.into_iter().map(|(path, i)| (path, Source::Zip(i)));
+        return Ok(Opened {
+            base: stem,
+            zip: Some(zip),
+            files: files.collect(),
+            main: None,
+        });
     }
     let path = paths::utf8_name(src)?.to_owned();
     if file_kind(&path) != FileKind::Tex {
@@ -377,15 +412,11 @@ fn write_files(
 ) -> Result<(), CoreError> {
     validate(files.iter().map(|(path, _)| path.as_str()))?;
     if let Some(zip) = zip.as_deref_mut() {
-        let mut unzipped = 0;
-        for (_, source) in files {
-            if let Source::Zip(i) = source {
-                unzipped += u128::from(zip.by_index_raw(*i)?.size());
-            }
-        }
-        if unzipped > MAX_UNZIPPED {
-            return Err(CoreError::bad_request(messages::zip_too_large()));
-        }
+        let zipped = files.iter().filter_map(|(_, source)| match source {
+            Source::Zip(i) => Some(*i),
+            Source::File(_) => None,
+        });
+        check_unzipped(zip, zipped)?;
     }
     for (path, source) in files {
         let abs = root.join(rel_key(path)?);
@@ -396,13 +427,7 @@ fn write_files(
                 let mut origin = File::open(path).map_err(CoreError::at(path))?;
                 io::copy(&mut origin, &mut dest)?;
             }
-            Source::Zip(i) => {
-                let mut entry = zip.as_mut().expect("a zip source").by_index(*i)?;
-                let size = entry.size();
-                if io::copy(&mut Read::take(&mut entry, size + 1), &mut dest)? > size {
-                    return Err(CoreError::bad_request(messages::zip_too_large()));
-                }
-            }
+            Source::Zip(i) => unzip(zip.as_mut().expect("a zip source"), *i, &mut dest)?,
         }
         dest.flush()?;
     }

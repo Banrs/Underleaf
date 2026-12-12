@@ -2,7 +2,7 @@
 //! most, and entries never cited. Each finding comes with the change that fixes it, when there is one, and nothing is
 //! changed until that change is asked for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -135,28 +135,32 @@ pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Findi
     found
 }
 
-/// For each entry, the one it is a duplicate of: of the entries that are the same work, the first that is cited is
-/// kept, else the first. Entries with the same key are left to the check for keys defined twice.
+/// For each entry, the one it is a duplicate of: of the entries that are each the same work as every other, the first
+/// that is cited is kept, else the first. An entry that is the same work as only some of them isn't one of them: one
+/// with no DOI can be the same as two whose DOIs differ. Entries with the same key are left to the check for keys
+/// defined twice.
 fn duplicates(entries: &[Entry], cited: impl Fn(&Entry) -> bool) -> Vec<Option<usize>> {
     let works: Vec<Work> = entries
         .iter()
         .map(|entry| Work::of(&entry.fields))
         .collect();
-    let mut first: Vec<usize> = (0..entries.len()).collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut of: Vec<usize> = Vec::with_capacity(entries.len());
     for i in 0..entries.len() {
         let same = |&j: &usize| entries[j].key != entries[i].key && works[j].same(&works[i]);
-        if let Some(j) = (0..i).find(same) {
-            first[i] = first[j];
+        let group = groups.iter().position(|group| group.iter().all(same));
+        of.push(group.unwrap_or(groups.len()));
+        match group {
+            Some(group) => groups[group].push(i),
+            None => groups.push(vec![i]),
         }
     }
-    let mut kept: HashMap<usize, usize> = HashMap::new();
-    for (i, entry) in entries.iter().enumerate() {
-        let kept = kept.entry(first[i]).or_insert(i);
-        if cited(entry) && !cited(&entries[*kept]) {
-            *kept = i;
-        }
-    }
-    let kept = |i: usize| Some(kept[&first[i]]).filter(|&k| entries[k].key != entries[i].key);
+    let kept = |group: &Vec<usize>| {
+        let cited = group.iter().find(|&&i| cited(&entries[i]));
+        *cited.unwrap_or(&group[0])
+    };
+    let kept: Vec<usize> = groups.iter().map(kept).collect();
+    let kept = |i: usize| Some(kept[of[i]]).filter(|&k| entries[k].key != entries[i].key);
     (0..entries.len()).map(kept).collect()
 }
 
@@ -329,6 +333,25 @@ mod tests {
         assert_eq!(refused("c", "a"), "not_same_work");
         assert_eq!(refused("a", "a"), "not_same_work");
         assert_eq!(refused("gone", "a"), "no_citation");
+    }
+
+    #[test]
+    fn an_entry_that_is_the_same_work_as_two_that_differ_is_merged_with_the_first_alone() {
+        let bib = "@misc{loose, title={Notes}, year={1843}}\n\
+                   @misc{first, title={Notes}, year={1843}, doi={10.1000/first}}\n\
+                   @misc{second, title={Notes}, year={1843}, doi={10.1000/second}}\n\
+                   @misc{third, title={Other}, doi={https://doi.org/10.1000/SECOND}}\n";
+        let duplicates: Vec<_> = (tidied(bib, &[]).into_iter())
+            .filter(|(kind, ..)| *kind == FindingKind::Duplicate)
+            .map(|(_, key, line, fix)| (key, line, fix))
+            .collect();
+        assert_eq!(
+            duplicates,
+            [
+                ("first".into(), 2, merge("first", "loose")),
+                ("third".into(), 4, merge("third", "second")),
+            ]
+        );
     }
 
     #[test]

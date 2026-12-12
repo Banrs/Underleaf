@@ -96,6 +96,16 @@ fn at(value: &Value) -> String {
     }
 }
 
+/// A count beside the limit set for it: `7 words, 2 over the limit of 5`.
+fn against(count: u64, one: &str, many: &str, limit: &Value) -> String {
+    let counted = plural(count, one, many);
+    match (limit["limit"].as_u64(), limit["over"].as_u64()) {
+        (Some(limit), Some(0)) => format!("{counted}, within the limit of {limit}"),
+        (Some(limit), Some(over)) => format!("{counted}, {over} over the limit of {limit}"),
+        _ => counted,
+    }
+}
+
 fn engine(value: &Value) -> &str {
     match str(value) {
         "xelatex" => "XeLaTeX",
@@ -105,12 +115,19 @@ fn engine(value: &Value) -> &str {
 }
 
 fn build(build: &Value) -> String {
+    let pages = match build["pages"].as_u64() {
+        Some(pages) => {
+            let pages = against(pages, "page", "pages", &build["pageLimit"]);
+            format!(" The PDF has {pages}.")
+        }
+        None => String::new(),
+    };
     if build["compiling"] == true {
-        return "Compiling now.".into();
+        return format!("Compiling now.{pages}");
     }
     let last = &build["last"];
     if last.is_null() {
-        return "Not built since the project opened.".into();
+        return format!("Not built since the project opened.{pages}");
     }
     let how = if last["stopped"] == true {
         "stopped"
@@ -127,7 +144,7 @@ fn build(build: &Value) -> String {
         ""
     };
     format!(
-        "The last build {how} after {seconds:.1} s, with {}, {} and {}.{outdated}",
+        "The last build {how} after {seconds:.1} s, with {}, {} and {}.{outdated}{pages}",
         plural(count("errors"), "error", "errors"),
         plural(count("warnings"), "warning", "warnings"),
         plural(count("badBoxes"), "bad box", "bad boxes"),
@@ -136,8 +153,18 @@ fn build(build: &Value) -> String {
 
 fn settings(settings: &Value) -> String {
     let yes_no = |value: &Value| if value == true { "on" } else { "off" };
+    let limit = |key: &str, one, many| Some(plural(settings[key].as_u64()?, one, many));
+    let limits = [
+        limit("wordLimit", "word", "words"),
+        limit("pageLimit", "page", "pages"),
+    ];
+    let limits: Vec<String> = limits.into_iter().flatten().collect();
+    let limits = match limits.is_empty() {
+        true => String::new(),
+        false => format!(" Limited to {}.", and(&limits)),
+    };
     format!(
-        "Main file {}, built with {}; shell escape {}; stopping at the first error {}.",
+        "Main file {}, built with {}; shell escape {}; stopping at the first error {}.{limits}",
         str(&settings["mainFile"]),
         engine(&settings["engine"]),
         yes_no(&settings["shellEscape"]),
@@ -152,6 +179,10 @@ pub(crate) fn settings_changed(now: &Value) -> String {
 pub(crate) fn summary(summary: &Value) -> String {
     let mut text = format!("“{}” at {}\n", str(&summary["name"]), str(&summary["root"]));
     let _ = writeln!(text, "{}", settings(&summary["settings"]));
+    if let Some(words) = summary["words"].as_u64() {
+        let words = against(words, "word", "words", &summary["wordLimit"]);
+        let _ = writeln!(text, "{words}.");
+    }
     match summary["pdf"].as_str() {
         Some(pdf) => _ = writeln!(text, "PDF: {pdf}"),
         None => text.push_str("No PDF yet.\n"),
@@ -381,7 +412,10 @@ pub(crate) fn comments(files: Value, page: Paged) -> (String, Value) {
 pub(crate) fn outline(outline: &Value) -> String {
     let headings = items(&outline["headings"]);
     let words = outline["words"].as_u64().unwrap_or_default();
-    let mut text = format!("{}.", plural(words, "word", "words"));
+    let mut text = format!(
+        "{}.",
+        against(words, "word", "words", &outline["wordLimit"])
+    );
     if headings.is_empty() {
         text.push_str(" No headings.");
     }
@@ -490,6 +524,8 @@ pub(crate) enum Change {
     Commented(String, u32),
     Replied(String, u32),
     Resolved(String, u32),
+    Noted(String, u32),
+    Tagging(bool),
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -544,10 +580,31 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
         Change::Restore(id) if written.is_empty() => {
             return format!("The files are already as version {id} has them, so nothing changed.");
         }
+        Change::Tagging(on) if written.is_empty() => {
+            let now = if *on { "on" } else { "off" };
+            return format!("Tagging is {now} already, so nothing changed.");
+        }
+        Change::Tagging(true) => format!(
+            "Turned tagging on in {first}: its \\DocumentMetadata, above \\documentclass, now has tagging=on. \
+             Compile, then read `tagging` for what tagging doesn’t cover."
+        ),
+        Change::Tagging(false) => format!(
+            "Turned tagging off in {first}, taking tagging=on out of its \\DocumentMetadata."
+        ),
         Change::Commented(path, line) => format!("Added a comment above line {line} of {path}."),
         Change::Replied(path, line) => format!("Replied to the comment at {path}:{line}."),
         Change::Resolved(path, line) => {
             format!("Resolved the comment at {path}:{line}, taking its lines out.")
+        }
+        Change::Noted(path, line) => {
+            let package = match (change["addedTo"].as_str(), &change["needsPackage"]) {
+                (Some(file), _) => format!(" and added \\usepackage{{todonotes}} to {file}"),
+                (None, Value::Bool(true)) => {
+                    ". No file of the document has a preamble, so \\usepackage{todonotes} is still to add".into()
+                }
+                _ => String::new(),
+            };
+            format!("Turned the comment at {path}:{line} into todonotes notes{package}.")
         }
         Change::Restore(id) => {
             let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();
@@ -608,6 +665,81 @@ pub(crate) fn tidied(findings: Value, page: Paged) -> (String, Value) {
         )
     };
     paged(page, owned_items(findings), "findings", heading, line)
+}
+
+/// Whether the main file asks for a tagged PDF, and what tagging doesn't cover in the project.
+pub(crate) fn tagging(report: &Value) -> String {
+    let mut text = match str(&report["tagging"]) {
+        "on" => "Tagging is on: the main file asks LaTeX to tag the PDF.",
+        "ownKeys" => {
+            "The main file sets tagging with its own testphase or tagging-setup keys, which TeXLocal leaves as \
+             they are."
+        }
+        _ => "Tagging is off: `set_tagging` turns it on in the main file.",
+    }
+    .to_owned();
+    for problem in items(&report["problems"]) {
+        let _ = write!(text, "\n{}", str(&problem["text"]));
+    }
+    let read = str(&report["listRead"]);
+    let packages = items(&report["packages"]);
+    let _ = match packages.len() as u64 {
+        0 => write!(
+            text,
+            "\nNo package the document loads is in TeXLocal’s copy of the LaTeX Project’s tagging-status list, \
+             read on {read}."
+        ),
+        count => write!(
+            text,
+            "\n{} the document loads {} work with tagging, by TeXLocal’s copy of the LaTeX Project’s \
+             tagging-status list, read on {read}:",
+            plural(count, "package", "packages"),
+            if count == 1 { "doesn’t" } else { "don’t" },
+        ),
+    };
+    for package in packages {
+        let status = match str(&package["status"]) {
+            "noSupport" => "not supported, and not expected to be",
+            _ => "not compatible yet; an update is expected",
+        };
+        let _ = write!(
+            text,
+            "\n  {} ({}): {status}",
+            str(&package["name"]),
+            at(package)
+        );
+    }
+    if let Some(through) = report["listThrough"].as_str() {
+        let _ = write!(
+            text,
+            "\nThe copy holds the list’s packages in name order only as far as “{through}”: a package named after \
+             that isn’t checked here. The whole list is at https://latex3.github.io/tagging-project/tagging-status/."
+        );
+    }
+    let figures = items(&report["figures"]);
+    let _ = match figures.len() as u64 {
+        0 => write!(
+            text,
+            "\nEvery graphic has alternative text or is marked as decoration."
+        ),
+        count => write!(
+            text,
+            "\n{} no alternative text. Give each `alt={{…}}` in its options, or `artifact` if it is decoration:",
+            match count {
+                1 => "1 graphic has".to_owned(),
+                count => format!("{count} graphics have"),
+            }
+        ),
+    };
+    for figure in figures {
+        let kind = match str(&figure["kind"]) {
+            "tikz" => "a TikZ picture",
+            "picture" => "a picture environment",
+            _ => "\\includegraphics",
+        };
+        let _ = write!(text, "\n  {}: {kind}", at(figure));
+    }
+    text
 }
 
 /// What importing a library added, under which keys, and what it left out as there already.
@@ -1267,6 +1399,66 @@ mod tests {
              {\"type\":\"merge\",\"value\":{\"remove\":\"b\",\"keep\":\"a\"}}: takes out “b” and cites “a” in its \
              place.\nrefs.bib:9: “c” is never cited."
         );
+    }
+
+    #[test]
+    fn a_tagging_report_reads_with_what_stands_in_the_way_its_packages_and_its_graphics() {
+        let report = json!({
+            "tagging": "ownKeys",
+            "problems": [{ "text": "This LaTeX is too old." }],
+            "packages": [
+                { "name": "bidi", "status": "noSupport", "file": "main.tex", "line": 3 },
+                { "name": "caption", "status": "currentlyIncompatible", "file": "pre.tex", "line": 1 },
+            ],
+            "figures": [
+                { "kind": "tikz", "file": "fig.tex", "line": 2 },
+                { "kind": "picture", "file": "fig.tex", "line": 9 },
+            ],
+            "listRead": "2026-12-10",
+            "listThrough": "esint",
+        });
+        assert_eq!(
+            tagging(&report),
+            "The main file sets tagging with its own testphase or tagging-setup keys, which TeXLocal leaves as they \
+             are.\nThis LaTeX is too old.\n2 packages the document loads don’t work with tagging, by TeXLocal’s copy \
+             of the LaTeX Project’s tagging-status list, read on 2026-12-10:\n  bidi (main.tex:3): not supported, and \
+             not expected to be\n  caption (pre.tex:1): not compatible yet; an update is expected\nThe copy holds the \
+             list’s packages in name order only as far as “esint”: a package named after that isn’t checked here. \
+             The whole list is at https://latex3.github.io/tagging-project/tagging-status/.\n2 graphics have no \
+             alternative text. Give each `alt={…}` in its options, or `artifact` if it is decoration:\n  fig.tex:2: a \
+             TikZ picture\n  fig.tex:9: a picture environment"
+        );
+        let clear = json!({ "tagging": "on", "problems": [], "packages": [], "figures": [], "listRead": "2027-01-05" });
+        assert_eq!(
+            tagging(&clear),
+            "Tagging is on: the main file asks LaTeX to tag the PDF.\nNo package the document loads is in TeXLocal’s \
+             copy of the LaTeX Project’s tagging-status list, read on 2027-01-05.\nEvery graphic has alternative text \
+             or is marked as decoration."
+        );
+    }
+
+    #[test]
+    fn a_page_count_reads_beside_the_build_against_its_limit() {
+        let last = json!({ "ok": true, "stopped": false, "durationMs": 1200, "errors": 0, "warnings": 1, "badBoxes": 0 });
+        let over = json!({
+            "compiling": false, "outdated": false, "last": last,
+            "pages": 12, "pageLimit": { "limit": 10, "over": 2 },
+        });
+        assert_eq!(
+            build(&over),
+            "The last build succeeded after 1.2 s, with 0 errors, 1 warning and 0 bad boxes. The PDF has 12 pages, 2 \
+             over the limit of 10."
+        );
+        let reopened = json!({
+            "compiling": false, "outdated": false, "last": null,
+            "pages": 1, "pageLimit": { "limit": 10, "over": 0 },
+        });
+        assert_eq!(
+            build(&reopened),
+            "Not built since the project opened. The PDF has 1 page, within the limit of 10."
+        );
+        let unlimited = json!({ "compiling": true, "pages": 3, "pageLimit": null });
+        assert_eq!(build(&unlimited), "Compiling now. The PDF has 3 pages.");
     }
 
     #[test]

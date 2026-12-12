@@ -1,5 +1,5 @@
 //! Pandoc, which is GPL-licensed, so run as a program and never linked or bundled: one installed already, or the
-//! official release TeXLocal downloads into its own folder.
+//! official release TeXLocal downloads into its own folder. Either is run only from Pandoc 3.1.6 on.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +16,9 @@ use crate::release;
 use crate::service::Service;
 use crate::tex::executable;
 
-const REPOSITORY: &str = "https://github.com/jgm/pandoc";
+const RELEASE: &str = "https://api.github.com/repos/jgm/pandoc/releases/latest";
+/// The oldest Pandoc that is run.
+const OLDEST: [u32; 3] = [3, 1, 6];
 const UNFINISHED: &str = ".texlocal-pandoc-";
 const PROBE: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -32,7 +34,7 @@ fn own(state_dir: &Path) -> PathBuf {
     state_dir.join("pandoc")
 }
 
-/// The Pandoc that runs: the first from Pandoc 3 on in the TeX tools' path, which has the usual places, else
+/// The Pandoc that runs: the first from Pandoc 3.1.6 on in the TeX tools' path, which has the usual places, else
 /// TeXLocal's own.
 pub(crate) async fn found(service: &Service) -> Result<PandocStatus, CoreError> {
     let path_env = service.tool_paths().0;
@@ -51,12 +53,7 @@ pub(crate) async fn found(service: &Service) -> Result<PandocStatus, CoreError> 
             .nth(1)
             .unwrap_or_default()
             .to_owned();
-        if version
-            .split('.')
-            .next()
-            .and_then(|major| major.parse().ok())
-            >= Some(3)
-        {
+        if new_enough(&version) {
             let path = pandoc.to_string_lossy().into_owned();
             return Ok(PandocStatus { path, version });
         }
@@ -66,6 +63,12 @@ pub(crate) async fn found(service: &Service) -> Result<PandocStatus, CoreError> 
         Some(version) => messages::old_pandoc_installed(version),
         None => messages::no_pandoc(),
     }))
+}
+
+/// Whether a version is one that is run. Its parts are numbers, so 3.1.11 comes after 3.1.6.
+fn new_enough(version: &str) -> bool {
+    let parts: Result<Vec<u32>, _> = version.split('.').map(str::parse).collect();
+    parts.is_ok_and(|parts| parts.as_slice() >= OLDEST.as_slice())
 }
 
 pub(crate) fn command(pandoc: &PandocStatus, path_env: &str) -> Command {
@@ -88,38 +91,31 @@ pub(crate) fn failed(said: &str) -> CoreError {
     CoreError::internal(messages::pandoc_failed(self::said(said)))
 }
 
-/// Downloads the latest Pandoc into TeXLocal's own folder, over the one there before.
+/// Downloads the latest Pandoc into TeXLocal's own folder, over the one there before, once the download is the file
+/// GitHub's digest for it says.
 pub(crate) async fn install(service: &Service) -> Result<PandocStatus, CoreError> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = INSTALLING.lock().await;
     let target = own(&service.state_dir);
     let temp = release::beside(&target, UNFINISHED)?;
-    let ending = ending(std::env::consts::OS, std::env::consts::ARCH)
+    let named = named(std::env::consts::OS, std::env::consts::ARCH)
         .ok_or_else(|| CoreError::internal(messages::no_download("Pandoc")))?;
     let (processes, path_env) = (&service.processes, service.tool_paths().0);
-    let version = release::latest_tag(processes, "Pandoc", REPOSITORY, &path_env).await?;
-    let archive = temp.path().join("download");
-    let url = download(&version, ending);
-    release::fetch(processes, "Pandoc", &url, &archive, &path_env).await?;
-    release::extract(processes, "Pandoc", &archive, temp.path(), &path_env).await?;
+    release::unpack(processes, "Pandoc", RELEASE, named, temp.path(), &path_env).await?;
     place(temp.path(), &target)?;
     found(service).await
 }
 
-/// How the name of the release's download for a system and processor ends.
-fn ending(os: &str, arch: &str) -> Option<&'static str> {
-    match (os, arch) {
-        ("macos", "aarch64") => Some("-arm64-macOS.zip"),
-        ("macos", "x86_64") => Some("-x86_64-macOS.zip"),
-        ("linux", "aarch64") => Some("-linux-arm64.tar.gz"),
-        ("linux", "x86_64") => Some("-linux-amd64.tar.gz"),
-        _ => None,
-    }
-}
-
-/// Where a release's download is. Pandoc's tags are its versions, which its downloads are named after.
-fn download(version: &str, ending: &str) -> String {
-    format!("{REPOSITORY}/releases/download/{version}/pandoc-{version}{ending}")
+/// How the name of the release's download for a system and processor starts and ends, around its version.
+fn named(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
+    let ending = match (os, arch) {
+        ("macos", "aarch64") => "-arm64-macOS.zip",
+        ("macos", "x86_64") => "-x86_64-macOS.zip",
+        ("linux", "aarch64") => "-linux-arm64.tar.gz",
+        ("linux", "x86_64") => "-linux-amd64.tar.gz",
+        _ => return None,
+    };
+    Some(("pandoc-", ending))
 }
 
 /// Moves the folder a release unpacked to, the one with `bin/pandoc`, into place, so only a whole one is used.
@@ -144,7 +140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_download_for_each_system_and_processor_is_named_from_the_version() {
+    fn the_download_for_each_system_and_processor_is_chosen_by_name_and_only_with_its_digest() {
         // The downloads of the release tagged 3.8.3.
         let names = [
             "pandoc-3.8.3-1-amd64.deb",
@@ -156,17 +152,38 @@ mod tests {
             "pandoc-3.8.3-x86_64-macOS.pkg",
             "pandoc-3.8.3-x86_64-macOS.zip",
         ];
-        let chosen = |os, arch| {
-            let url = download("3.8.3", ending(os, arch)?);
-            let name =
-                url.strip_prefix("https://github.com/jgm/pandoc/releases/download/3.8.3/")?;
-            names.iter().position(|known| *known == name)
+        let release = |digests: bool| {
+            let assets = names.iter().enumerate().map(|(at, name)| {
+                let digest = digests.then(|| format!("sha256:{at}"));
+                serde_json::json!({ "name": name, "browser_download_url": name, "digest": digest })
+            });
+            let assets: Vec<_> = assets.collect();
+            serde_json::from_value::<release::Release>(serde_json::json!({ "assets": assets }))
+                .unwrap()
         };
-        assert_eq!(chosen("macos", "aarch64"), Some(2));
-        assert_eq!(chosen("macos", "x86_64"), Some(7));
-        assert_eq!(chosen("linux", "x86_64"), Some(3));
-        assert_eq!(chosen("linux", "aarch64"), Some(4));
-        assert_eq!(chosen("windows", "x86_64"), None);
+        let chosen = |release: &release::Release, os, arch| {
+            let (name, digest) = release::download(release, named(os, arch)?)?;
+            Some((name.to_owned(), digest.to_owned()))
+        };
+        let given = release(true);
+        let chosen_of = |os, arch| chosen(&given, os, arch);
+        let download = |at: usize| Some((names[at].to_owned(), at.to_string()));
+        assert_eq!(chosen_of("macos", "aarch64"), download(2));
+        assert_eq!(chosen_of("macos", "x86_64"), download(7));
+        assert_eq!(chosen_of("linux", "x86_64"), download(3));
+        assert_eq!(chosen_of("linux", "aarch64"), download(4));
+        assert_eq!(chosen_of("windows", "x86_64"), None);
+        assert_eq!(chosen(&release(false), "macos", "aarch64"), None);
+    }
+
+    #[test]
+    fn a_version_is_new_enough_from_3_1_6_on_with_its_parts_read_as_numbers() {
+        for version in ["3.1.6", "3.1.6.1", "3.1.11.1", "3.2", "3.8.3", "4.0"] {
+            assert!(new_enough(version), "{version}");
+        }
+        for version in ["3.1.5", "3.1.3", "3.1", "3.0.1", "2.19.2", "", "3.x"] {
+            assert!(!new_enough(version), "{version}");
+        }
     }
 
     fn service() -> (tempfile::TempDir, Service) {
@@ -183,23 +200,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pandoc_before_3_is_passed_over_for_a_later_one_and_texlocals_own_comes_last() {
+    async fn a_pandoc_before_3_1_6_is_passed_over_for_a_later_one_and_texlocals_own_comes_last() {
         let (dir, service) = service();
         let old = dir.path().join("old");
-        fake(&old, "2.19.2");
+        fake(&old, "3.1.5");
         fake(&own(&service.state_dir).join("bin"), "3.8.3");
         crate::settings::AppSettings::update(&service.state_dir, |app| app.tex_dir = Some(old))
             .unwrap();
         let found = found(&service).await.unwrap();
-        assert_ne!(found.version, "2.19.2");
-        assert!(found.version.starts_with('3'), "{found:?}");
+        assert_ne!(found.version, "3.1.5");
+        assert!(new_enough(&found.version), "{found:?}");
     }
 
     #[tokio::test]
     #[ignore = "downloads Pandoc from GitHub"]
     async fn pandoc_is_downloaded_into_texlocals_own_folder() {
         let (_dir, service) = service();
-        install(&service).await.unwrap();
+        let installed = install(&service).await;
+        if installed
+            .as_ref()
+            .is_err_and(|refused| refused.message.id == "github_turned_away")
+        {
+            eprintln!("GitHub's API turned this network away, so this test checks nothing.");
+            return;
+        }
+        assert!(new_enough(&installed.unwrap().version));
         assert!(executable(&own(&service.state_dir).join("bin"), "pandoc").is_some());
     }
 

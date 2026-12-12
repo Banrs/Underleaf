@@ -1,9 +1,12 @@
 use super::edit::Change;
-use super::table::spreadsheet;
+use super::table::{spreadsheet, tabular};
 use super::{SourceDocument, TextRange, clamp, indentation, span, splice};
 use crate::rich::write::{Options, hanging, latex};
 use crate::rich::{Block, html};
 use crate::utf16;
+
+/// The most rows, and the most columns, a table put in by its size has.
+const MOST: u32 = 100;
 
 impl SourceDocument {
     pub(crate) fn paste_table(
@@ -14,6 +17,31 @@ impl SourceDocument {
     ) -> Option<Change> {
         let table = spreadsheet(cells, booktabs)?;
         Some(self.paste(selection, &table, true))
+    }
+
+    /// An empty table of `rows` by `columns` where `paste_table` would write one and in its style, with the caret in
+    /// the first cell, where the grid takes over. None for a table without a row or a column, or with more of either
+    /// than `MOST`.
+    pub(crate) fn insert_table(
+        &self,
+        selection: TextRange,
+        rows: u32,
+        columns: u32,
+        booktabs: bool,
+    ) -> Option<Change> {
+        let sides = 1..=MOST;
+        (sides.contains(&rows) && sides.contains(&columns)).then_some(())?;
+        let empty = vec![vec![String::new(); columns as usize]; rows as usize];
+        let mut change = self.paste(selection, &tabular(&empty, true, booktabs), true);
+        let written = &change.edits[0];
+        // The first row is the line after the rule that follows `\begin`.
+        let begin = written.text.find("\\begin")?;
+        let row = written.text[begin..].match_indices('\n').nth(1)?.0 + 1;
+        let line = &written.text[begin + row..];
+        let cell = begin + row + line.len() - line.trim_start_matches([' ', '\t']).len();
+        let caret = written.start as usize + utf16::len(&written.text[..cell]);
+        change.selections = vec![span(caret, 0)];
+        Some(change)
     }
 
     /// HTML as LaTeX: a single paragraph in line, anything else on lines of its own.

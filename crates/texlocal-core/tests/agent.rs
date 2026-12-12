@@ -499,6 +499,45 @@ async fn an_agent_comments_replies_and_resolves_with_a_version_before_and_the_pr
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_turns_a_comment_into_a_todo_note_and_the_main_file_loads_todonotes() {
+    let rig = project().await;
+    let doc = rig.open_document("ch.tex");
+    doc.edit(0, 0, "% TODO: tighten\n", None, false);
+    let turned = ask(
+        &rig,
+        "AgentCommentAsTodo",
+        json!({ "path": "ch.tex", "line": 1 }),
+    )
+    .await;
+    assert_eq!(
+        (&turned["addedTo"], &turned["needsPackage"]),
+        (&json!("main.tex"), &json!(false))
+    );
+    assert!(turned["edits"].is_null(), "{turned}");
+    let mut written = common::names(&turned["written"], "file");
+    written.sort();
+    assert_eq!(written, ["ch.tex", "main.tex"]);
+    assert!(turned["snapshot"].is_string(), "{turned}");
+    assert_eq!(rig.read("ch.tex"), format!("\\todo{{tighten}}%\n{CHAPTER}"));
+    assert_eq!(
+        rig.read("main.tex"),
+        MAIN.replace("{article}\n", "{article}\n\\usepackage{todonotes}\n")
+    );
+    assert_eq!(reasons(&rig)[0], "agent");
+
+    let again = json!({ "path": "ch.tex", "line": 1 });
+    assert_eq!(
+        refused(&rig, "AgentCommentAsTodo", again).await,
+        ErrorKind::NotFound
+    );
+    let hidden = json!({ "path": ".hidden/ch.tex", "line": 1 });
+    assert_eq!(
+        refused(&rig, "AgentCommentAsTodo", hidden).await,
+        ErrorKind::Invalid
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agents_replace_all_saves_a_version_only_when_something_matches() {
     let rig = project().await;
     let replace = |query: &str| json!({ "query": query, "replacement": "x", "matchCase": true, "wholeWord": false });
@@ -1159,7 +1198,14 @@ async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
     let said = std::process::Command::new("pandoc")
         .arg("--version")
         .output();
-    if !said.is_ok_and(|said| said.stdout.starts_with(b"pandoc 3")) {
+    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+    // The oldest Pandoc that is run is 3.1.6.
+    let found = said.is_ok_and(|said| {
+        let version = said.split_whitespace().nth(1).unwrap_or_default();
+        let parts = version.split('.').map_while(|part| part.parse().ok());
+        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
+    });
+    if !found {
         assert_eq!(
             refused(&rig, "AgentImportReferences", asked).await,
             ErrorKind::NotFound
@@ -1171,4 +1217,23 @@ async fn a_ris_library_is_read_through_pandoc_keeping_its_dois() {
     let refs = rig.read("refs.bib");
     assert!(refs.contains("doi = {10.1093/comjnl/27.2.97}"), "{refs}");
     assert!(refs.contains("journal = {The Computer Journal}"), "{refs}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_turns_tagging_on_in_the_main_file_on_disk_with_a_version_before() {
+    let rig = project().await;
+    rig.open_document("main.tex");
+    let report = ask(&rig, "TaggingReport", json!({})).await;
+    assert_eq!(report["tagging"], "off");
+    let on = ask(&rig, "AgentSetTagging", json!({ "on": true })).await;
+    assert_eq!(on["edits"], Value::Null);
+    assert_eq!(on["written"], json!([{ "file": "main.tex", "count": 1 }]));
+    let tagged = format!("\\DocumentMetadata{{tagging=on}}\n{MAIN}");
+    assert_eq!(rig.read("main.tex"), tagged);
+    let versions = ask(&rig, "ListVersions", json!({})).await;
+    assert_eq!(versions[0]["reason"], "agent");
+    let again = ask(&rig, "AgentSetTagging", json!({ "on": true })).await;
+    assert_eq!(again["written"], json!([]));
+    ask(&rig, "AgentSetTagging", json!({ "on": false })).await;
+    assert_eq!(rig.read("main.tex"), MAIN);
 }

@@ -1,0 +1,86 @@
+% Hides the row of small navigation buttons.
+\setbeamertemplate{navigation symbols}{}
+\usepackage{amsmath}
+\usepackage{booktabs}
+
+% The short forms in brackets are used where a theme has little room.
+\title[Short Title]{Presentation Title}
+\subtitle{A Subtitle, If You Want One}
+\author{Your Name}
+\institute{Your Institution}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Outline}
+  \tableofcontents
+\end{frame}
+
+\section{Introduction}
+
+\begin{frame}{A Slide}
+  \begin{itemize}
+    \item First point
+    \item Second point
+    \item Third point
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{One Step at a Time}
+  % Each \pause makes one more slide that shows a little more.
+  \begin{enumerate}
+    \item This is there from the start.
+    \pause
+    \item This comes with the next click.
+    \pause
+    \item And this with the one after.
+  \end{enumerate}
+\end{frame}
+
+\section{Results}
+
+\begin{frame}{A Figure Beside Text}
+  \begin{columns}
+    \column{0.45\textwidth}
+    Say what the figure shows, in a few words.
+
+    \begin{block}{A Block}
+      A block sets a result apart.
+    \end{block}
+    \column{0.5\textwidth}
+    \includegraphics[width=\linewidth]{figures/example}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{A Table}
+  \centering
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Accuracy & Time (s) \\
+    \midrule
+    Baseline & 0.82 & 1.4 \\
+    Ours & 0.91 & 1.1 \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Math}
+  \begin{equation*}
+    \nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}
+  \end{equation*}
+\end{frame}
+
+\section{Conclusion}
+
+\begin{frame}{Conclusion}
+  \begin{itemize}
+    \item What you found
+    \item What comes next
+  \end{itemize}
+\end{frame}
+
+\end{document}
