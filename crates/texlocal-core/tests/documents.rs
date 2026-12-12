@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use base64::Engine;
-use common::{Library, Rig};
+use common::{Library, Rig, SESSION};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 use zip::write::SimpleFileOptions;
@@ -260,12 +260,13 @@ async fn a_project_exports_to_word_with_its_citations_resolved_and_what_didnt_co
         assert!(document.contains(part), "{part} isn't in the Word file");
     }
 
-    assert_eq!(
-        rig.refuse("ExportDocx", json!({ "to": to })),
-        ErrorKind::Conflict
-    );
+    // An agent's export goes only to a new file, at a full path that ends as a Word file's does.
+    let agents = |to: &Path| {
+        let asked = rig.sessions.ask(SESSION, "ExportDocx", json!({ "to": to }));
+        async move { asked.await.unwrap_err().kind }
+    };
+    assert_eq!(agents(&to).await, ErrorKind::Conflict);
     for to in ["P.docx".into(), rig.library.path("P.odt")] {
-        let refused = rig.refuse("ExportDocx", json!({ "to": to }));
-        assert_eq!(refused, ErrorKind::Invalid);
+        assert_eq!(agents(&to).await, ErrorKind::Invalid);
     }
 }
