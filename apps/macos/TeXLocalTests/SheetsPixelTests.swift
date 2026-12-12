@@ -74,10 +74,15 @@ struct SheetsPixelTests {
         try await hosted("failure-footer", Form { Section { Text("Name") } footer: { FailureText(text: failure) } }.formStyle(.grouped),
                          NSSize(width: 390, height: 160))
 
-        for pane in [SettingsPane.general, .editor, .compiling, .pdf, .livePreview] {
+        for pane in [SettingsPane.general, .editor, .compiling, .pdf, .livePreview, .agents] {
             app.settingsPane = pane
             try await hosted("settings-\(pane.rawValue)", SettingsView(), NSSize(width: 500, height: 520))
         }
+        let agents = app.agents
+        let grant = AgentGrant(program: "Codex", folder: "/Users/Shared/Thesis", until: nil)
+        app.core.library.apply(.agents(AgentsState(access: .whileOpen, connected: [], grants: [grant])))
+        try await hosted("settings-agents-allowed", SettingsView(), NSSize(width: 500, height: 600))
+        if let agents { app.core.library.apply(.agents(agents)) }
         try await hosted("inspector-found", InspectorView(project: project), NSSize(width: 280, height: 560))
         for (state, tex) in [("missing", Self.texMissing), ("no-texpresso", Self.texNoTeXpresso)] {
             app.core.library.apply(.tex(tex))
@@ -122,7 +127,6 @@ struct SheetsPixelTests {
             } dismiss: { model.prompt = nil })
         }
 
-        // A closed Open Quickly panel lingers in the test host and keeps another from opening, so one panel draws both ways.
         window.contentView = NSView()
         window.setContentSize(NSSize(width: 1000, height: 700))
         OpenQuickly.show(for: views.project, over: window)
@@ -225,4 +229,30 @@ struct SheetsPixelTests {
         ProjectInfo(id: "c", name: "Old Paper", mtime: 1_577_836_800_000, mainFile: "paper.tex", path: "/Volumes/Archive/Old Paper",
                     opened: true, missing: true, pdf: nil),
     ]
+}
+
+@MainActor @Suite(.serialized)
+struct SettingsLayoutTests {
+    @Test func theAgentsPaneFitsTheWindowAndScrollsLongPermissionLists() async throws {
+        let defaults = TestDefaults(), app = defaults.app()
+        let saved = app.agents ?? AgentsState(access: .never, connected: [], grants: [])
+        defer { app.core.library.apply(.agents(saved)) }
+        app.settingsPane = .agents
+        let size = NSSize(width: 500, height: 520)
+        let window = pixelWindow(size, dark: false, key: true)
+        defer { window.close() }
+        let host = NSHostingView(rootView: SettingsView().environment(app))
+        host.sizingOptions = []
+        host.frame.size = size
+        window.contentView = host
+        showPixelWindow(window, on: NSScreen.main)
+        for count in [1, 32] {
+            let grants = (1...count).map { AgentGrant(program: "Codex", folder: "/Users/Shared/Thesis \($0)", until: nil) }
+            app.core.library.apply(.agents(AgentsState(access: .whileOpen, connected: [], grants: grants)))
+            try await settlePixelLayout()
+            let scroll = try #require(host.descendants(of: NSScrollView.self).first { $0.frame.width > 400 })
+            #expect(scroll.frame.width <= size.width)
+            if count > 1 { #expect(scroll.contentView.documentRect.height > scroll.contentSize.height) }
+        }
+    }
 }
