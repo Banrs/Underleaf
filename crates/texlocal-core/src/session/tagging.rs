@@ -1,7 +1,6 @@
 //! A tagged PDF: the switch that asks LaTeX for one in the main file, and the report of what tagging doesn't cover.
 //! TeXLocal turns tagging on and reports; what LaTeX can't tag stays for the author.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -10,11 +9,11 @@ use texlocal_latex::message::Message;
 use texlocal_latex::project::Scan;
 use texlocal_latex::tagging::{self, Tagging, UndescribedGraphic, UnsupportedPackage, Untagged};
 
+use super::Pending;
 use super::actor::Actor;
 use super::edits::ProjectEdits;
 use super::history::Then;
 use super::scans::{current_text, texts};
-use super::{Document, Pending};
 use crate::projects::{self, Reason};
 use crate::settings::{self, Engine};
 use crate::{CoreError, messages};
@@ -79,13 +78,6 @@ impl Actor {
             Ok(None) => reply.send(Ok(ProjectEdits::default())),
             Err(err) => reply.send(Err(err)),
         }
-    }
-
-    /// The open documents, but for those the editor hasn't yet taken the disk's text into: the disk's is the newer.
-    fn settled_docs(&self) -> HashMap<String, Document> {
-        let mut docs = self.docs.handles();
-        docs.retain(|path, _| !self.docs.reloading(path));
-        docs
     }
 
     fn switch_tagging(

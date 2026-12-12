@@ -216,11 +216,13 @@ impl Service {
         done
     }
 
-    pub(crate) fn in_session(
-        self: &Arc<Self>,
+    /// Also used before asking the app to open a window for an agent. The session checks
+    /// again under the same lock as registration in case another project opened meanwhile.
+    pub(crate) fn project_to_open(
+        &self,
         id: &str,
-    ) -> Result<(Project, InSession), CoreError> {
-        let mut library = lock(&self.library);
+        library: &[(String, PathBuf)],
+    ) -> Result<Project, CoreError> {
         let project = self.project(id)?;
         let root = &project.root;
         if let Some((open, at)) = library
@@ -233,7 +235,16 @@ impl Service {
                 messages::shares_folder(at.file_name().unwrap_or_default().display())
             }));
         }
-        library.push((id.to_owned(), root.clone()));
+        Ok(project)
+    }
+
+    pub(crate) fn in_session(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<(Project, InSession), CoreError> {
+        let mut library = lock(&self.library);
+        let project = self.project_to_open(id, &library)?;
+        library.push((id.to_owned(), project.root.clone()));
         let in_session = InSession {
             service: Arc::clone(self),
             id: id.to_owned(),

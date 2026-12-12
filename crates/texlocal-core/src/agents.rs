@@ -102,14 +102,29 @@ pub(crate) struct Agents {
 #[derive(Default)]
 struct Held {
     next: u64,
-    connected: BTreeMap<u64, AgentInfo>,
-    asking: BTreeMap<u64, Asking>,
+    connected: BTreeMap<u64, Connection>,
     grants: Vec<AgentGrant>,
 }
 
-struct Asking {
-    folder: PathBuf,
-    answer: oneshot::Sender<bool>,
+struct Connection {
+    info: AgentInfo,
+    question: Option<(PathBuf, oneshot::Sender<bool>)>,
+    refused: HashSet<PathBuf>,
+    calls: Vec<AgentActivity>,
+}
+
+impl Connection {
+    fn finish(&mut self, allow: bool) {
+        if let Some((_, answer)) = self.question.take() {
+            self.info.asking = false;
+            if !allow {
+                self.info.project = None;
+                self.info.session = None;
+                self.info.folder = None;
+            }
+            let _ = answer.send(allow);
+        }
+    }
 }
 
 /// The time now, in milliseconds since 1970.
@@ -136,63 +151,46 @@ impl Agents {
         self.access.subscribe()
     }
 
-    pub fn set_access(&self, access: AgentAccess) {
-        self.access.send_replace(access);
-        if access == AgentAccess::Never {
-            let mut held = lock(&self.held);
-            for (id, asking) in std::mem::take(&mut held.asking) {
-                if let Some(agent) = held.connected.get_mut(&id) {
-                    agent.asking = false;
-                }
-                let _ = asking.answer.send(false);
-            }
-        }
-    }
-
-    /// Answers the question asked about an agent, and any other connection of the same program waiting on a folder
-    /// the answer covers. Gives the grants to keep when the answer lasts.
-    fn answer(&self, id: u64, answer: AgentAnswer) -> Result<Option<Vec<AgentGrant>>, CoreError> {
+    /// Answer only the question shown. A lasting answer also covers other connections of
+    /// the same program waiting on that folder or one of its subfolders.
+    fn answer(&self, id: u64, answer: AgentAnswer, dir: &Path) -> Result<(), CoreError> {
         let mut held = lock(&self.held);
-        let gone = || CoreError::not_found(messages::no_such_agent());
-        let asking = held.asking.remove(&id).ok_or_else(gone)?;
-        let agent = held.connected.get_mut(&id).ok_or_else(gone)?;
-        agent.asking = false;
-        let program = agent.program.clone();
-        let allow = answer != AgentAnswer::DontAllow;
-        let _ = asking.answer.send(allow);
-        if !allow {
-            return Ok(None);
-        }
-        let until = (answer == AgentAnswer::AllowForADay).then(|| now() + A_DAY.as_millis() as u64);
-        let grant = AgentGrant {
-            program,
-            folder: asking.folder,
-            until,
-        };
-        let covered: Vec<u64> = (held.asking.iter())
-            .filter(|(id, asking)| {
-                held.connected
-                    .get(id)
-                    .is_some_and(|agent| agent.program == grant.program)
-                    && asking.folder.starts_with(&grant.folder)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        for id in covered {
-            if let Some(agent) = held.connected.get_mut(&id) {
-                agent.asking = false;
-            }
-            if let Some(asking) = held.asking.remove(&id) {
-                let _ = asking.answer.send(true);
-            }
+        let Held {
+            connected, grants, ..
+        } = &mut *held;
+        let agent = connected
+            .values_mut()
+            .find(|agent| agent.info.id == id && agent.question.is_some())
+            .ok_or_else(|| CoreError::not_found(messages::no_such_agent()))?;
+        let (folder, _) = agent.question.as_ref().expect("pending question");
+        if answer == AgentAnswer::DontAllow {
+            agent.refused.insert(folder.clone());
+            agent.finish(false);
+            return Ok(());
         }
         let now = now();
-        held.grants.retain(|kept| {
-            kept.until.is_none_or(|until| now < until)
-                && !(kept.program == grant.program && kept.folder == grant.folder)
-        });
-        held.grants.push(grant);
-        Ok(Some(held.grants.clone()))
+        let grant = AgentGrant {
+            program: agent.info.program.clone(),
+            folder: folder.clone(),
+            until: (answer == AgentAnswer::AllowForADay).then_some(now + A_DAY.as_millis() as u64),
+        };
+        grants.retain(|kept| kept.until.is_none_or(|until| now < until));
+        if let Err(err) = AppSettings::update(dir, |app| {
+            app.agent_grants.clone_from(grants);
+            app.agent_grants.push(grant.clone());
+        }) {
+            agent.finish(false);
+            return Err(err);
+        }
+        for agent in connected.values_mut() {
+            if let Some((folder, _)) = &agent.question
+                && grant.covers(&agent.info.program, folder, now)
+            {
+                agent.finish(true);
+            }
+        }
+        grants.push(grant);
+        Ok(())
     }
 
     fn state(&self) -> AgentsState {
@@ -201,7 +199,11 @@ impl Agents {
         let grants = held.grants.iter();
         AgentsState {
             access: *self.access.borrow(),
-            connected: held.connected.values().cloned().collect(),
+            connected: held
+                .connected
+                .values()
+                .map(|agent| agent.info.clone())
+                .collect(),
             grants: grants
                 .filter(|grant| grant.until.is_none_or(|until| now < until))
                 .cloned()
@@ -215,13 +217,9 @@ pub struct Agent {
     service: Arc<Service>,
     id: u64,
     program: String,
-    // The folders this connection was refused, so it isn't asked about one again.
-    refused: Mutex<HashSet<PathBuf>>,
     // Held while the connection is asked about a folder, so it is asked about one at a time and an answer is for the
     // folder shown.
     asking: tokio::sync::Mutex<()>,
-    // The calls in flight, each with what it does.
-    calls: Mutex<Vec<AgentActivity>>,
 }
 
 impl Service {
@@ -232,7 +230,7 @@ impl Service {
     /// Asks the app to open a project of the library in its window, as the person would, for an agent. The app opens
     /// it without coming forward; the agent is asked about it at its first call about it, as for any project.
     pub fn open_for_agent(&self, id: &str) -> Result<(), CoreError> {
-        self.project(id)?;
+        self.project_to_open(id, &lock(&self.library))?;
         let no_app = || CoreError::conflict(messages::no_app());
         let hub = self.hub.get().ok_or_else(no_app)?;
         let open = AgentOpen { id: id.to_owned() };
@@ -261,7 +259,15 @@ impl Service {
                 asking: false,
                 activity: None,
             };
-            held.connected.insert(id, info);
+            held.connected.insert(
+                id,
+                Connection {
+                    info,
+                    question: None,
+                    refused: HashSet::new(),
+                    calls: Vec::new(),
+                },
+            );
             id
         };
         self.publish_agents();
@@ -269,30 +275,35 @@ impl Service {
             service: Arc::clone(self),
             id,
             program: program.to_owned(),
-            refused: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
-            calls: Mutex::default(),
         }
     }
 
     pub(crate) fn answer_agent(&self, id: u64, answer: AgentAnswer) -> Result<(), CoreError> {
-        let kept = self.agents.answer(id, answer);
+        let result = self.agents.answer(id, answer, &self.state_dir);
         self.publish_agents();
-        if let Some(grants) = kept? {
-            AppSettings::update(&self.state_dir, |app| app.agent_grants = grants)?;
-        }
-        Ok(())
+        result
     }
 
     pub(crate) fn forget_agent_grants(&self) -> Result<(), CoreError> {
-        lock(&self.agents.held).grants.clear();
+        let mut held = lock(&self.agents.held);
+        AppSettings::update(&self.state_dir, |app| app.agent_grants.clear())?;
+        held.grants.clear();
+        drop(held);
         self.publish_agents();
-        AppSettings::update(&self.state_dir, |app| app.agent_grants.clear())
+        Ok(())
     }
 
     pub(crate) fn set_agent_access(&self, access: AgentAccess) -> Result<(), CoreError> {
+        let mut held = lock(&self.agents.held);
         AppSettings::update(&self.state_dir, |app| app.agent_access = access)?;
-        self.agents.set_access(access);
+        self.agents.access.send_replace(access);
+        if access == AgentAccess::Never {
+            for agent in held.connected.values_mut() {
+                agent.finish(false);
+            }
+        }
+        drop(held);
         self.publish_agents();
         Ok(())
     }
@@ -319,48 +330,46 @@ impl Agent {
         let agents = &self.service.agents;
         let refusal = || Err(CoreError::denied(messages::agent_refused(project)));
         let _asking = self.asking.lock().await;
-        if *agents.access.borrow() == AgentAccess::Never || lock(&self.refused).contains(folder) {
-            return refusal();
-        }
         let answer = {
             let mut held = lock(&agents.held);
+            if *agents.access.borrow() == AgentAccess::Never
+                || held.connected[&self.id].refused.contains(folder)
+            {
+                return refusal();
+            }
             let now = now();
-            let granted =
-                (held.grants.iter()).any(|grant| grant.covers(&self.program, folder, now));
-            let (answer, asked) = oneshot::channel();
-            if !granted {
-                let folder = folder.to_owned();
-                held.asking.insert(self.id, Asking { folder, answer });
-            }
-            if let Some(agent) = held.connected.get_mut(&self.id) {
-                agent.project = Some(project.to_owned());
-                agent.session = Some(session);
-                agent.folder = Some(folder.to_string_lossy().into_owned());
-                agent.asking = !granted;
-            }
-            (!granted).then_some(asked)
+            let granted = held
+                .grants
+                .iter()
+                .any(|grant| grant.covers(&self.program, folder, now));
+            // The connection is long-lived. Every prompt needs its own id, so a stale
+            // answer after cancellation cannot allow the next project on this connection.
+            let Held {
+                next, connected, ..
+            } = &mut *held;
+            let agent = connected.get_mut(&self.id).expect("connected");
+            agent.info.project = Some(project.to_owned());
+            agent.info.session = Some(session);
+            agent.info.folder = Some(folder.to_string_lossy().into_owned());
+            (!granted).then(|| {
+                let (answer, asked) = oneshot::channel();
+                *next += 1;
+                agent.info.id = *next;
+                agent.info.asking = true;
+                agent.question = Some((folder.to_owned(), answer));
+                asked
+            })
         };
         self.service.publish_agents();
-        let allowed = match answer {
-            None => true,
-            Some(asked) => asked.await.unwrap_or(false),
-        };
-        if allowed {
-            return Ok(());
+        if let Some(answer) = answer {
+            let _question = Question(self);
+            if !answer.await.unwrap_or(false) {
+                return refusal();
+            }
         }
-        // A refusal holds for the connection; an allowance is a grant, looked up again each time, so forgetting it
-        // or its day ending applies at once.
-        lock(&self.refused).insert(folder.to_owned());
-        // It isn't shown as working on the project it was refused.
-        if let Some(agent) = lock(&agents.held).connected.get_mut(&self.id) {
-            (agent.project, agent.session, agent.folder) = (None, None, None);
-        }
-        self.service.publish_agents();
-        refusal()
+        Ok(())
     }
-}
 
-impl Agent {
     /// Counts a call as in flight until the guard is dropped, when it is answered or given up.
     pub fn calling(&self, activity: AgentActivity) -> Calling<'_> {
         self.calls(|calls| calls.push(activity));
@@ -374,12 +383,14 @@ impl Agent {
     fn calls(&self, change: impl FnOnce(&mut Vec<AgentActivity>)) {
         let changed = {
             let mut held = lock(&self.service.agents.held);
-            let mut calls = lock(&self.calls);
-            change(&mut calls);
-            let activity = (calls.iter().copied()).min_by_key(|a| *a != AgentActivity::Compiling);
-            held.connected
-                .get_mut(&self.id)
-                .is_some_and(|agent| std::mem::replace(&mut agent.activity, activity) != activity)
+            let agent = held.connected.get_mut(&self.id).expect("connected");
+            change(&mut agent.calls);
+            let activity = agent
+                .calls
+                .iter()
+                .copied()
+                .min_by_key(|a| *a != AgentActivity::Compiling);
+            std::mem::replace(&mut agent.info.activity, activity) != activity
         };
         if changed {
             self.service.publish_agents();
@@ -404,13 +415,25 @@ impl Drop for Calling<'_> {
     }
 }
 
+/// A cancelled call withdraws its prompt, even when the connection stays open.
+struct Question<'a>(&'a Agent);
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        let service = &self.0.service;
+        let mut held = lock(&service.agents.held);
+        let agent = held.connected.get_mut(&self.0.id).expect("connected");
+        if agent.question.is_some() {
+            agent.finish(false);
+            drop(held);
+            service.publish_agents();
+        }
+    }
+}
+
 impl Drop for Agent {
     fn drop(&mut self) {
-        {
-            let mut held = lock(&self.service.agents.held);
-            held.connected.remove(&self.id);
-            held.asking.remove(&self.id);
-        }
+        lock(&self.service.agents.held).connected.remove(&self.id);
         self.service.publish_agents();
     }
 }

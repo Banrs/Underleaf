@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::facts::Facts;
 use texlocal_latex::project::{self, FileThreads, Loading, Scan};
+use texlocal_latex::syntax::Text;
 use texlocal_latex::syntax::comments::{self, TODONOTES};
-use texlocal_latex::syntax::{Text, TextEdit};
 use texlocal_latex::{FileKind, file_kind, utf16};
 
 use super::Pending;
@@ -43,9 +43,7 @@ impl Actor {
     /// The threads of every source file, or of `path`, as the editor has them, unsaved edits included.
     pub fn comments(&self, path: Option<RelPath>, reply: Pending<Vec<FileThreads>>) {
         let (project, facts) = (self.core.project.clone(), Arc::clone(&self.tree.facts));
-        let mut docs = self.docs.handles();
-        // A document yet to take an agent's change in is read from disk.
-        docs.retain(|path, _| !self.docs.reloading(path));
+        let docs = self.settled_docs();
         reply.spawn(move || {
             let mut threads =
                 project::threads(&projects::scan_facts(&project, &facts, &texts(&docs))?);
@@ -78,36 +76,23 @@ impl Actor {
             Commenting::Resolve => comments::resolve(text, line),
         };
         let path = path.0;
-        // Refused before a version is taken, when it can't go ahead.
-        if let Err(err) = self.commented(&path, line, &edit) {
-            return reply.send(Err(err));
+        if file_kind(&path) != FileKind::Tex {
+            return reply.send(Err(CoreError::bad_request(messages::not_latex(&path))));
         }
-        let write = move |actor: &mut Self, snapshot| {
-            let text = actor.commented(&path, line, &edit)?;
-            let written = vec![actor.write_text(&path, &text, 0)?];
-            Ok(ProjectEdits {
-                edits: None,
-                written,
-                snapshot,
-            })
-        };
-        self.as_agent(Ok(Box::new(write)), reply);
-    }
-
-    /// The file's text with its comments changed by `edit`.
-    fn commented(
-        &mut self,
-        path: &str,
-        line: u32,
-        edit: &dyn Fn(&Text) -> Option<TextEdit>,
-    ) -> Result<String, CoreError> {
-        let mut text = self.thread_text(path, true)?;
-        let source = Text::new(&text);
-        let edit = edit(&source).ok_or_else(|| no_thread(path, line, &source))?;
-        let at = |units: u32| utf16::byte_offset(&text, units as usize).unwrap_or(text.len());
-        let range = at(edit.start)..at(edit.start + edit.length);
-        text.replace_range(range, &edit.text);
-        Ok(text)
+        self.change_file(
+            path.clone(),
+            |text| {
+                let mut text = text.ok_or_else(|| CoreError::not_found(messages::not_found()))?;
+                let source = Text::new(&text);
+                let edit = edit(&source).ok_or_else(|| no_thread(&path, line, &source))?;
+                let at =
+                    |units: u32| utf16::byte_offset(&text, units as usize).unwrap_or(text.len());
+                let range = at(edit.start)..at(edit.start + edit.length);
+                text.replace_range(range, &edit.text);
+                Ok((text, 0))
+            },
+            reply,
+        );
     }
 
     /// A LaTeX file's text once every edit is saved; for an agent, only of a file it may write.
@@ -115,14 +100,12 @@ impl Actor {
         if file_kind(path) != FileKind::Tex {
             return Err(CoreError::bad_request(messages::not_latex(path)));
         }
-        let text = match agent {
-            true => self.agent_text(path)?,
-            false => {
-                self.text_to_edit()?;
-                current_text(&self.docs.handles(), &self.core.project.root, path)
-            }
-        };
-        text.ok_or_else(|| CoreError::not_found(messages::not_found()))
+        if agent {
+            return self.agent_text(path);
+        }
+        self.text_to_edit()?;
+        current_text(&self.docs.handles(), &self.core.project.root, path)
+            .ok_or_else(|| CoreError::not_found(messages::not_found()))
     }
 
     /// Turns the thread at a line into `todonotes` notes and, when the document the file is part of doesn't load

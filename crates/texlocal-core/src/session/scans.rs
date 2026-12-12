@@ -12,7 +12,7 @@ use texlocal_latex::{file_kind, is_source};
 use super::actor::Actor;
 use super::{Document, Pending};
 use crate::projects::{self, SearchGroup};
-use crate::{lf, lossy_string, paths};
+use crate::{CoreError, lf, lossy_string, paths};
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Usages {
@@ -21,6 +21,26 @@ pub(crate) struct Usages {
 }
 
 impl Actor {
+    /// The open documents, but for those the editor hasn't yet taken the disk's text into: the disk's is the newer.
+    pub(super) fn settled_docs(&self) -> HashMap<String, Document> {
+        let mut docs = self.docs.handles();
+        docs.retain(|path, _| !self.docs.reloading(path));
+        docs
+    }
+
+    pub(super) fn source_scan(
+        &self,
+        docs: &HashMap<String, Document>,
+    ) -> Result<texlocal_latex::project::Scan, CoreError> {
+        let read = projects::scan_facts(&self.core.project, &self.tree.facts, &texts(docs))?;
+        let files = read.keys().cloned().collect();
+        Ok(texlocal_latex::project::Scan::new(
+            read,
+            files,
+            Default::default(),
+        ))
+    }
+
     pub fn search(&self, query: Query, reply: Pending<Vec<SearchGroup>>) {
         let (project, docs) = (self.core.project.clone(), self.docs.handles());
         reply.spawn(move || {

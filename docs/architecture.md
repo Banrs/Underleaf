@@ -158,7 +158,8 @@ name what it leaves out, and `rich::write::document` writes the main file with o
 The figures, `references.bib` and the main file become a new library project, and what Pandoc passes over without a
 word in a Word or OpenDocument file (tracked changes, comments, text boxes) is counted from its XML.
 
-An export to Word is Pandoc's alone: it reads the saved main file and what it inputs, resolves the citations from the
+Reference edits and Word export scan the current sources for bibliography paths even while the outline is catching
+up. Pandoc reads the saved main file and what it inputs for Word export, resolves the citations from the
 bibliographies the main file names, and lists its warnings and the commands it skipped as what didn't convert. It
 runs outside the sandbox, which would keep it from those files and from its own data files.
 
@@ -177,16 +178,15 @@ line tools are installed, as until then it only offers to install them. Every ru
   `SSH_ASKPASS`, `true` as the editor, no input, output capped, a minute's limit and five for the network. Credentials
   come from the helper the person's git uses (on a Mac, the Keychain's); a run that wanted a sign-in says so.
 - The environment's `GIT_` variables are dropped, as a hook's `GIT_DIR` would turn the run on another repository. The
-  locale is C, paths come after `--`, and git's answers are read in their `-z` and porcelain forms.
+  locale is C. Paths come after `--` with `GIT_LITERAL_PATHSPECS=1` so a filename such as `*.tex` selects only itself.
+  Git's answers use its `-z` and porcelain forms.
 - The repository is the `.git` in the project's folder, else in the nearest folder above it, named to git with
   `--git-dir` and `--work-tree`, so a config's `core.worktree` can't move the work tree. A project inside a larger
-  repository lists only its own files, and a commit from it takes only what is staged under its folder. While
-  something is staged elsewhere, the commit's tree is put together in an index of its own (`GIT_INDEX_FILE`, in a
-  folder in the git directory that is removed after): the last commit read in, and the project's folder put in its
-  place as the repository's index has it (`read-tree`, `write-tree --prefix`, `commit-tree`, then `update-ref` naming
-  the commit the branch was at). The repository's index keeps what it holds, so what is staged elsewhere stays
-  staged, and the commit is signed when the person's `commit.gpgSign` says so, as `git commit` signs it. A pull, and
-  the commit that concludes a merge, act on the repository, as git does.
+  repository lists only its own files. A commit from it starts with the previous commit in a temporary index
+  (`GIT_INDEX_FILE`). Git copies the staged project folder into that index with `write-tree` and `restore --staged`,
+  including deletions. This leaves unrelated changes staged in the repository's own index. `commit-tree` signs
+  when `commit.gpgSign` is set, and `update-ref` checks the branch hasn't moved. A pull and the commit that ends
+  a merge act on the whole repository.
 - A project folder can arrive with someone else's `.git`, whose config and hooks name programs. Every run turns hooks
   and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), guesses no identity, and
   allows only https, ssh and local transports (`ext::` runs a command). A setting that names a program and can't be

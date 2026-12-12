@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -322,6 +323,9 @@ impl AppSettings {
     }
 
     pub(crate) fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> Result<(), CoreError> {
+        // Independent library requests share this file. A stale copy could restore a revoked agent grant.
+        static WRITER: Mutex<()> = Mutex::new(());
+        let _writer = crate::lock(&WRITER);
         update(&dir.join(APP_SETTINGS_FILE), |app| {
             change(app);
             Ok(())
@@ -501,6 +505,25 @@ pub(crate) fn move_ui(file: &Path, moved: impl Fn(&str) -> Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_update_checks_and_agent_access_together_keeps_both_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        AppSettings::update(dir, |app| app.agent_access = AgentAccess::Always).unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                AppSettings::update(dir, |app| app.agent_access = AgentAccess::Never).unwrap();
+            });
+            start.wait();
+            AppSettings::update(dir, |app| app.update_checks = UpdateChecks::Off).unwrap();
+        });
+        let app = AppSettings::read(dir);
+        assert_eq!(app.agent_access, AgentAccess::Never);
+        assert_eq!(app.update_checks, UpdateChecks::Off);
+    }
 
     #[test]
     fn an_oversized_ui_patch_leaves_the_device_file_writable() {

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -12,17 +12,17 @@ use texlocal_latex::lookup::Candidate;
 use texlocal_latex::message::Message;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::{self, SymbolKind, Text, TextEdit};
-use texlocal_latex::{FileKind, cite, file_kind, project, utf16};
+use texlocal_latex::{FileKind, cite};
 
 use super::actor::Actor;
 use super::documents::Doc;
 use super::history::Then;
-use super::scans::{current_text, usages_in};
+use super::scans::usages_in;
 use super::{Msg, Pending};
 use crate::messages;
 use crate::projects::{self, Reason, Replacements, Written};
 use crate::settings::{Engine, SettingsPatch};
-use crate::{CoreError, citations, packages, paths};
+use crate::{CoreError, citations, packages};
 
 type Said = fn(&str) -> Message;
 
@@ -63,12 +63,6 @@ pub(crate) struct FoundReference {
     pub reference: Candidate,
     // The key the project's bibliography has it under already.
     pub in_bibliography: Option<String>,
-}
-
-/// A fetched citation: the entry a bibliography has already, or the edit that adds it.
-enum Citation {
-    Had(AddedCitation),
-    Add(Then<AddedCitation>),
 }
 
 impl Actor {
@@ -182,20 +176,39 @@ impl Actor {
         agent: bool,
         reply: Pending<AddedCitation>,
     ) {
-        match self.citation(&fetched, keyed, agent) {
-            Ok(Citation::Had(found)) => reply.send(Ok(found)),
-            Ok(Citation::Add(_)) => self.before(
-                Some(Reason::AddCitation),
-                Ok(Box::new(move |actor, snapshot| {
-                    match actor.citation(&fetched, keyed, agent)? {
-                        Citation::Had(found) => Ok(found),
-                        Citation::Add(then) => then(actor, snapshot),
+        self.add_entries(
+            agent,
+            Reason::AddCitation,
+            reply,
+            move |bibs| {
+                let tidied = cite::tidy(&fetched, keyed, |key| bibs.taken(key))
+                    .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
+                let (doi, eprint) = (tidied.doi.as_deref(), tidied.eprint.as_deref());
+                for (file, text) in &bibs.files {
+                    let key = match doi.or(eprint) {
+                        Some(_) => cite::find_entry(text, doi, eprint),
+                        None => cite::find_work(text, &tidied.entry),
+                    };
+                    if let Some(key) = key {
+                        return Ok((
+                            AddedCitation {
+                                key,
+                                file: file.clone(),
+                                edits: None,
+                            },
+                            String::new(),
+                        ));
                     }
-                })),
-                reply,
-            ),
-            Err(err) => reply.send(Err(err)),
-        }
+                }
+                let added = AddedCitation {
+                    key: tidied.key,
+                    file: bibs.target(),
+                    edits: None,
+                };
+                Ok((added, tidied.entry))
+            },
+            |answer, edits| answer.edits = Some(edits),
+        );
     }
 
     /// Fetches the BibTeX for a DOI, an arXiv identifier or an item of Zotero's, off the actor, then adds it as
@@ -238,93 +251,6 @@ impl Actor {
         })
     }
 
-    /// Whether the project has an entry under a key, in any case: BibTeX reads `Smith2000` and `smith2000` as one key.
-    pub(super) fn key_taken(&mut self) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
-        let read = self.facts()?;
-        Ok(move |key: &str| {
-            let mut keys = read.values().flat_map(|facts| &facts.defined.citations);
-            keys.any(|defined| defined.name.eq_ignore_ascii_case(key))
-        })
-    }
-
-    fn citation(&mut self, fetched: &str, keyed: bool, agent: bool) -> Result<Citation, CoreError> {
-        let taken = self.key_taken()?;
-        let tidied = cite::tidy(fetched, keyed, taken)
-            .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
-        let (doi, eprint) = (tidied.doi.as_deref(), tidied.eprint.as_deref());
-        for (bib, text) in self.bibliography_texts() {
-            let had = match doi.or(eprint) {
-                Some(_) => cite::find_entry(&text, doi, eprint),
-                None => cite::find_work(&text, &tidied.entry),
-            };
-            if let Some(key) = had {
-                return Ok(Citation::Had(AddedCitation {
-                    key,
-                    file: bib,
-                    edits: None,
-                }));
-            }
-        }
-        let (file, add) = self.append_entries(&tidied.entry, agent)?;
-        let key = tidied.key;
-        Ok(Citation::Add(Box::new(move |actor, snapshot| {
-            add(actor, snapshot).map(|edits| AddedCitation {
-                key,
-                file,
-                edits: Some(edits),
-            })
-        })))
-    }
-
-    /// Adds BibTeX entries at the end of the bibliography the main file names first, else the project's first `.bib`,
-    /// else a new `references.bib`. Gives the file, and the edit.
-    pub(super) fn append_entries(
-        &mut self,
-        entries: &str,
-        agent: bool,
-    ) -> Result<(String, Then<ProjectEdits>), CoreError> {
-        let bibs = self.bibliographies();
-        let new = bibs.is_empty();
-        let file = bibs
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "references.bib".to_owned());
-        let (root, docs) = (&self.core.project.root, self.docs.handles());
-        let before = current_text(&docs, root, &file).unwrap_or_default();
-        let gap = match () {
-            () if before.is_empty() || before.ends_with("\n\n") => "",
-            () if before.ends_with('\n') => "\n",
-            () => "\n\n",
-        };
-        let target = file.clone();
-        let end = |_: &str, text: &str| {
-            let lines = Text::new(text).lines;
-            let start = lines.last().copied().unwrap_or_default();
-            let column = utf16::len(text) as u32 - start;
-            vec![Place {
-                line: lines.len() as u32,
-                column,
-                length: 0,
-            }]
-        };
-        let add = self.edit_project(
-            agent,
-            move |rel| rel == target,
-            end,
-            format!("{gap}{entries}"),
-        )?;
-        let made = file.clone();
-        // Made only once the version before is taken and the edit goes ahead.
-        let add: Then<ProjectEdits> = Box::new(move |actor, snapshot| {
-            let root = &actor.core.project.root;
-            if new && paths::safe_path(root, &made).is_ok_and(|path| !path.exists()) {
-                actor.create_entry("", &made, false)?;
-            }
-            add(actor, snapshot)
-        });
-        Ok((file, add))
-    }
-
     /// Finds references by words, in Crossref and PubMed or in Zotero, off the actor, marking those the bibliography
     /// has already.
     pub fn find_references(
@@ -333,8 +259,10 @@ impl Actor {
         zotero: bool,
         reply: Pending<Vec<FoundReference>>,
     ) {
-        let bibs = self.bibliography_texts().into_iter();
-        let bibs: Vec<String> = bibs.map(|(_, text)| text).collect();
+        let bibs = match self.bibliography() {
+            Ok(bibs) => bibs.files,
+            Err(error) => return reply.send(Err(error)),
+        };
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
         tokio::spawn(async move {
             let path = service.tool_paths().0;
@@ -343,7 +271,9 @@ impl Actor {
                 false => citations::search(&service.processes, children, &query, &path).await,
             };
             let marked = |reference: Candidate| FoundReference {
-                in_bibliography: bibs.iter().find_map(|bib| cite::entry_for(bib, &reference)),
+                in_bibliography: bibs
+                    .iter()
+                    .find_map(|(_, bib)| cite::entry_for(bib, &reference)),
                 reference,
             };
             reply.send(found.map(|found| found.into_iter().map(marked).collect()));
@@ -356,38 +286,6 @@ impl Actor {
         tokio::spawn(async move {
             reply.send(citations::in_pdf(&service, children, &path).await);
         });
-    }
-
-    /// The bibliographies the main file names, else the project's first `.bib`.
-    fn bibliographies(&self) -> Vec<String> {
-        let scan = Arc::clone(
-            &self
-                .tree
-                .scan
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let mut bibs = (self.tree.main.as_deref())
-            .map_or_else(Vec::new, |main| project::bibliographies(&scan, main));
-        if bibs.is_empty() {
-            let mut own: Vec<&String> = self
-                .tree
-                .files
-                .iter()
-                .filter(|file| file_kind(file) == FileKind::Bib)
-                .collect();
-            own.sort();
-            bibs.extend(own.into_iter().take(1).cloned());
-        }
-        bibs
-    }
-
-    /// The bibliographies with their text as the session sees it.
-    pub(super) fn bibliography_texts(&self) -> Vec<(String, String)> {
-        let (root, docs) = (&self.core.project.root, self.docs.handles());
-        let bibs = self.bibliographies().into_iter();
-        bibs.filter_map(|bib| Some((bib.clone(), current_text(&docs, root, &bib)?)))
-            .collect()
     }
 
     /// The shown document's text, after saving every edit and closing documents a failed save had kept open, so every

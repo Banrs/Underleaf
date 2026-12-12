@@ -179,6 +179,16 @@ struct Open {
     about: Arc<OnceLock<ProjectOpen>>,
 }
 
+impl Open {
+    fn send(&self, request: Session, reply: Reply) {
+        // The session shows only the last file asked for, whether by the app or an agent.
+        if matches!(request, Session::Open(..)) {
+            self.opens.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(self.tx.send(Msg::Command(request, reply)));
+    }
+}
+
 /// A project open in a session.
 #[derive(Clone, Debug)]
 pub struct ProjectOpen {
@@ -255,12 +265,7 @@ impl Sessions {
             Err(err) => return reply.send(Err(err)),
         };
         match lock(&self.open).entry(session) {
-            Entry::Occupied(open) => {
-                if matches!(request, Session::Open(..)) {
-                    open.get().opens.fetch_add(1, Ordering::Relaxed);
-                }
-                drop(open.get().tx.send(Msg::Command(request, reply)));
-            }
+            Entry::Occupied(open) => open.get().send(request, reply),
             Entry::Vacant(entry) => match request {
                 Session::OpenProject(opening) => self.open(entry, opening, Pending::new(reply)),
                 Session::CloseProject(_) => Pending::new(reply).send(Ok(true)),
@@ -284,13 +289,7 @@ impl Sessions {
                 reply.send(Err(refused));
             }
             Ok(request) => match lock(&self.open).get(&session) {
-                Some(open) => {
-                    // Counted as the app's are, so the session shows the last file asked for.
-                    if matches!(request, Session::Open(..)) {
-                        open.opens.fetch_add(1, Ordering::Relaxed);
-                    }
-                    drop(open.tx.send(Msg::Command(request, reply)));
-                }
+                Some(open) => open.send(request, reply),
                 None => reply.send(Err(gone())),
             },
             Err(err) => reply.send(Err(err)),
@@ -347,7 +346,7 @@ impl Sessions {
                             let _ = about.set(ProjectOpen {
                                 session,
                                 name: project.name(),
-                                root: project.root.clone(),
+                                root: crate::projects::real_path(&project.root),
                             });
                             reply.send(Ok(ui));
                             runtime.block_on(actor.run(rx, runtime_gone));
@@ -516,6 +515,89 @@ mod tests {
 
     fn chapter(dir: &tempfile::TempDir) -> String {
         fs::read_to_string(dir.path().join("P/ch.tex")).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_merge_cannot_remove_a_different_work_written_during_the_snapshot() {
+        let (sessions, heard, dir) = panicking().await;
+        let file = dir.path().join("P/refs.bib");
+        let bib = "@book{a,title={Notes},doi={10.1/a}}\n@book{b,title={Notes},doi={10.1/a}}\n";
+        fs::write(&file, bib).unwrap();
+        sessions.send_to(
+            0,
+            1,
+            "OpenProject",
+            json!({ "id": "P", "autoCompile": false }),
+        );
+        replied(&heard, 0).unwrap();
+        let release = hold_history(&sessions);
+        let fix = json!({"type":"merge", "value":{"remove":"b","keep":"a"}});
+        let merge = sessions.ask(1, "AgentApplyTidyFix", json!({ "fix": fix }));
+        sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
+        let changed = bib.replacen("10.1/a", "10.1/b", 1);
+        fs::write(&file, &changed).unwrap();
+        drop(release);
+        assert_eq!(merge.await.unwrap_err().kind, crate::ErrorKind::Conflict);
+        assert_eq!(fs::read_to_string(file).unwrap(), changed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typing_during_an_agents_snapshot_cannot_be_overwritten_by_its_write() {
+        let (sessions, heard, dir) = panicking().await;
+        sessions.send_to(
+            0,
+            1,
+            "OpenProject",
+            json!({ "id": "P", "autoCompile": false }),
+        );
+        replied(&heard, 0).unwrap();
+        let doc = sessions.document(1, "main.tex").unwrap();
+        let release = hold_history(&sessions);
+        let write = sessions.ask(
+            1,
+            "WriteText",
+            json!({ "path": "main.tex", "text": "from agent" }),
+        );
+        // The session has received the write and is waiting for the snapshot.
+        sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
+        doc.edit(0, 0, "% still typing\n", None, false).unwrap();
+        drop(release);
+        assert_eq!(write.await.unwrap_err().kind, crate::ErrorKind::Conflict);
+        sessions.send_to(1, 1, "Save", json!({ "reporting": true }));
+        assert_eq!(replied(&heard, 1), Ok(json!(true)));
+        let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
+        assert!(saved.starts_with("% still typing\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_clean_close_records_its_last_save_before_the_next_open() {
+        let (sessions, heard, _dir) = panicking().await;
+        let open = json!({ "id": "P", "autoCompile": false });
+        sessions.send_to(0, 1, "OpenProject", open.clone());
+        replied(&heard, 0).unwrap();
+        sessions.ask(1, "ListVersions", json!({})).await.unwrap();
+        let release = hold_history(&sessions);
+        sessions
+            .document(1, "main.tex")
+            .unwrap()
+            .edit(0, 0, "% mine\n", None, false)
+            .unwrap();
+        sessions.send_to(1, 1, "CloseProject", json!({}));
+        let closing = |said: &Value| said["value"]["event"]["value"]["value"]["type"] == "closing";
+        heard_within(&heard, Duration::from_secs(10), closing).expect("closing");
+        drop(release);
+        assert_eq!(replied(&heard, 1), Ok(json!(true)));
+        sessions.send_to(2, 2, "OpenProject", open);
+        replied(&heard, 2).unwrap();
+        let versions = sessions.ask(2, "ListVersions", json!({})).await.unwrap();
+        assert!(
+            !versions
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["reason"] == "whileClosed"),
+            "{versions}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

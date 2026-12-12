@@ -12,11 +12,10 @@ use serde::Serialize;
 use texlocal_latex::is_text;
 use texlocal_latex::logparse::Fix;
 use texlocal_latex::search::Query;
-use texlocal_latex::syntax::SymbolKind;
-use texlocal_latex::tidy::TidyFix;
 
 use super::Pending;
 use super::actor::{Actor, Timer};
+use super::agent::FILE_MAX;
 use super::edits::ProjectEdits;
 use super::history::Then;
 use crate::changes::ChangesMade;
@@ -26,14 +25,11 @@ use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
 use crate::settings::{Engine, SettingsPatch};
 use crate::zipexport::ExportedSubmission;
-use crate::{CoreError, lf, lossy_string, messages, packages, sys};
+use crate::{CoreError, lf, messages, newline, packages, sys};
 
 /// How long after an agent's last edit its next one goes without a version of its own, unless the person saved or the
 /// disk changed from outside since.
 const BURST: Duration = Duration::from_secs(120);
-
-/// The most of one file an agent writes or edits.
-const WRITE_MAX: usize = 8 << 20;
 
 impl Actor {
     /// Notes the session's own writes to files, so they aren't taken for changes from outside, and has the open
@@ -62,6 +58,9 @@ impl Actor {
         let fresh = (self.core.agent_edited).is_none_or(|at| at.elapsed() >= BURST);
         let then = then.map(|then| -> Then<T> {
             Box::new(move |actor, snapshot| {
+                if let Some(path) = actor.docs.dirty_paths().first() {
+                    return Err(CoreError::conflict(messages::changed_meanwhile(path)));
+                }
                 let edits = then(actor, snapshot)?;
                 actor.core.agent_edited = Some(Instant::now());
                 Ok(edits)
@@ -72,89 +71,78 @@ impl Actor {
 
     /// Where an agent may change `rel`: a path in the project that isn't hidden or in a hidden folder, nor in the
     /// build folder, nor reached through a link that leads out of the project.
-    fn agent_path(&self, rel: &str) -> Result<PathBuf, CoreError> {
+    pub(super) fn agent_path(&self, rel: &str) -> Result<PathBuf, CoreError> {
         let project = &self.core.project;
         let key = paths::rel_key(rel)?;
         let hidden = key.split('/').any(|part| part.starts_with('.'));
-        if key.is_empty() || hidden || !projects::shown(project, &key) {
+        if hidden || !projects::shown(project, &key) {
             return Err(CoreError::bad_request(messages::not_writable(rel)));
         }
-        let abs = paths::safe_write_path(project, &key)?;
+        let abs = project.root.join(&key);
         if !projects::inside(&project.root.canonicalize()?, &abs) {
             return Err(CoreError::bad_request(messages::leads_out(rel)));
         }
         Ok(abs)
     }
 
-    /// A text file an agent may write.
-    fn writable(&self, rel: &str) -> Result<PathBuf, CoreError> {
-        let abs = self.agent_path(rel)?;
-        if !is_text(rel) || abs.is_dir() {
-            return Err(CoreError::bad_request(messages::not_text(rel)));
-        }
-        Ok(abs)
-    }
-
-    /// The file's text on disk once open documents are saved: the editor's text, or newer while the editor is yet to
-    /// take an earlier write. `None` when there's no such file.
-    pub(super) fn agent_text(&mut self, path: &str) -> Result<Option<String>, CoreError> {
-        self.text_to_edit()?;
-        let abs = self.writable(path)?;
-        match projects::read_capped(&abs, WRITE_MAX as u64)? {
-            Some(bytes) => Ok(Some(lf(lossy_string(bytes)))),
+    /// Read the original bytes before *any* single-file edit, including a complete rewrite. A lossy
+    /// conversion could destroy text, and History cannot recover an oversized original.
+    fn original(&self, path: &str) -> Result<Option<String>, CoreError> {
+        let abs = self.agent_text_path(path)?;
+        match projects::read_capped(&abs, FILE_MAX as u64)? {
+            Some(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| CoreError::bad_request(messages::not_utf8_file(path))),
             None if abs.is_file() => Err(CoreError::bad_request(messages::too_large(path))),
             None => Ok(None),
         }
     }
 
-    /// Writes an agent's text with the file's own line endings.
-    pub(super) fn write_text(
-        &mut self,
-        path: &str,
-        text: &str,
-        count: usize,
-    ) -> Result<Written, CoreError> {
-        let abs = self.writable(path)?;
-        if text.len() > WRITE_MAX {
-            return Err(CoreError::bad_request(messages::too_large(path)));
-        }
-        let created = !abs.exists();
-        let crlf = std::fs::read(&abs).is_ok_and(|bytes| bytes.windows(2).any(|w| w == b"\r\n"));
-        let text = lf(text.to_owned());
-        let text = if crlf {
-            text.replace('\n', "\r\n")
-        } else {
-            text
-        };
-        projects::write_creating(&abs, text.as_bytes())?;
-        if created {
-            self.reload_tree();
-        }
-        self.core.after(Timer::Symbols);
-        let written = Written {
-            file: path.to_owned(),
-            count,
-        };
-        self.wrote(std::slice::from_ref(&written), true);
-        Ok(written)
+    pub(super) fn agent_text(&mut self, path: &str) -> Result<String, CoreError> {
+        self.text_to_edit()?;
+        self.original(path)?
+            .map(lf)
+            .ok_or_else(|| CoreError::not_found(messages::not_found()))
     }
 
-    pub fn agent_write(&mut self, path: RelPath, text: String, reply: Pending<ProjectEdits>) {
-        let path = path.0;
-        // Saved first, so that the person's edits are in a version taken before the agent's.
-        if let Err(err) = self.text_to_edit().and_then(|_| self.writable(&path)) {
-            return reply.send(Err(err));
-        }
-        let write = move |actor: &mut Self, snapshot| {
-            actor.text_to_edit()?;
-            let written = vec![actor.write_text(&path, &text, 0)?];
-            Ok(ProjectEdits {
-                edits: None,
-                written,
-                snapshot,
-            })
+    /// Plan once before taking a version, then write only if that file is still current.
+    pub(super) fn change_file(
+        &mut self,
+        path: String,
+        change: impl FnOnce(Option<String>) -> Result<(String, usize), CoreError>,
+        reply: Pending<ProjectEdits>,
+    ) {
+        let plan = || -> Result<Then<ProjectEdits>, CoreError> {
+            self.text_to_edit()?;
+            let original = self.original(&path)?;
+            let (text, count) = change(original.clone().map(lf))?;
+            let text = match original.as_deref().map(newline) {
+                None | Some("\n") => text,
+                Some(ending) => text.replace('\n', ending),
+            };
+            if text.len() > FILE_MAX {
+                return Err(CoreError::bad_request(messages::too_large(&path)));
+            }
+            Ok(Box::new(move |actor, snapshot| {
+                if actor.original(&path)? != original {
+                    return Err(CoreError::conflict(messages::changed_on_disk(&path)));
+                }
+                projects::write_creating(&actor.core.project.root.join(&path), text.as_bytes())?;
+                if original.is_none() {
+                    actor.reload_tree();
+                }
+                actor.core.after(Timer::Symbols);
+                let written = vec![Written { file: path, count }];
+                actor.wrote(&written, true);
+                Ok(ProjectEdits {
+                    edits: None,
+                    written,
+                    snapshot,
+                })
+            }))
         };
-        self.as_agent(Ok(Box::new(write)), reply);
+        let edit = plan();
+        self.as_agent(edit, reply);
     }
 
     pub fn agent_edit(
@@ -169,57 +157,28 @@ impl Actor {
         if old.is_empty() {
             return reply.send(Err(CoreError::bad_request(messages::nothing_to_replace())));
         }
-        // Refused before a version is taken, when it can't go ahead.
-        if let Err(err) = self.replaced(&path, &old, &new, all) {
-            return reply.send(Err(err));
-        }
-        let edit = move |actor: &mut Self, snapshot| {
-            let (text, count) = actor.replaced(&path, &old, &new, all)?;
-            let written = vec![actor.write_text(&path, &text, count)?];
-            Ok(ProjectEdits {
-                edits: None,
-                written,
-                snapshot,
-            })
-        };
-        self.as_agent(Ok(Box::new(edit)), reply);
-    }
-
-    /// The file's text with `old` replaced, and how many times: once, unless `all`.
-    fn replaced(
-        &mut self,
-        path: &str,
-        old: &str,
-        new: &str,
-        all: bool,
-    ) -> Result<(String, usize), CoreError> {
-        let text = self.agent_text(path)?;
-        let text = text.ok_or_else(|| CoreError::not_found(messages::not_found()))?;
-        match text.matches(old).count() {
-            0 => Err(CoreError::not_found(messages::text_not_found(path))),
-            1 => Ok((text.replacen(old, new, 1), 1)),
-            count if all => Ok((text.replace(old, new), count)),
-            count => Err(CoreError::conflict(messages::text_found_often(
-                path,
-                count.to_string(),
-            ))),
-        }
-    }
-
-    pub fn agent_rename(
-        &mut self,
-        kind: SymbolKind,
-        from: String,
-        to: String,
-        reply: Pending<ProjectEdits>,
-    ) {
-        let rename = self.rename_symbol(kind, from, to, true);
-        self.as_agent(rename, reply);
-    }
-
-    pub fn agent_tidy_fix(&mut self, fix: TidyFix, reply: Pending<ProjectEdits>) {
-        let fix = self.tidy_fix(fix, true);
-        self.as_agent(fix, reply);
+        self.change_file(
+            path.clone(),
+            |text| {
+                let text = text.ok_or_else(|| CoreError::not_found(messages::not_found()))?;
+                let count = text.matches(&old).count();
+                if count == 0 {
+                    return Err(CoreError::not_found(messages::text_not_found(&path)));
+                }
+                if count > 1 && !all {
+                    return Err(CoreError::conflict(messages::text_found_often(
+                        &path,
+                        count.to_string(),
+                    )));
+                }
+                // Check the expansion before allocating it.
+                if new.len().saturating_sub(old.len()) > (FILE_MAX - text.len()) / count {
+                    return Err(CoreError::bad_request(messages::too_large(&path)));
+                }
+                Ok((text.replace(&old, &new), count))
+            },
+            reply,
+        );
     }
 
     /// Replaces every match, with a version before, unless there's none: then nothing is saved or changed.
@@ -358,7 +317,8 @@ impl Actor {
             Ok(AgentImported { imported, snapshot })
         };
         if conflict == Some(ImportConflict::Replace) {
-            self.as_agent(Ok(Box::new(import)), reply);
+            let saved = self.text_to_edit().map(|_| Box::new(import) as Then<_>);
+            self.as_agent(saved, reply);
         } else {
             reply.send(import(self, None));
         }

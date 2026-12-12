@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use texlocal_latex::{is_source, is_text, project};
 
@@ -157,13 +157,10 @@ impl Actor {
                 main,
             ))));
         };
-        let scan = self
-            .tree
-            .scan
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let bibliographies = project::bibliographies(&scan, &main);
-        drop(scan);
+        let bibliographies = match self.source_scan(&self.settled_docs()) {
+            Ok(scan) => project::bibliographies(&scan, &main),
+            Err(error) => return reply.send(Err(error)),
+        };
         let (service, root) = (
             Arc::clone(&self.core.service),
             self.core.project.root.clone(),

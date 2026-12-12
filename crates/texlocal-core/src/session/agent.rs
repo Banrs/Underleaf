@@ -1,7 +1,7 @@
 //! What an agent reads of an open project. These answer in lines counted from 1 and paths relative to the root,
 //! with each message's English text, since an agent reads them rather than an app drawing them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
 use schemars::JsonSchema;
@@ -17,10 +17,10 @@ use super::watch::Tree;
 use super::{Document, Pending};
 use crate::pageimage::{self, Region, RenderedPage};
 use crate::settings::{self, ProjectSettings};
-use crate::{CoreError, lf, lossy_string, messages, paths, projects};
+use crate::{CoreError, lf, lossy_string, messages, projects};
 
-/// The most of one file an agent reads, as for a search.
-const READ_MAX: u64 = 8 << 20;
+/// The largest file an agent can read or edit directly.
+pub(super) const FILE_MAX: usize = 8 << 20;
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +209,22 @@ impl Actor {
         }
     }
 
+    /// Check the path even for an open document, which the app may have followed through a link.
+    pub(super) fn agent_text_path(&self, path: &str) -> Result<PathBuf, CoreError> {
+        let abs = self.agent_path(path)?;
+        if !is_text(path) || abs.is_dir() {
+            return Err(CoreError::bad_request(messages::not_text(path)));
+        }
+        Ok(abs)
+    }
+
+    fn agent_document(&self, path: &str) -> Option<Document> {
+        self.docs
+            .get(path)
+            .filter(|_| !self.docs.reloading(path))
+            .map(|open| open.doc.clone())
+    }
+
     pub fn read_text(
         &self,
         path: String,
@@ -216,17 +232,16 @@ impl Actor {
         to: Option<u32>,
         reply: Pending<FileText>,
     ) {
-        if !is_text(&path) {
-            return reply.send(Err(CoreError::bad_request(messages::not_text(&path))));
-        }
+        let abs = match self.agent_text_path(&path) {
+            Ok(abs) => abs,
+            Err(err) => return reply.send(Err(err)),
+        };
         let unsaved = self.docs.dirty_paths().contains(&path);
-        let (root, docs) = (self.core.project.root.clone(), self.docs.handles());
-        // A document the editor hasn't yet taken the disk's text into is read from disk.
-        let in_editor = !self.docs.reloading(&path);
+        let open = self.agent_document(&path);
         reply.spawn(move || {
-            let text = match docs.get(&path).filter(|_| in_editor) {
+            let text = match open {
                 Some(doc) => doc.snapshot().0,
-                None => read_from_disk(&root, &path)?,
+                None => read_from_disk(&abs, &path)?,
             };
             Ok(lines_of(path, &text, from, to, unsaved))
         });
@@ -240,13 +255,13 @@ impl Actor {
         column: u32,
         reply: Pending<Option<QuickHelp>>,
     ) {
-        if !is_text(&path) {
-            return reply.send(Err(CoreError::bad_request(messages::not_text(&path))));
-        }
-        let open = self.docs.get(&path).filter(|_| !self.docs.reloading(&path));
-        let doc = match open {
-            Some(open) => open.doc.clone(),
-            None => match read_from_disk(&self.core.project.root, &path) {
+        let abs = match self.agent_text_path(&path) {
+            Ok(abs) => abs,
+            Err(err) => return reply.send(Err(err)),
+        };
+        let doc = match self.agent_document(&path) {
+            Some(open) => open,
+            None => match read_from_disk(&abs, &path) {
                 Ok(text) => {
                     let (tx, _) = tokio::sync::mpsc::unbounded_channel();
                     let scan = Arc::clone(&self.tree.scan);
@@ -335,15 +350,8 @@ impl Tree {
     }
 }
 
-/// A text file's text on disk, unless a link leads it out of the project, where an agent may not have been let read.
-fn read_from_disk(root: &Path, path: &str) -> Result<String, CoreError> {
-    let abs = paths::safe_path(root, path)?;
-    if let (Ok(real), Ok(real_root)) = (abs.canonicalize(), root.canonicalize())
-        && !real.starts_with(&real_root)
-    {
-        return Err(CoreError::bad_request(messages::path_escapes()));
-    }
-    match projects::read_capped(&abs, READ_MAX)? {
+fn read_from_disk(abs: &Path, path: &str) -> Result<String, CoreError> {
+    match projects::read_capped(abs, FILE_MAX as u64)? {
         Some(bytes) => Ok(lf(lossy_string(bytes))),
         None if abs.is_file() => Err(CoreError::bad_request(messages::too_large(path))),
         None => Err(CoreError::not_found(messages::not_found())),
@@ -363,11 +371,9 @@ fn utf16_offset(text: &str, line: u32, column: u32) -> Option<u32> {
     };
     let rest = &text[start..];
     let this = &rest[..rest.find('\n').unwrap_or(rest.len())];
-    let before: String = this.chars().take(column).collect();
-    if before.chars().count() < column {
-        return None;
-    }
-    Some((utf16::len(&text[..start]) + utf16::len(&before)) as u32)
+    let mut chars = this.chars();
+    let before = (0..column).try_fold(0, |n, _| Some(n + chars.next()?.len_utf16()))?;
+    Some((utf16::len(&text[..start]) + before) as u32)
 }
 
 fn lines_of(
@@ -377,11 +383,14 @@ fn lines_of(
     to: Option<u32>,
     unsaved: bool,
 ) -> FileText {
-    let all: Vec<&str> = text.split_inclusive('\n').collect();
-    let lines = all.len() as u32;
+    let all = text.split_inclusive('\n');
+    let lines = all.clone().count() as u32;
     let from = from.unwrap_or(1).clamp(1, lines.max(1));
     let to = to.unwrap_or(lines).clamp(from - 1, lines);
-    let text = all[(from - 1) as usize..to as usize].concat();
+    let text = all
+        .skip((from - 1) as usize)
+        .take((to - (from - 1)) as usize)
+        .collect();
     FileText {
         path,
         lines,
