@@ -18,14 +18,11 @@ use super::actor::{Actor, Timer};
 use super::agent::FILE_MAX;
 use super::edits::ProjectEdits;
 use super::history::Then;
-use crate::changes::ChangesMade;
-use crate::convert::ExportedDocument;
 use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
 use crate::settings::{Engine, SettingsPatch};
-use crate::zipexport::ExportedSubmission;
-use crate::{CoreError, lf, messages, newline, packages, sys};
+use crate::{CoreError, lf, messages, newline, packages};
 
 /// How long after an agent's last edit its next one goes without a version of its own, unless the person saved or the
 /// disk changed from outside since.
@@ -67,6 +64,21 @@ impl Actor {
             })
         });
         self.before(fresh.then_some(Reason::Agent), then, reply);
+    }
+
+    /// Makes a change with a version before it: an agent's as `as_agent` does, the person's for `reason`.
+    pub(super) fn versioned<T: Serialize + 'static>(
+        &mut self,
+        agent: bool,
+        reason: Option<Reason>,
+        then: Result<Then<T>, CoreError>,
+        reply: Pending<T>,
+    ) {
+        if agent {
+            self.as_agent(then, reply);
+        } else {
+            self.before(reason, then, reply);
+        }
     }
 
     /// Where an agent may change `rel`: a path in the project that isn't hidden or in a hidden folder, nor in the
@@ -203,14 +215,8 @@ impl Actor {
         self.rename(from, to)
     }
 
-    pub fn agent_trash(&mut self, path: &str) -> Result<Option<PathBuf>, CoreError> {
-        self.agent_path(path)?;
-        self.trash(path)
-    }
-
     pub fn agent_create_folder(&mut self, path: &str) -> Result<String, CoreError> {
         self.agent_path(path)?;
-        let path = path.trim_matches('/');
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         self.create_entry(folder, name, true)
     }
@@ -324,57 +330,10 @@ impl Actor {
         }
     }
 
-    /// Puts back from the Trash what an agent moved there.
-    pub fn agent_put_back(&mut self, path: &str, trashed: &Path) -> Result<(), CoreError> {
-        self.agent_path(path)?;
-        if !sys::in_trash(trashed) {
-            let refused = messages::not_in_trash(trashed.display());
-            return Err(CoreError::bad_request(refused));
-        }
-        self.put_back(path, trashed)
-    }
-
-    /// Exports the project as a zip to a new file, never over one, nor where in the project an agent may not write.
-    /// The zip is moved into place only if nothing is there by then.
-    pub fn agent_export(&mut self, dest: PathBuf, for_arxiv: bool, reply: Pending<()>) {
-        match self.agent_destination(&dest, "zip") {
-            Ok(()) => self.export(dest, for_arxiv, false, reply),
-            Err(err) => reply.send(Err(err)),
-        }
-    }
-
-    /// Exports the project as a Word file, by the zip export's rules.
-    pub fn agent_export_docx(&mut self, to: PathBuf, reply: Pending<ExportedDocument>) {
-        match self.agent_destination(&to, "docx") {
-            Ok(()) => self.export_docx(to, false, reply),
-            Err(err) => reply.send(Err(err)),
-        }
-    }
-
-    /// Exports a copy for a journal, by the zip export's rules.
-    pub fn agent_export_submission(
-        &mut self,
-        dest: PathBuf,
-        anonymous: bool,
-        reply: Pending<ExportedSubmission>,
-    ) {
-        match self.agent_destination(&dest, "zip") {
-            Ok(()) => self.export_submission(dest, anonymous, false, reply),
-            Err(err) => reply.send(Err(err)),
-        }
-    }
-
-    /// Makes a PDF of what changed since a version, by the zip export's rules for where it goes.
-    pub fn agent_changes_pdf(&mut self, from: String, to: PathBuf, reply: Pending<ChangesMade>) {
-        match self.agent_destination(&to, "pdf") {
-            Ok(()) => self.changes_pdf(from, to, false, reply),
-            Err(err) => reply.send(Err(err)),
-        }
-    }
-
-    /// Refuses an export's destination that isn't a full path ending in `extension`, or is where in the project an
-    /// agent may not write.
-    fn agent_destination(&self, dest: &Path, extension: &str) -> Result<(), CoreError> {
+    /// Refuses an agent's export to a destination that isn't a full path ending in `extension`, or is where in the
+    /// project an agent may not write. An agent's export goes to a new file, never over one: it is moved into place
+    /// only if nothing is there by then.
+    pub(super) fn agent_destination(&self, dest: &Path, extension: &str) -> Result<(), CoreError> {
         let named = (dest.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
         let named = named && dest.is_absolute();
         let (Some(parent), Some(name), true) = (dest.parent(), dest.file_name(), named) else {

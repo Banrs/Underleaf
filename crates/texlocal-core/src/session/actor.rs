@@ -49,7 +49,7 @@ use crate::zipchanges::ZipChanges;
 use crate::zipexport::ExportedSubmission;
 
 requests! {
-    Session(actor: Actor, pending) {
+    Session(actor: Actor, pending, agent) {
         OpenProject { id: String, auto_compile: bool } -> UiState
             = Err(CoreError::conflict(messages::session_open())),
         CloseProject { discard: Option<bool> } -> bool => actor.close(discard == Some(true), pending),
@@ -61,38 +61,43 @@ requests! {
         StopCompile {} -> () = Ok(actor.builds.stop()),
         Clean {} -> () => actor.builds.clean(&actor.core, pending),
         Search { query: String, match_case: bool, whole_word: bool } -> Vec<SearchGroup>
-            => actor.search(Query::new(&query, match_case, whole_word), pending),
+            => actor.search(Query::new(&query, match_case, whole_word), agent, pending),
         FindUsages { path: RelPath, offset: u32 } -> Option<Usages> => actor.usages(&path.0, offset, pending),
         LookUp { path: RelPath, offset: u32 } -> Option<QuickHelp> => actor.quick_help(&path.0, offset, pending),
         QuickOpen { query: String } -> Vec<QuickOpenItem> => actor.tree.quick_open(query, pending),
         Replace { query: String, replacement: String, match_case: bool, whole_word: bool } -> ProjectEdits => {
-            let replace = actor.replace(Query::new(&query, match_case, whole_word), replacement, false);
-            actor.before(Some(Reason::ReplaceAll), replace, pending);
+            let query = Query::new(&query, match_case, whole_word);
+            if agent {
+                actor.agent_replace(query, replacement, pending);
+            } else {
+                let replace = actor.replace(query, replacement, false);
+                actor.before(Some(Reason::ReplaceAll), replace, pending);
+            }
         },
         RenameSymbol { kind: SymbolKind, from: String, to: String } -> ProjectEdits => {
-            let rename = actor.rename_symbol(kind, from, to, false);
-            actor.before(Some(Reason::Rename), rename, pending);
+            let rename = actor.rename_symbol(kind, from, to, agent);
+            actor.versioned(agent, Some(Reason::Rename), rename, pending);
         },
         ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, pending),
         AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, false, false, pending),
-        AddReference { id: String } -> AddedCitation => actor.add_reference(id, false, pending),
+        AddReference { id: String } -> AddedCitation => actor.add_reference(id, agent, pending),
         FindReferences { query: String } -> Vec<FoundReference> => actor.find_references(query, false, pending),
         FindInZotero { query: String } -> Vec<FoundReference> => actor.find_references(query, true, pending),
         ReferenceInPdf { path: PathBuf } -> PdfReference => actor.reference_in_pdf(path, pending),
         TidyBibliography {} -> Vec<Finding> => actor.tidy_bibliography(pending),
         ApplyTidyFix { fix: TidyFix } -> ProjectEdits => {
-            let fix = actor.tidy_fix(fix, false);
-            actor.before(Some(Reason::TidyBibliography), fix, pending);
+            let fix = actor.tidy_fix(fix, agent);
+            actor.versioned(agent, Some(Reason::TidyBibliography), fix, pending);
         },
-        ImportReferences { path: PathBuf } -> ImportedReferences => actor.import_references(path, false, pending),
+        ImportReferences { path: PathBuf } -> ImportedReferences => actor.import_references(path, agent, pending),
         TaggingReport {} -> TaggingFindings => actor.tagging_report(pending),
-        SetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, false, pending),
+        SetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, agent, pending),
         ListVersions {} -> Vec<Snapshot> => actor.history_list(pending),
         SaveVersion { name: String } -> Option<Snapshot> => actor.history_save(name, pending),
-        CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, pending),
+        CompareVersion { id: String, path: RelPath } -> Vec<DiffLine> => actor.history_compare(id, path.0, agent, pending),
         RestoreVersion { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
-            => actor.history_restore(id, paths, false, pending),
-        ChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.changes_pdf(from, to, true, pending),
+            => actor.history_restore(id, paths, agent, pending),
+        ChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.changes_pdf(from, to, agent, pending),
         GitStatus {} -> GitState => actor.git(|git| async move { git.status().await }, pending),
         GitDiff { path: RelPath, staged: bool } -> Vec<DiffLine>
             => actor.git(move |git| async move { git.diff(&path.0, staged).await }, pending),
@@ -115,18 +120,18 @@ requests! {
         Rename { from: RelPath, to: String } -> Option<RenameResult> = actor.rename(&from.0, &to),
         CreateEntry { folder: String, name: String, dir: bool } -> String = actor.create_entry(&folder, &name, dir),
         SetSettings { patch: SettingsPatch } -> () = actor.set_settings(&patch, true),
-        Trash { path: RelPath } -> Option<PathBuf> = actor.trash(&path.0),
-        PutBack { path: RelPath, trashed: PathBuf } -> () = actor.put_back(&path.0, &trashed),
+        Trash { path: RelPath } -> Option<PathBuf> = actor.trash(&path.0, agent),
+        PutBack { path: RelPath, trashed: PathBuf } -> () = actor.put_back(&path.0, &trashed, agent),
         StartLive {} -> () = Ok(actor.live.start_asked(&mut actor.core, &actor.docs)),
         StopLive {} -> () = Ok(actor.live.stop_asked(&mut actor.core, &actor.docs)),
         LiveView { first: u32, last: u32 } -> () = Ok(actor.live.view(first, last)),
         LiveLog { shown: bool } -> () = Ok(actor.live.show_log(&mut actor.core, &actor.docs, shown)),
         ImportFiles { dir: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> Imported
             = actor.import(&dir, &paths, conflict),
-        ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(dest, for_arxiv, true, pending),
-        ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, true, pending),
+        ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(dest, for_arxiv, agent, pending),
+        ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, agent, pending),
         ExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
-            => actor.export_submission(dest, anonymous, true, pending),
+            => actor.export_submission(dest, anonymous, agent, pending),
         CompareZip { zip: PathBuf } -> ZipChanges => actor.zip_compare(zip, pending),
         ZipDiff { zip: PathBuf, path: RelPath } -> Vec<DiffLine> => actor.zip_diff(zip, path.0, pending),
         AcceptZip { zip: PathBuf, paths: Vec<RelPath>, compared: String } -> ProjectEdits
@@ -148,49 +153,23 @@ requests! {
             => actor.tree.indexed(SymbolKind::Citation, key, pending),
         Headings {} -> HeadingList => actor.tree.headings(actor.core.limits.words, pending),
         Comments { path: Option<RelPath> } -> Vec<FileThreads> => actor.comments(path, pending),
-        CommentAsTodo { path: RelPath, line: u32 } -> TodoNotes => actor.comment_as_todo(path, line, false, pending),
+        CommentAsTodo { path: RelPath, line: u32 } -> TodoNotes => actor.comment_as_todo(path, line, agent, pending),
         PageLines { page: u32 } -> Vec<PageSpan> => actor.page_lines(page, pending),
         WriteText { path: RelPath, text: String } -> ProjectEdits
             => actor.change_file(path.0, |_| Ok((crate::lf(text), 0)), pending),
         EditText { path: RelPath, old: String, new: String, all: bool } -> ProjectEdits
             => actor.agent_edit(path, old, new, all, pending),
-        AgentRename { kind: SymbolKind, from: String, to: String } -> ProjectEdits
-            => {
-                let rename = actor.rename_symbol(kind, from, to, true);
-                actor.as_agent(rename, pending);
-            },
-        AgentReplace { query: String, replacement: String, match_case: bool, whole_word: bool } -> ProjectEdits
-            => actor.agent_replace(Query::new(&query, match_case, whole_word), replacement, pending),
-        AgentRestore { id: String, paths: Option<Vec<RelPath>> } -> ProjectEdits
-            => actor.history_restore(id, paths, true, pending),
-        AgentAddReference { id: String } -> AddedCitation => actor.add_reference(id, true, pending),
-        AgentApplyTidyFix { fix: TidyFix } -> ProjectEdits => {
-            let fix = actor.tidy_fix(fix, true);
-            actor.as_agent(fix, pending);
-        },
-        AgentImportReferences { path: PathBuf } -> ImportedReferences
-            => actor.import_references(path, true, pending),
-        AgentSetTagging { on: bool } -> ProjectEdits => actor.set_tagging(on, true, pending),
         AgentAddComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Add { text, author }, pending),
         AgentReplyComment { path: RelPath, line: u32, text: String, author: String } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Reply { text, author }, pending),
         AgentResolveComment { path: RelPath, line: u32 } -> ProjectEdits
             => actor.agent_comment(path, line, Commenting::Resolve, pending),
-        AgentCommentAsTodo { path: RelPath, line: u32 } -> TodoNotes
-            => actor.comment_as_todo(path, line, true, pending),
         AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
-        AgentTrash { path: RelPath } -> Option<PathBuf> = actor.agent_trash(&path.0),
         AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),
         AgentApplyFix { #[schemars(with = "String")] id: Fix } -> AgentFixed => actor.agent_fix(id, pending),
         AgentImportFiles { folder: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> AgentImported
             => actor.agent_import(&folder, paths, conflict, pending),
-        AgentPutBack { path: RelPath, trashed: PathBuf } -> () = actor.agent_put_back(&path.0, &trashed),
-        AgentExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.agent_export(dest, for_arxiv, pending),
-        AgentExportDocx { to: PathBuf } -> ExportedDocument => actor.agent_export_docx(to, pending),
-        AgentExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
-            => actor.agent_export_submission(dest, anonymous, pending),
-        AgentChangesPdf { from: String, to: PathBuf } -> ChangesMade => actor.agent_changes_pdf(from, to, pending),
         AgentLookUp { path: RelPath, line: u32, column: u32 } -> Option<QuickHelp>
             => actor.agent_look_up(path.0, line, column, pending),
         PageImage { page: u32, region: Option<Region>, scale: Option<f64> } -> RenderedPage
@@ -201,7 +180,8 @@ requests! {
 impl Session {
     /// Refuses what an agent may not ask for: to open or close a project, to turn shell escape on, by a setting or by
     /// the fix a build offers (`AgentApplyFix` applies the others), to use Git, which it has its own of, to read the
-    /// person's Zotero library, or to bring in a zip's changes, which the person chooses file by file.
+    /// person's Zotero library, to bring in a zip's changes, which the person chooses file by file, or what has a
+    /// request of its own for an agent. The other requests take whether an agent asked, and keep its rules themselves.
     pub(super) fn refused_to_agents(&self) -> Option<CoreError> {
         let message = match self {
             Self::OpenProject(_) | Self::CloseProject(_) => messages::not_for_agents(),
@@ -223,32 +203,15 @@ impl Session {
             Self::CompareZip(_) | Self::ZipDiff(_) | Self::AcceptZip(_) => {
                 messages::zip_not_for_agents()
             }
-            Self::AddReference(AddReference { id })
-            | Self::AgentAddReference(AgentAddReference { id })
-                if lookup::zotero_key(id).is_some() =>
-            {
+            Self::AddReference(AddReference { id }) if lookup::zotero_key(id).is_some() => {
                 messages::zotero_not_for_agents()
             }
-            // Only the agent variants enforce the path, overwrite and history rules.
+            // Their agent forms enforce the path, overwrite and history rules.
             Self::Resolve(_)
-            | Self::Replace(_)
-            | Self::RenameSymbol(_)
             | Self::AddCitation(_)
-            | Self::AddReference(_)
-            | Self::ApplyTidyFix(_)
-            | Self::ImportReferences(_)
-            | Self::SetTagging(_)
-            | Self::CommentAsTodo(_)
-            | Self::RestoreVersion(_)
             | Self::Rename(_)
             | Self::CreateEntry(_)
-            | Self::Trash(_)
-            | Self::PutBack(_)
-            | Self::ImportFiles(_)
-            | Self::ExportZip(_)
-            | Self::ExportDocx(_)
-            | Self::ExportSubmission(_)
-            | Self::ChangesPdf(_) => messages::invalid_command(),
+            | Self::ImportFiles(_) => messages::invalid_command(),
             _ => return None,
         };
         Some(CoreError::bad_request(message))

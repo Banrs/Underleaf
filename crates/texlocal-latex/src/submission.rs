@@ -321,9 +321,13 @@ fn written_out(text: &str) -> impl Iterator<Item = Finding> {
             .captures_iter(line)
             .filter(|found| !found[1].trim_matches(['{', '}', ' ', '\t']).is_empty());
         let named = named.map(|_| messages::pdf_author());
-        let homes = HOME
-            .find_iter(line)
-            .map(|home| messages::home_folder(home.as_str()));
+        // A path that starts inside a word is the rest of a web address: example.org/home/news/.
+        let apart = |home: &regex::Match| {
+            !line[..home.start()]
+                .ends_with(|before: char| before.is_alphanumeric() || before == '.')
+        };
+        let homes = HOME.find_iter(line).filter(apart);
+        let homes = homes.map(|home| messages::home_folder(home.as_str()));
         named
             .chain(homes)
             .map(move |message| finding(index, message))

@@ -147,9 +147,17 @@ fn flattened(blocks: Vec<Block>, single_line: bool) -> Vec<Inline> {
     out
 }
 
+/// Leaves empty the cells a merged cell in a row above covers, from where the row has got to.
+fn covered(cells: &mut Vec<Vec<Inline>>, below: &mut [u64]) {
+    while let Some(spanned) = below.get_mut(cells.len()).filter(|spanned| **spanned > 0) {
+        *spanned -= 1;
+        cells.push(Vec::new());
+    }
+}
+
 /// Blocks as a reader hands them over: with no empty blocks or wrappers, adjacent text and identical wrappers merged,
 /// spaces moved out of wrappers, and none at the ends of a paragraph or before a line break.
-pub fn normalised(mut blocks: Vec<Block>) -> Vec<Block> {
+fn normalised(mut blocks: Vec<Block>) -> Vec<Block> {
     fn keep(blocks: &mut Vec<Block>) -> bool {
         let trim = |text: &mut Vec<Inline>| *text = trimmed(take(text));
         blocks.retain_mut(|block| match block {

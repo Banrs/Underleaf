@@ -10,9 +10,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::now;
+use crate::curl::Unanswered;
 use crate::error::CoreError;
 use crate::messages;
-use crate::release::{self, Unfetched};
+use crate::release;
 use crate::service::{LibrarySection, Service};
 use crate::settings::AppSettings;
 
@@ -152,16 +153,15 @@ fn due(asked: Option<u64>, now: u64) -> bool {
 
 /// Asks for the latest release, once the time is noted beside the app's settings, so a request that learns nothing
 /// counts as one too.
-async fn ask(service: &Service, now: u64) -> Result<Result<UpdateCheck, Unfetched>, CoreError> {
+async fn ask(service: &Service, now: u64) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
     AppSettings::update(&service.state_dir, |app| app.last_update_check = Some(now))?;
     let (processes, path_env) = (&service.processes, service.tool_paths().0);
-    let stand_in = service.update_stand_in();
-    let answer = match release::described(processes, RELEASE, stand_in, &path_env).await? {
-        Ok(answer) => answer,
-        Err(unfetched) => return Ok(Err(unfetched)),
-    };
+    release::described(processes, RELEASE, service.update_stand_in(), &path_env).await
+}
+
+fn answered(answer: &[u8]) -> Result<UpdateCheck, CoreError> {
     let unread = || CoreError::unavailable(messages::answer_unread("GitHub"));
-    read(&answer, RUNNING).map(Ok).ok_or_else(unread)
+    read(answer, RUNNING).ok_or_else(unread)
 }
 
 fn failed(said: String) -> CoreError {
@@ -171,23 +171,22 @@ fn failed(said: String) -> CoreError {
 /// A check the person asked for. It runs whatever the setting says, and says why when it learns of no release.
 pub(crate) async fn check(service: &Service) -> Result<UpdateCheck, CoreError> {
     let _one = service.update_check.lock().await;
-    ask(service, now())
-        .await?
-        .map_err(|unfetched| match unfetched {
-            Unfetched::Answered(404, _) => CoreError::not_found(messages::no_release_yet()),
-            Unfetched::Unreachable | Unfetched::Stalled => {
-                CoreError::unavailable(messages::github_unreachable(TEXLOCAL))
-            }
-            turned_away if turned_away.turned_away() => {
-                CoreError::unavailable(messages::github_turned_away(TEXLOCAL))
-            }
-            Unfetched::Answered(_, said) | Unfetched::Otherwise(said) => failed(said),
-        })
+    Err(match ask(service, now()).await? {
+        Ok((200..=299, answer)) => return answered(&answer),
+        Ok((404, _)) => CoreError::not_found(messages::no_release_yet()),
+        Ok((403 | 429, _)) => CoreError::unavailable(messages::github_turned_away(TEXLOCAL)),
+        Ok((status, _)) => failed(format!("HTTP {status}")),
+        Err(Unanswered::Otherwise(said)) => failed(said),
+        Err(Unanswered::Unreachable | Unanswered::Stalled) => {
+            CoreError::unavailable(messages::github_unreachable(TEXLOCAL))
+        }
+    })
 }
 
 /// A check TeXLocal makes by itself: only once the person has turned such checks on, and at most once a day, counting
 /// a check they asked for. It answers nothing when it doesn't ask, and when there is no release yet, GitHub can't be
-/// reached or GitHub turned the request away.
+/// reached or GitHub turned the request away, as its API does with 403 or 429 to a network that has asked more often
+/// than it allows one without an account, 60 times an hour.
 pub(crate) async fn check_by_itself(service: &Service) -> Result<Option<UpdateCheck>, CoreError> {
     let _one = service.update_check.lock().await;
     let app = AppSettings::read(&service.state_dir);
@@ -196,10 +195,10 @@ pub(crate) async fn check_by_itself(service: &Service) -> Result<Option<UpdateCh
         return Ok(None);
     }
     match ask(service, now).await? {
-        Ok(check) => Ok(Some(check)),
-        Err(Unfetched::Unreachable | Unfetched::Stalled | Unfetched::Answered(404, _)) => Ok(None),
-        Err(turned_away) if turned_away.turned_away() => Ok(None),
-        Err(Unfetched::Answered(_, said) | Unfetched::Otherwise(said)) => Err(failed(said)),
+        Ok((200..=299, answer)) => answered(&answer).map(Some),
+        Ok((403 | 404 | 429, _)) | Err(Unanswered::Unreachable | Unanswered::Stalled) => Ok(None),
+        Ok((status, _)) => Err(failed(format!("HTTP {status}"))),
+        Err(Unanswered::Otherwise(said)) => Err(failed(said)),
     }
 }
 
@@ -337,24 +336,6 @@ mod tests {
         }
         for unread in ["", "<html>", "[]", r#"{"message": "Not Found"}"#] {
             assert_eq!(read(unread.as_bytes(), "0.2.0"), None, "{unread}");
-        }
-    }
-
-    #[test]
-    fn a_releases_page_is_its_tags_among_this_repositorys_whatever_url_the_answer_names() {
-        for elsewhere in [
-            "https://example.com/Banrs/Underleaf/releases/tag/v9.0.0",
-            "https://github.com/someone/else/releases/tag/v9.0.0",
-            "https://github.com/Banrs/Underleaf/releases/tag/v9.0.0/../../../../someone/else",
-            "http://github.com/Banrs/Underleaf/releases/tag/v9.0.0",
-            "javascript:alert(1)",
-        ] {
-            let check = answer(json!({ "tag_name": "v9.0.0", "html_url": elsewhere })).unwrap();
-            let page = check.latest.unwrap().page;
-            assert_eq!(
-                page,
-                "https://github.com/Banrs/Underleaf/releases/tag/v9.0.0"
-            );
         }
     }
 

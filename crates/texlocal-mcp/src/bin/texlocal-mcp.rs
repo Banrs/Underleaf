@@ -45,8 +45,6 @@ struct Bridge {
     // The client's `initialize` and `initialized`, to repeat to an app reached later.
     initialize: Option<String>,
     initialized: Option<String>,
-    // Whether the app's answer to a repeated `initialize` is still to come, so the client doesn't get it.
-    skip_replayed: bool,
     // The client's requests the app hasn't answered, so they are answered if the app goes.
     pending: HashSet<Value>,
     client_name: Option<String>,
@@ -74,7 +72,6 @@ fn main() {
         connections: 0,
         initialize: None,
         initialized: None,
-        skip_replayed: false,
         pending: HashSet::new(),
         client_name: None,
         opened: None,
@@ -116,11 +113,8 @@ fn bundle_id(app: &Path) -> Option<String> {
 
 /// The app's socket: in its state folder, which is named for its bundle id as the app's is.
 fn socket() -> PathBuf {
-    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
-    if let Some(socket) = var("TEXLOCAL_MCP_SOCKET") {
-        return socket.into();
-    }
-    let state = var("TEXLOCAL_STATE").map(PathBuf::from).unwrap_or_else(|| {
+    let state = std::env::var_os("TEXLOCAL_STATE").filter(|state| !state.is_empty());
+    let state = state.map(PathBuf::from).unwrap_or_else(|| {
         let id = bundle().and_then(|app| bundle_id(&app));
         let support = home().join("Library/Application Support");
         support.join(id.as_deref().unwrap_or(APP_ID))
@@ -183,7 +177,6 @@ impl Bridge {
         if stream.write_all(start.as_bytes()).is_err() {
             return false;
         }
-        self.skip_replayed = replay.is_some();
         self.connections += 1;
         let number = self.connections;
         let events = self.events.clone();
@@ -278,8 +271,8 @@ impl Bridge {
         if let Some(message) = &message
             && message.get("method").is_none()
         {
-            if self.skip_replayed && message["id"] == REPLAYED {
-                self.skip_replayed = false;
+            // The app's answer to the repeated `initialize` isn't the client's to read.
+            if message["id"] == REPLAYED {
                 return;
             }
             if let Some(id) = message.get("id") {

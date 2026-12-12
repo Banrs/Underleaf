@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -969,13 +969,7 @@ fn asked(rig: &Rig, path: &str, kind: &str) {
 fn take_reload(rig: &Rig, doc: &Document) {
     let version = doc.version();
     let reload = rig.event("reload", |reload| reload["version"] == version);
-    let edit = &reload["edits"][0];
-    let at = |key: &str| edit[key].as_u64().unwrap() as u32;
-    let text = edit["text"].as_str().unwrap();
-    assert!(
-        doc.edit(at("start"), at("length"), text, None, false)
-            .is_some()
-    );
+    assert!(common::apply(doc, &reload["edits"][0]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2357,44 +2351,6 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
     );
 }
 
-/// Zotero on a free port of the loopback, answering each request, head and body, as `answer` says.
-fn zotero(answer: fn(&str) -> (u16, String)) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut request = String::new();
-            let mut read = [0; 4096];
-            let complete = |request: &str| {
-                request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                    let length = head.to_ascii_lowercase().lines().find_map(|line| {
-                        Some(
-                            line.strip_prefix("content-length:")?
-                                .trim()
-                                .parse()
-                                .unwrap(),
-                        )
-                    });
-                    body.len() >= length.unwrap_or(0)
-                })
-            };
-            while !complete(&request) {
-                let n = stream.read(&mut read).unwrap();
-                assert!(n > 0, "{request}");
-                request.push_str(std::str::from_utf8(&read[..n]).unwrap());
-            }
-            let (status, body) = answer(&request);
-            let head = format!(
-                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            );
-            stream.write_all((head + &body).as_bytes()).unwrap();
-        }
-    });
-    port
-}
-
 const ZOTERO_ITEMS: &str = r#"[
     {"key": "X42A7DEE", "meta": {"parsedDate": "2016-02-11"}, "data": {"key": "X42A7DEE",
      "itemType": "journalArticle", "title": "Observation of Gravitational Waves", "date": "2016-02-11",
@@ -2443,7 +2399,7 @@ fn zotero_alone(request: &str) -> (u16, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_else_our_own() {
-    let port = zotero(zotero_with_better_bibtex);
+    let port = common::serve(zotero_with_better_bibtex).port;
     let bib = "@book{knuth, title = {The {TeXbook}}, year = {1984}}\n";
     let rig = Rig::open_with(
         &[("main.tex", "\\bibliography{refs}\n"), ("refs.bib", bib)],
@@ -2478,14 +2434,16 @@ async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_e
         )
     );
     let with_both = rig.read("refs.bib");
-    rig.library.service.ask_zotero_at(zotero(zotero_alone));
+    rig.library
+        .service
+        .ask_zotero_at(common::serve(zotero_alone).port);
     let had = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
     assert_eq!(had["key"], "knuth");
     assert_eq!(rig.read("refs.bib"), with_both);
     let missing = rig.reply(rig.send(SESSION, "AddReference", json!({ "id": "zotero:ZZZZZZZZ" })));
     assert_eq!(missing.unwrap_err().kind, ErrorKind::NotFound);
 
-    let port = zotero(zotero_alone);
+    let port = common::serve(zotero_alone).port;
     let files = [("main.tex", "\\bibliography{refs}\n"), ("refs.bib", "")];
     let rig = Rig::open_with(&files, |library| {
         library.service.ask_zotero_at(port);
@@ -2498,13 +2456,9 @@ async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_e
 #[tokio::test(flavor = "multi_thread")]
 async fn zotero_closed_not_allowing_other_applications_or_too_old_says_so() {
     let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let not_allowed = zotero(|_| (403, "Local API is not enabled".into()));
-    let old = zotero(|_| (404, "No endpoint found\n".into()));
+    let closed = common::closed_port();
+    let not_allowed = common::serve(|_| (403, "Local API is not enabled".into())).port;
+    let old = common::serve(|_| (404, "No endpoint found\n".into())).port;
     for (port, said) in [
         (closed, "zotero_not_running"),
         (not_allowed, "zotero_not_allowed"),
@@ -2515,6 +2469,17 @@ async fn zotero_closed_not_allowing_other_applications_or_too_old_says_so() {
         let refused = rig.reply(asked).unwrap_err();
         assert_eq!(refused.message["id"], said);
     }
+    // Something that takes the connection and says nothing: the failure is in curl's words alone.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    rig.library
+        .service
+        .ask_zotero_at(silent.local_addr().unwrap().port());
+    std::thread::spawn(move || silent.incoming().for_each(drop));
+    let asked = rig.send(SESSION, "FindInZotero", json!({ "query": "waves" }));
+    let refused = rig.reply(asked).unwrap_err();
+    assert_eq!(refused.message["id"], "reference_failed");
+    let said = refused.message["text"].as_str().unwrap();
+    assert!(said.contains(":\ncurl: ("), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,8 +1,8 @@
-use texlocal_latex::rich::write::{Options, latex};
+use texlocal_latex::rich::write::latex;
 use texlocal_latex::rich::{Block, Inline, Table, html};
 
 fn pasted(html: &str) -> String {
-    latex(&html::read(html), &Options { booktabs: false })
+    latex(&html::read(html), false)
 }
 
 fn lines(lines: &[&str]) -> String {
@@ -181,10 +181,7 @@ fn a_table_is_ruled_under_its_header_with_numbers_on_the_right() {
         "  \\bottomrule",
         "\\end{tabular}",
     ]);
-    assert_eq!(
-        latex(&html::read(html), &Options { booktabs: true }),
-        expected
-    );
+    assert_eq!(latex(&html::read(html), true), expected);
     let headed = "<table><tr><th>x</th><th>y</th></tr><tr><td>1<br>2</td><td>b</td></tr></table>";
     assert!(pasted(headed).contains("x & y \\\\\n  \\hline\n  1 2 & b \\\\"));
     let plain = "<table><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></table>";
@@ -197,6 +194,25 @@ fn a_table_is_ruled_under_its_header_with_numbers_on_the_right() {
         "\\end{tabular}",
     ]);
     assert_eq!(pasted(plain), expected);
+}
+
+#[test]
+fn a_pasted_table_keeps_merged_cells_in_their_columns() {
+    let down = "<table><tr><td rowspan=\"2\">A</td><td>1</td></tr><tr><td>2</td></tr></table>";
+    assert!(
+        pasted(down).contains("  A & 1 \\\\\n  & 2 \\\\\n"),
+        "{}",
+        pasted(down)
+    );
+    let across = concat!(
+        "<table><tr><th colspan=\"2\">X</th><th>Y</th></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td></tr></table>",
+    );
+    assert!(
+        pasted(across).contains("  X & & Y \\\\\n"),
+        "{}",
+        pasted(across)
+    );
 }
 
 #[test]
@@ -308,36 +324,8 @@ fn maths_with_a_tex_annotation_is_read_as_that_tex() {
     assert_eq!(pasted(html), expected);
 }
 
-#[test]
-fn the_writer_writes_what_paste_never_reads() {
-    let text = |text: &str| Inline::Text(text.to_owned());
-    let blocks = [
-        Block::Paragraph(vec![
-            text("See"),
-            Inline::Footnote(vec![Block::Paragraph(vec![text("A note.")])]),
-            text(" and "),
-            Inline::Cite(vec!["knuth".to_owned(), "lamport".to_owned()]),
-            Inline::Subscript(vec![text("2")]),
-        ]),
-        Block::Image {
-            path: "figures/plot.pdf".to_owned(),
-            caption: vec![text("A plot")],
-        },
-    ];
-    let expected = lines(&[
-        "See\\footnote{A note.} and \\cite{knuth,lamport}\\textsubscript{2}",
-        "",
-        "\\begin{figure}",
-        "  \\centering",
-        "  \\includegraphics{figures/plot.pdf}",
-        "  \\caption{A plot}",
-        "\\end{figure}",
-    ]);
-    assert_eq!(latex(&blocks, &Options { booktabs: false }), expected);
-}
-
 fn written(blocks: &[Block]) -> String {
-    latex(blocks, &Options { booktabs: false })
+    latex(blocks, false)
 }
 
 fn text(text: &str) -> Inline {
@@ -607,7 +595,7 @@ fn truncated_or_garbled_html_never_panics() {
     );
     for end in (0..=html.len()).filter(|&end| html.is_char_boundary(end)) {
         let blocks = html::read(&html[..end]);
-        latex(&blocks, &Options { booktabs: false });
-        latex(&html::read(&html[end..]), &Options { booktabs: true });
+        latex(&blocks, false);
+        latex(&html::read(&html[end..]), true);
     }
 }

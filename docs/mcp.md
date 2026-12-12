@@ -14,7 +14,7 @@ before an agent first works on a project, and the menu bar shows the agents conn
   Linux). A socket an app left behind when it crashed is replaced; one an app is listening on is left alone.
 - `texlocal-mcp`, bundled at `Contents/Helpers/texlocal-mcp`, is what a client launches. It speaks stdio to the client
   and carries each JSON line to and from the socket. It finds the socket from its own bundle's identifier, so a dev
-  build's helper reaches the dev app; `TEXLOCAL_STATE` and `TEXLOCAL_MCP_SOCKET` override that for tests.
+  build's helper reaches the dev app; `TEXLOCAL_STATE` overrides that for tests.
 - It first sends one line, `{"texlocal":1,"cwd":…,"projectDir":…,"program":…}`: its working folder,
   `CLAUDE_PROJECT_DIR` when set, and the name of the program that started it (from `ps`; the client's own name from
   MCP's `clientInfo` when that program is only a runtime such as `node`). MCP 2026-07-28 deprecates roots, and Claude
@@ -161,8 +161,8 @@ names it. A burst is a run of changes less than two minutes apart. Once the pers
 outside, the burst ends, so the agent's next change takes a version again, with the person's own changes in it.
 
 Hidden files and folders (any part of the path starting with `.`), the build folder, and paths through a link that
-leads out of the project are out of an agent's reach: writes, edits, both ends of a move, trashing and new folders
-there are refused. The same goes for the folder `import_files` copies into and every path it would write there (a
+leads out of the project are out of an agent's reach: reading a file, comparing it with a version, writes, edits,
+both ends of a move, trashing and new folders there are refused, and a search leaves out what a link out leads to. The same goes for the folder `import_files` copies into and every path it would write there (a
 hidden file inside an imported folder refuses the import), the place `put_back` returns a file to, and an
 `export_zip` destination inside the project. `put_back` takes only a path in the Trash, and `export_zip` only a full
 path ending in `.zip` where no file is yet. An import that would replace files answers with the clashes and changes
@@ -202,8 +202,17 @@ service failing leaves the other's. `reference_in_pdf` takes a full path, as `im
 it reads the first two pages' text and the title from the PDF's metadata, with PDFKit on a Mac and Poppler's
 `pdftotext` and `pdfinfo` on Linux, and refuses a file over 200 MB or one that isn't a PDF.
 
+A session's request takes whether an agent asked it: `Sessions::ask` is an agent's only way into a session, and a reply
+made there says so (`Reply::asked_by_agent`), which nothing in the request's JSON can set. The fourteen requests an
+agent shares with the person (`Replace`, `RenameSymbol`, `RestoreVersion`, `AddReference`, `ApplyTidyFix`,
+`ImportReferences`, `SetTagging`, `CommentAsTodo`, `Trash`, `PutBack`, the three exports and `ChangesPdf`) keep the
+agent's rules themselves: the path checks, a new file only, every file changed on disk, and a version before a burst.
+`Search` and `CompareVersion` take it too, to stay inside the project. A request with other arguments for an agent
+has its own name (`WriteText`, `EditText`, `AgentMove`, `AgentCreateFolder`, `AgentApplyFix`, `AgentImportFiles`,
+`AgentLookUp` and the comment requests), and `refused_to_agents` refuses its person's form.
+
 No tool reaches the person's Zotero library: the person allowed the agent into a project, not into their library, so
-`Sessions::ask` refuses `FindInZotero` and an `AddReference` or `AgentAddReference` of a `zotero:` id, in the core.
+`Sessions::ask` refuses `FindInZotero` and an `AddReference` of a `zotero:` id, in the core.
 
 No tool checks for an update of TeXLocal, or changes whether TeXLocal checks by itself. `CheckForUpdate`,
 `CheckForUpdateByItself` and `SetUpdateChecks` are the library's requests, which `Sessions::ask` doesn't take, and no

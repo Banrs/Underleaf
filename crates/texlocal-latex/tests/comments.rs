@@ -3,11 +3,11 @@ mod common;
 use common::{apply, caret, run};
 use serde_json::{Value, json};
 use texlocal_latex::facts::{Facts, Place};
-use texlocal_latex::project::{Loading, Scan, loading};
+use texlocal_latex::project::{Loading, loading};
 use texlocal_latex::syntax::comments::{
     self, Entry, EntryKind, TODONOTES, Thread, todonotes, without_threads,
 };
-use texlocal_latex::syntax::{SourceDocument, Text};
+use texlocal_latex::syntax::{Installed, SourceDocument, Text};
 use texlocal_latex::{FileKind, project};
 
 fn threads(text: &str) -> Vec<Thread> {
@@ -291,14 +291,7 @@ fn a_thread_becomes_todonotes_with_its_authors_and_escaped_text() {
 
 #[test]
 fn a_package_goes_in_the_preamble_of_the_document_a_file_is_part_of_unless_it_loads_it() {
-    let scan = |files: &[(&str, &str)]| {
-        let facts = files.iter().map(|(file, text)| {
-            let facts = Facts::read(text, FileKind::Tex);
-            ((*file).to_owned(), std::sync::Arc::new(facts))
-        });
-        let names = files.iter().map(|(file, _)| (*file).to_owned()).collect();
-        Scan::new(facts.collect(), names, std::sync::Arc::default())
-    };
+    let scan = |files: &[(&str, &str)]| common::scan(files, Installed::default());
     let add_to = |file: &str| Loading::AddTo(file.to_owned());
     let main = "\\documentclass{article}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
     let alone = "\\documentclass{article}\n\\begin{document}\nA letter.\n\\end{document}\n";

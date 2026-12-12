@@ -63,6 +63,7 @@ pub use build::Compiler;
 pub use document::Document;
 use documents::{Docs, Shared};
 pub(crate) use edits::DocumentEdits;
+pub use scans::SEARCH_MAX;
 pub(crate) use state::SessionSection;
 #[cfg(test)]
 pub(crate) use state::{Lifecycle, Stopped};
@@ -105,6 +106,11 @@ enum Asker {
 }
 
 impl Reply {
+    /// Whether an agent asked: `Sessions::ask` is an agent's only way in, and nothing else makes a caller.
+    pub(crate) fn asked_by_agent(&self) -> bool {
+        matches!(self.0, Some(Asker::Caller(_)))
+    }
+
     pub fn send(mut self, answer: Result<Value, CoreError>) {
         self.answer(answer);
     }
@@ -532,7 +538,7 @@ mod tests {
         replied(&heard, 0).unwrap();
         let release = hold_history(&sessions);
         let fix = json!({"type":"merge", "value":{"remove":"b","keep":"a"}});
-        let merge = sessions.ask(1, "AgentApplyTidyFix", json!({ "fix": fix }));
+        let merge = sessions.ask(1, "ApplyTidyFix", json!({ "fix": fix }));
         sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
         let changed = bib.replacen("10.1/a", "10.1/b", 1);
         fs::write(&file, &changed).unwrap();
@@ -565,6 +571,31 @@ mod tests {
         assert_eq!(write.await.unwrap_err().kind, crate::ErrorKind::Conflict);
         sessions.send_to(1, 1, "Save", json!({ "reporting": true }));
         assert_eq!(replied(&heard, 1), Ok(json!(true)));
+        let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
+        assert!(saved.starts_with("% still typing\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typing_during_an_agents_snapshot_cannot_be_overwritten_by_its_restore() {
+        let (sessions, heard, dir) = panicking().await;
+        let open = json!({ "id": "P", "autoCompile": false });
+        sessions.send_to(0, 1, "OpenProject", open);
+        replied(&heard, 0).unwrap();
+        let doc = sessions.document(1, "main.tex").unwrap();
+        sessions.send_to(1, 1, "SaveVersion", json!({ "name": "Draft" }));
+        let version = replied(&heard, 1).unwrap()["id"].clone();
+        doc.edit(0, 0, "later\n", None, false).unwrap();
+        sessions.send_to(2, 1, "Save", json!({ "reporting": true }));
+        assert_eq!(replied(&heard, 2), Ok(json!(true)));
+        let release = hold_history(&sessions);
+        let restore = sessions.ask(1, "RestoreVersion", json!({ "id": version }));
+        // The session has received the restore and is waiting for the snapshot.
+        sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
+        doc.edit(0, 0, "% still typing\n", None, false).unwrap();
+        drop(release);
+        assert_eq!(restore.await.unwrap_err().kind, crate::ErrorKind::Conflict);
+        sessions.send_to(3, 1, "Save", json!({ "reporting": true }));
+        assert_eq!(replied(&heard, 3), Ok(json!(true)));
         let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
         assert!(saved.starts_with("% still typing\n"));
     }

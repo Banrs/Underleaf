@@ -59,7 +59,8 @@ pub fn protocol() -> Protocol {
 }
 
 /// Declares a group of requests and what each one runs: `= expr` answers with its result, and may await in an
-/// `async` group. With an actor and a name for the pending answer, `=> expr` hands that answer to the handler it calls.
+/// `async` group. With an actor, a name for the pending answer and one for whether an agent asked, `=> expr` hands
+/// that answer to the handler it calls.
 macro_rules! requests {
     ($group:ident(async $on:ident: $target:ty) {
         $($request:ident { $($field:ident: $type:ty),* $(,)? } -> $reply:ty = $answer:expr,)*
@@ -78,7 +79,7 @@ macro_rules! requests {
             }
         }
     };
-    ($group:ident($actor:ident: $target:ty, $pending:ident) {
+    ($group:ident($actor:ident: $target:ty, $pending:ident, $agent:ident) {
         $($request:ident { $($(#[$attr:meta])* $field:ident: $type:ty),* $(,)? } -> $reply:ty
             $(= $now:expr)? $(=> $later:expr)?,)*
     }) => {
@@ -89,6 +90,7 @@ macro_rules! requests {
             pub(crate) fn run(self, $actor: &mut $target, reply: Reply) {
                 match self {
                     $(Self::$request($request { $($field),* }) => {
+                        let $agent = reply.asked_by_agent();
                         let $pending = Pending::<$reply>::new(reply);
                         $($pending.send($now);)?
                         $($later;)?

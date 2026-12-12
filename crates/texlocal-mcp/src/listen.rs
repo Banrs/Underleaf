@@ -155,7 +155,7 @@ async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
 }
 
 /// Whether a connection's peer may use the app: only the app's own user may.
-pub(crate) fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
+fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
     peer == Some(own)
 }
 

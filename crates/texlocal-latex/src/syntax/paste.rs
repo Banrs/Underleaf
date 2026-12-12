@@ -1,7 +1,7 @@
 use super::edit::Change;
 use super::table::{spreadsheet, tabular};
 use super::{SourceDocument, TextRange, clamp, indentation, span, splice};
-use crate::rich::write::{Options, hanging, latex};
+use crate::rich::write::{hanging, latex};
 use crate::rich::{Block, html};
 use crate::utf16;
 
@@ -50,7 +50,7 @@ impl SourceDocument {
     ) -> Option<Change> {
         let blocks = html::read(html);
         let apart = !matches!(blocks.as_slice(), [Block::Paragraph(_)]);
-        let pasted = latex(&blocks, &Options { booktabs });
+        let pasted = latex(&blocks, booktabs);
         (!pasted.is_empty()).then(|| self.paste(selection, &pasted, apart))
     }
 

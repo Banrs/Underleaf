@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -495,4 +497,87 @@ impl LiveRun for FakePreview {
     fn stop(&self) {
         self.sink.lock().unwrap().take();
     }
+}
+
+/// A server on a free port of the loopback. It answers each request, head and body, as `answer` says and keeps each.
+pub struct Served {
+    pub port: u16,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Served {
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+pub fn serve(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> Served {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut read = [0; 4096];
+            let complete = |request: &str| {
+                request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    let length = head.to_ascii_lowercase().lines().find_map(|line| {
+                        Some(
+                            line.strip_prefix("content-length:")?
+                                .trim()
+                                .parse()
+                                .unwrap(),
+                        )
+                    });
+                    body.len() >= length.unwrap_or(0)
+                })
+            };
+            while !complete(&request) {
+                let n = stream.read(&mut read).unwrap();
+                assert!(n > 0, "{request}");
+                request.push_str(std::str::from_utf8(&read[..n]).unwrap());
+            }
+            let (status, body) = answer(&request);
+            requests.lock().unwrap().push(request);
+            let head = format!(
+                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all((head + &body).as_bytes()).unwrap();
+        }
+    });
+    Served { port, asked }
+}
+
+/// A port of the loopback that nothing listens on.
+pub fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// Applies an edit the core answered to the document, as the editor would. Whether the document took it.
+pub fn apply(doc: &texlocal_core::session::Document, edit: &Value) -> bool {
+    let at = |key: &str| edit[key].as_u64().unwrap() as u32;
+    let text = edit["text"].as_str().unwrap();
+    doc.edit(at("start"), at("length"), text, None, false)
+        .is_some()
+}
+
+/// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
+pub fn pandoc() -> bool {
+    let said = std::process::Command::new("pandoc")
+        .arg("--version")
+        .output();
+    let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+    let found = said.is_ok_and(|said| {
+        let version = said.split_whitespace().nth(1).unwrap_or_default();
+        let parts = version.split('.').map_while(|part| part.parse().ok());
+        parts.collect::<Vec<u32>>() >= vec![3, 1, 6]
+    });
+    if !found {
+        eprintln!("Pandoc 3.1.6 or later isn't installed, so this test checks nothing.");
+    }
+    found
 }

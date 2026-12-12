@@ -1,16 +1,15 @@
 use std::collections::BTreeSet;
 use std::mem::replace;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 pub use super::glyphs::Script;
 use super::glyphs::{in_pdflatex, lacking};
 use super::{Block, Document, Inline};
 use crate::syntax::INDENT;
 use crate::syntax::catalog::CATALOG;
 use crate::syntax::table::tabular;
-
-pub struct Options {
-    pub booktabs: bool,
-}
 
 const HEADINGS: [&str; 5] = [
     "section",
@@ -77,19 +76,24 @@ impl Writer {
 }
 
 /// Blocks as LaTeX, a blank line between each.
-pub fn latex(blocks: &[Block], options: &Options) -> String {
+pub fn latex(blocks: &[Block], booktabs: bool) -> String {
     let mut writer = Writer {
-        booktabs: options.booktabs,
+        booktabs,
         ..Writer::default()
     };
     self::blocks(blocks, &mut writer)
 }
 
-/// The engine a main file is written for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The engine a project compiles with, which a main file is written for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub enum Engine {
+    #[default]
+    #[schemars(title = "pdfLaTeX")]
     Pdflatex,
+    #[schemars(title = "XeLaTeX")]
     Xelatex,
+    #[schemars(title = "LuaLaTeX")]
     Lualatex,
 }
 

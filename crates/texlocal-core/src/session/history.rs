@@ -119,7 +119,16 @@ impl Actor {
         self.then_on_actor(save, |_, saved| Ok(saved), reply);
     }
 
-    pub fn history_compare(&self, id: String, path: String, reply: Pending<Vec<DiffLine>>) {
+    pub fn history_compare(
+        &self,
+        id: String,
+        path: String,
+        agent: bool,
+        reply: Pending<Vec<DiffLine>>,
+    ) {
+        if agent && let Err(refused) = self.agent_text_path(&path) {
+            return reply.send(Err(refused));
+        }
         if !texlocal_latex::is_text(&path) {
             let refused = CoreError::bad_request(messages::only_text_compared());
             return reply.send(Err(refused));
@@ -144,15 +153,15 @@ impl Actor {
         self.beside(compared, reply);
     }
 
-    /// Makes a PDF of what changed since version `from` and moves it to `to`, over a file there only if `replace`.
+    /// Makes a PDF of what changed since version `from` and moves it to `to`, over a file there unless an agent asked.
     pub fn changes_pdf(
         &mut self,
         from: String,
         to: PathBuf,
-        replace: bool,
+        agent: bool,
         reply: Pending<ChangesMade>,
     ) {
-        if let Err(err) = self.docs.save_first(&mut self.core) {
+        if let Err(err) = self.before_export(agent, &to, "pdf") {
             return reply.send(Err(err));
         }
         let (service, project) = (Arc::clone(&self.core.service), self.core.project.clone());
@@ -161,7 +170,7 @@ impl Actor {
         self.core.off_thread(old, move |old| {
             runtime.spawn(async move {
                 let made = match old.unwrap_or_else(|| Err(super::gone())) {
-                    Ok(old) => changes::pdf(&service, owner, &project, old, &to, replace).await,
+                    Ok(old) => changes::pdf(&service, owner, &project, old, &to, !agent).await,
                     Err(err) => Err(err),
                 };
                 reply.send(made);
@@ -250,6 +259,10 @@ impl Actor {
             Ok((files, snapshot.map(|id| id.to_string())))
         };
         let put_back = move |actor: &mut Self, (files, snapshot): (Vec<(String, Vec<u8>)>, _)| {
+            // Refused as an agent's other changes are, when the person typed while the version was taken.
+            if agent && let Some(path) = actor.docs.dirty_paths().first() {
+                return Err(CoreError::conflict(messages::changed_meanwhile(path)));
+            }
             let open = actor.text_to_edit()?.filter(|_| !agent);
             let (mut edits, mut others) = (None, Vec::new());
             for (path, bytes) in files {
