@@ -2299,6 +2299,27 @@ async fn linked_sources_reload_after_external_edits_and_retargeting_the_folder()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bibliography_actions_follow_the_just_edited_document_without_waiting_for_the_outline() {
+    let rig = Rig::open(&[
+        ("main.tex", "\\bibliography{old}\n"),
+        ("old.bib", ""),
+        ("new.bib", "@book{cited, title={The TeXbook}}\n"),
+    ])
+    .await;
+    let doc = rig.open_document("main.tex");
+    rig.section("outline", |o| !o.is_null());
+    doc.edit(0, 19, "\\cite{cited}\n\\bibliography{new}\n", None, false)
+        .unwrap();
+    let findings = rig.call("TidyBibliography", json!({}));
+    assert_eq!(names(&findings, "kind"), ["missingFields"]);
+    let entry = "@article{a, author={Ada Lovelace}, title={Notes}, year={1843}}";
+    let added = rig.call("AddCitation", json!({ "entry": entry }));
+    assert_eq!(added["file"], "new.bib");
+    assert!(rig.read("new.bib").contains("Lovelace"));
+    assert!(rig.read("old.bib").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
     let rig = Rig::open(&[
         ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),

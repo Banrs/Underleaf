@@ -48,44 +48,72 @@ fn private_folder(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Listens at the path, replacing a socket an app that ended left behind but not one an app is listening on.
-fn bind(path: &Path) -> io::Result<UnixListener> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            if std::os::unix::net::UnixStream::connect(path).is_ok() {
-                let why = format!("another app is listening at {}", path.display());
-                return Err(io::Error::new(ErrorKind::AddrInUse, why));
-            }
-            fs::remove_file(path)?;
-        }
-        Ok(_) => fs::remove_file(path)?,
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
+/// Remove only a socket left behind by an app that ended.
+fn remove_stale_socket(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
+        && let Err(err) = std::os::unix::net::UnixStream::connect(path)
+        && err.kind() == ErrorKind::ConnectionRefused
+    {
+        fs::remove_file(path)?;
     }
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, Permissions::from_mode(0o600))?;
-    Ok(listener)
+    Ok(())
 }
 
 /// A bound socket, taken away when the app stops listening.
 struct Bound {
     listener: UnixListener,
     path: PathBuf,
+    file: fs::Metadata,
+}
+
+impl Bound {
+    fn still_owns_path(&self) -> bool {
+        self.path.symlink_metadata().is_ok_and(|now| {
+            now.file_type().is_socket()
+                && now.dev() == self.file.dev()
+                && now.ino() == self.file.ino()
+        })
+    }
 }
 
 impl Drop for Bound {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if self.still_owns_path() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
-fn set_always(dir: &Path, always: bool) {
+/// Update the marker only on settings changes, after checking the folder and acquiring the socket.
+fn configure(dir: &Path, mut bound: Option<Bound>, mode: AgentAccess) -> io::Result<Option<Bound>> {
+    if mode == AgentAccess::Never && !dir.exists() {
+        return Ok(None);
+    }
+    private_folder(dir)?;
+    bound = bound.filter(Bound::still_owns_path);
+    if bound.is_none() {
+        let path = dir.join(SOCKET_FILE);
+        remove_stale_socket(&path)?;
+        if mode != AgentAccess::Never {
+            let listener = UnixListener::bind(&path)?;
+            fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+            bound = Some(Bound {
+                listener,
+                file: path.symlink_metadata()?,
+                path,
+            });
+        } else if path.exists() {
+            // Another instance owns the marker.
+            return Ok(None);
+        }
+    }
     let marker = dir.join(ALWAYS_FILE);
-    let _ = if always {
-        fs::write(marker, "")
+    if mode == AgentAccess::Always {
+        let _ = fs::File::create_new(marker);
     } else {
-        fs::remove_file(marker)
-    };
+        let _ = fs::remove_file(marker);
+    }
+    Ok(bound.filter(|_| mode != AgentAccess::Never))
 }
 
 /// Starts listening for agents in the folder whenever the app's settings let them in, until the runtime ends. Call
@@ -97,28 +125,9 @@ pub fn start(sessions: Arc<Sessions>, dir: PathBuf) {
 async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
     let started = Instant::now();
     let mut access = sessions.service().agent_access();
-    let path = dir.join(SOCKET_FILE);
+    access.mark_changed();
     let mut bound: Option<Bound> = None;
     loop {
-        let now = *access.borrow_and_update();
-        if now == AgentAccess::Never {
-            // Only this app's own socket: another instance's is its own business.
-            bound = None;
-        } else if bound.is_none() {
-            bound = match private_folder(&dir).and_then(|()| bind(&path)) {
-                Ok(listener) => Some(Bound {
-                    listener,
-                    path: path.clone(),
-                }),
-                Err(err) => {
-                    eprintln!("texlocal: agents can't connect: {err}");
-                    None
-                }
-            };
-        }
-        if dir.is_dir() {
-            set_always(&dir, now == AgentAccess::Always);
-        }
         let accept = async {
             match &bound {
                 Some(bound) => bound.listener.accept().await,
@@ -131,8 +140,15 @@ async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
                 // Out of file descriptors, say: wait rather than spin.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             },
-            changed = access.changed() => if changed.is_err() {
-                return;
+            changed = access.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let mode = *access.borrow_and_update();
+                bound = configure(&dir, bound, mode).unwrap_or_else(|err| {
+                    eprintln!("texlocal: agents can't connect: {err}");
+                    None
+                });
             },
         }
     }
@@ -148,34 +164,35 @@ async fn connect(sessions: Arc<Sessions>, stream: UnixStream, started: Instant) 
     if !peer_allowed(peer, own_uid()) {
         return;
     }
-    let (read, write) = stream.into_split();
-    let mut read = BufReader::new(read);
-    let Ok(Ok(hello)) = tokio::time::timeout(HELLO_WAIT, hello(&mut read)).await else {
-        return;
-    };
     let service = sessions.service();
     let mut access = service.agent_access();
-    let agent = service.connect_agent(&hello.program);
-    let tools = Tools::new(Arc::clone(&sessions), agent, hello, started);
     let serve = async {
+        let (read, write) = stream.into_split();
+        let mut read = BufReader::new(read);
+        let Ok(Ok(hello)) = tokio::time::timeout(HELLO_WAIT, hello(&mut read)).await else {
+            return;
+        };
+        let agent = service.connect_agent(&hello.program);
+        let tools = Tools::new(Arc::clone(&sessions), agent, hello, started);
         if let Ok(running) = tools.serve((read, write)).await {
             let _ = running.waiting().await;
         }
     };
     // Turning agents off ends the connection, as does the app ending.
     tokio::select! {
-        () = serve => {}
+        biased;
         _ = access.wait_for(|access| *access == AgentAccess::Never) => {}
+        () = serve => {}
     }
 }
 
 /// Reads the line the helper starts with, saying who started it and where.
 async fn hello(read: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> io::Result<Hello> {
     let mut line = Vec::new();
-    (&mut *read)
-        .take(HELLO_MAX)
-        .read_until(b'\n', &mut line)
-        .await?;
+    read.take(HELLO_MAX).read_until(b'\n', &mut line).await?;
+    if !line.ends_with(b"\n") {
+        return Err(io::Error::other("incomplete helper greeting"));
+    }
     let hello: Hello = serde_json::from_slice(&line).map_err(io::Error::other)?;
     match hello.texlocal {
         1 => Ok(hello),
@@ -195,37 +212,72 @@ mod tests {
         assert!(!peer_allowed(None, 501));
     }
 
-    #[test]
-    fn the_folder_is_made_private_and_a_stale_socket_is_replaced_but_a_live_one_kept() {
+    #[tokio::test]
+    async fn never_clears_the_launch_marker_even_if_a_crash_left_a_socket() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = folder(state.path());
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(SOCKET_FILE);
+        let marker = dir.join(ALWAYS_FILE);
+        fs::write(&marker, "").unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        configure(&dir, None, AgentAccess::Never).unwrap();
+        assert!(!marker.exists() && !path.exists());
+    }
+
+    #[tokio::test]
+    async fn only_a_stale_socket_is_replaced_and_only_its_owner_changes_the_marker() {
         let state = tempfile::tempdir().unwrap();
         let dir = folder(state.path());
         DirBuilder::new().mode(0o755).create(&dir).unwrap();
-        private_folder(&dir).unwrap();
-        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-
         let path = dir.join(SOCKET_FILE);
+        let marker = dir.join(ALWAYS_FILE);
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let live = bind(&path).unwrap();
+        let live = configure(&dir, None, AgentAccess::Always).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(bind(&path).unwrap_err().kind(), ErrorKind::AddrInUse);
-        drop(live);
-        fs::remove_file(&path).unwrap();
+        let refused = configure(&dir, None, AgentAccess::WhileOpen).err().unwrap();
+        assert_eq!(refused.kind(), ErrorKind::AddrInUse);
+        configure(&dir, None, AgentAccess::Never).unwrap();
+        assert!(marker.exists());
+        configure(&dir, live, AgentAccess::Never).unwrap();
+        assert!(!marker.exists() && !path.exists());
+        let first = configure(&dir, None, AgentAccess::WhileOpen).unwrap();
+        fs::rename(&path, dir.join("previous.sock")).unwrap();
+        let replacement = configure(&dir, None, AgentAccess::Always).unwrap();
+        configure(&dir, first, AgentAccess::Never).unwrap();
+        assert!(marker.exists() && path.exists());
+        drop(replacement);
         fs::write(&path, "not a socket").unwrap();
-        bind(&path).unwrap();
+        assert!(configure(&dir, None, AgentAccess::Always).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "not a socket");
     }
 
-    #[test]
-    fn a_folder_that_is_a_link_is_refused() {
+    #[tokio::test]
+    async fn a_linked_folder_or_marker_leaves_its_target_untouched() {
         let state = tempfile::tempdir().unwrap();
-        let elsewhere = state.path().join("elsewhere");
-        fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, folder(state.path())).unwrap();
-        let refused = private_folder(&folder(state.path())).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        let target = state.path().join(ALWAYS_FILE);
+        fs::write(&target, "keep").unwrap();
+        let dir = folder(state.path());
+        std::os::unix::fs::symlink(state.path(), &dir).unwrap();
+        for mode in [AgentAccess::Always, AgentAccess::Never] {
+            let refused = configure(&dir, None, mode).err().unwrap();
+            assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        }
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(ALWAYS_FILE)).unwrap();
+        configure(&dir, None, AgentAccess::Always).unwrap();
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep");
+    }
+
+    #[tokio::test]
+    async fn a_partial_greeting_is_refused_even_if_it_ends_at_valid_json() {
+        use tokio::io::AsyncWriteExt;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(br#"{"texlocal":1}"#).await.unwrap();
+        drop(client);
+        let (read, _write) = server.into_split();
+        assert!(hello(&mut BufReader::new(read)).await.is_err());
     }
 }

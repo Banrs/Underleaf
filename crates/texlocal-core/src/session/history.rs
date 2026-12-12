@@ -74,8 +74,14 @@ impl Core {
         self.on_history(|history, project| history.settled(project));
     }
 
-    pub fn stop_history(&self) {
-        self.writes_history.store(false, Ordering::Release);
+    /// Finish the last save and any pending outside version on close. Only a stopped actor
+    /// cancels its queued work, since it cannot safely apply more changes.
+    pub fn stop_history(&self, closing: bool) {
+        if closing {
+            self.outside_settled();
+        } else {
+            self.writes_history.store(false, Ordering::Release);
+        }
         let (done, drained) = std::sync::mpsc::channel::<()>();
         let _ = self.history.send(Box::new(move |_| drop(done)));
         let _ = drained.recv();

@@ -143,29 +143,51 @@ enum Folder {
     Inherited,
     Import(String),
     Sub(String),
+    Subfile,
 }
 
-/// The commands that read a file in: LaTeX's own, `\subfile`, and those of the `import` package.
-pub(crate) const INPUTS: [&str; 9] = [
-    "input",
-    "include",
-    "subfile",
-    "import",
-    "subimport",
-    "inputfrom",
-    "subinputfrom",
-    "includefrom",
-    "subincludefrom",
-];
+/// The import package's commands take a directory and a filename.
+pub(crate) fn is_import(command: &str) -> bool {
+    matches!(
+        command,
+        "import" | "subimport" | "inputfrom" | "subinputfrom" | "includefrom" | "subincludefrom"
+    )
+}
 
 impl Input {
     /// The file an input command names, read from after the command's name, and where the command ends.
     pub(crate) fn read(text: &Text, command: &str, name_end: usize) -> Option<(Self, usize)> {
-        let (name, folder, at, end) = input(&text.units, command, name_end)?;
+        if !matches!(command, "input" | "include" | "subfile") && !is_import(command) {
+            return None;
+        }
+        let units = &text.units;
+        let (name, folder, at, end) = match (command, braced(units, name_end)) {
+            ("input" | "include", (Some((name, at)), stop)) => (name, Folder::Inherited, at, stop),
+            ("subfile", (Some((name, at)), stop)) => (name, Folder::Subfile, at, stop),
+            ("input", (None, stop)) => {
+                let name: String = char::decode_utf16(units[stop..].iter().copied())
+                    .map_while(|c| c.ok().filter(|c| !"{}\\% \t\r\n".contains(*c)))
+                    .collect();
+                let end = stop + utf16::len(&name);
+                (name, Folder::Inherited, stop..end, end)
+            }
+            (_, (Some((folder, _)), stop)) => {
+                let folder = folder.trim().to_owned();
+                let folder = match command.starts_with("sub") {
+                    false => Folder::Import(folder),
+                    true => Folder::Sub(folder),
+                };
+                let (Some((name, at)), end) = braced(units, stop) else {
+                    return None;
+                };
+                (name, folder, at, end)
+            }
+            _ => return None,
+        };
         let place = Place::of(text, at);
         let input = Self {
             before: 0,
-            name,
+            name: name.trim().to_owned(),
             folder,
             place,
         };
@@ -178,30 +200,40 @@ impl Input {
     /// file around it is imported from, and what an imported file reads in is looked for in each folder an import
     /// around it reads from.
     pub(crate) fn named(&self, within: &[String]) -> (String, Vec<String>) {
-        let folder = match &self.folder {
+        let current = within.first().map_or("", String::as_str);
+        let (folder, file) = match &self.folder {
             Folder::Inherited => return (self.name.clone(), within.to_vec()),
-            Folder::Import(folder) => folder.clone(),
-            Folder::Sub(folder) => joined(within.first().map_or("", String::as_str), folder),
+            Folder::Import(folder) => (folder.clone(), self.name.as_str()),
+            Folder::Sub(folder) => (joined(current, folder), self.name.as_str()),
+            // subfiles splits the path and passes its directory and filename to \subimport.
+            Folder::Subfile => {
+                let (folder, file) = self.name.rsplit_once('/').unwrap_or(("", &self.name));
+                (joined(current, folder), file)
+            }
         };
-        let name = joined(&folder, &self.name);
+        let name = joined(&folder, file);
         let folders = [folder].into_iter().chain(within.iter().cloned());
         (name, folders.collect())
     }
 
     /// The file it reads in, as `found` gives a path that is one, and the folders that file's own inputs are looked
     /// for in.
-    pub(crate) fn resolve(
+    pub(crate) fn resolve<T>(
         &self,
         within: &[String],
-        mut found: impl FnMut(&str) -> Option<String>,
-    ) -> Option<(String, Vec<String>)> {
+        mut found: impl FnMut(&str) -> Option<T>,
+    ) -> Option<(T, Vec<String>)> {
         let (name, folders) = self.named(within);
-        let tex = format!("{}.tex", name.strip_suffix(".tex").unwrap_or(&name));
+        let tex = (!name.ends_with(".tex")).then(|| format!("{name}.tex"));
         let input = folders
             .iter()
             .map(String::as_str)
             .chain([""])
-            .flat_map(|folder| [joined(folder, &tex), joined(folder, &name)])
+            .flat_map(|folder| {
+                tex.iter()
+                    .chain([&name])
+                    .map(move |file| joined(folder, file))
+            })
             .find_map(|rel| found(&rel))?;
         Some((input, folders))
     }
@@ -252,26 +284,13 @@ impl Facts {
             let units = unit..unit + utf16::len(&source[at]);
             named(text, SymbolKind::Citation, units)
         };
-        for (entry, body) in bib::references(source) {
-            let start = entry.get_match().end();
+        for (key, record) in bib::references(source) {
             defined.citations.push(Named {
-                detail: bib::detail(&bib::fields(body)),
-                ..cited(entry.get(2).expect("an entry has a key").range())
+                detail: bib::detail(&record.fields()),
+                ..cited(key.range())
             });
-            if let Some((_, at)) = bib::raw_fields(body)
-                .into_iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("crossref"))
-            {
-                let value = &body[at.clone()];
-                let value = value.strip_prefix(['{', '"']).unwrap_or(value).trim_start();
-                let key = value
-                    .split(|c: char| c.is_whitespace() || ",{}\"".contains(c))
-                    .next()
-                    .expect("a part at least");
-                if !key.is_empty() {
-                    let from = start + at.end - value.len();
-                    facts.uses.push(cited(from..from + key.len()));
-                }
+            if let Some(at) = record.crossref() {
+                facts.uses.push(cited(at));
             }
         }
         facts.defined = Arc::new(defined);
@@ -334,9 +353,9 @@ impl Visit for Reader<'_> {
                     facts.new_package = Some(after_line(text, name_end));
                 }
             }
-            "bibliography" | "addbibresource" if active => {
-                facts.bibliographies.extend(names(name == "bibliography"));
-            }
+            "bibliography" | "addbibresource" if active => facts
+                .bibliographies
+                .extend(names(name == "bibliography").map(bibliography)),
             "newcommand" | "renewcommand" | "providecommand" | "DeclareMathOperator" | "def" => {
                 let command = defined(text, name, name_end);
                 let command = command
@@ -354,13 +373,12 @@ impl Visit for Reader<'_> {
                 });
                 self.defined.environments.extend(environment);
             }
-            _ if INPUTS.contains(&name) => {
-                if let Some((input, _)) = Input::read(text, name, name_end) {
-                    let before = facts.headings.len();
-                    facts.inputs.push(Input { before, ..input });
-                }
+            _ if let Some((input, _)) = Input::read(text, name, name_end) => {
+                let before = facts.headings.len();
+                facts.inputs.push(Input { before, ..input });
             }
             _ => match headings::LEVELS.iter().position(|l| l.0 == name) {
+                Some(_) if !active => {}
                 Some(depth) => self.titled(Some(depth), name_end),
                 None if name == "caption" => self.titled(None, name_end),
                 None => self.used(name, start, name_end),
@@ -535,6 +553,14 @@ pub(crate) fn joined(folder: &str, name: &str) -> String {
     }
 }
 
+/// A bibliography can receive edits. Never fall back to a same-named source or extensionless file.
+pub(crate) fn bibliography(mut name: String) -> String {
+    if crate::file_kind(&name) != FileKind::Bib {
+        name.push_str(".bib");
+    }
+    name
+}
+
 pub(crate) fn listed(units: &[u16], name_end: usize, list: bool) -> Vec<Range<usize>> {
     let blank = |&&u: &&u16| scan::tex_space(u) || is(u, '\n');
     let mut names = Vec::new();
@@ -554,38 +580,6 @@ pub(crate) fn listed(units: &[u16], name_end: usize, list: bool) -> Vec<Range<us
         }
     });
     if closed { names } else { Vec::new() }
-}
-
-fn input(
-    units: &[u16],
-    command: &str,
-    name_end: usize,
-) -> Option<(String, Folder, Range<usize>, usize)> {
-    let (name, folder, at, end) = match (command, braced(units, name_end)) {
-        ("input" | "include" | "subfile", (Some((name, at)), stop)) => {
-            (name, Folder::Inherited, at, stop)
-        }
-        ("input", (None, stop)) => {
-            let name: String = char::decode_utf16(units[stop..].iter().copied())
-                .map_while(|c| c.ok().filter(|c| !"{}\\% \t\r\n".contains(*c)))
-                .collect();
-            let end = stop + utf16::len(&name);
-            (name, Folder::Inherited, stop..end, end)
-        }
-        (_, (Some((folder, _)), stop)) if INPUTS.contains(&command) => {
-            let folder = folder.trim().to_owned();
-            let folder = match command.starts_with("sub") {
-                false => Folder::Import(folder),
-                true => Folder::Sub(folder),
-            };
-            let (Some((name, at)), end) = braced(units, stop) else {
-                return None;
-            };
-            (name, folder, at, end)
-        }
-        _ => return None,
-    };
-    Some((name.trim().to_owned(), folder, at, end))
 }
 
 pub(crate) struct Slip {

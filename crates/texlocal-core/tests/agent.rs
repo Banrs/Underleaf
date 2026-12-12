@@ -374,6 +374,86 @@ fn reasons(rig: &Rig) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_question_cannot_grant_the_next_folder_on_the_connection() {
+    let rig = project().await;
+    rig.library
+        .call("SetAgentAccess", json!({ "access": "whileOpen" }))
+        .await;
+    let agent = std::sync::Arc::new(rig.library.service.connect_agent("codex"));
+    let ask = |folder: std::path::PathBuf| {
+        let agent = std::sync::Arc::clone(&agent);
+        tokio::spawn(async move { agent.allowed(SESSION, "P", &folder).await })
+    };
+    let first = ask(rig.root());
+    let id = asking_id(&rig.find(asking_at(&rig.root())), "codex");
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    let other = rig.library.path("other");
+    let next = ask(other.clone());
+    let current = asking_id(&rig.find(asking_at(&other)), "codex");
+    let stale = json!({ "id": id, "answer": "alwaysAllow" });
+    assert_eq!(
+        rig.library.refuse("AnswerAgent", stale).await,
+        ErrorKind::NotFound
+    );
+    rig.library
+        .call(
+            "AnswerAgent",
+            json!({ "id": current, "answer": "dontAllow" }),
+        )
+        .await;
+    assert_eq!(next.await.unwrap().unwrap_err().kind, ErrorKind::Denied);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unsaved_grant_never_allows_the_agent() {
+    let rig = project().await;
+    rig.library
+        .call("SetAgentAccess", json!({ "access": "whileOpen" }))
+        .await;
+    let agent = rig.library.service.connect_agent("codex");
+    let root = rig.root();
+    let waiting = tokio::spawn(async move { agent.allowed(SESSION, "P", &root).await });
+    let id = asking_id(&rig.find(asking_about("codex")), "codex");
+    std::fs::write(
+        rig.library.path("state/.texlocal-app.json"),
+        "invalid settings",
+    )
+    .unwrap();
+    let answer = json!({ "id": id, "answer": "alwaysAllow" });
+    assert_eq!(
+        rig.library.refuse("AnswerAgent", answer).await,
+        ErrorKind::Conflict
+    );
+    assert_eq!(waiting.await.unwrap().unwrap_err().kind, ErrorKind::Denied);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_keeps_the_files_line_ending_and_never_rewrites_lossy_text() {
+    let rig = project().await;
+    let path = rig.root().join("ch.tex");
+    let edit = json!({ "path": "ch.tex", "old": "one", "new": "a\nb", "all": false });
+    for ending in ["\r", "\r\n", "\n"] {
+        std::fs::write(&path, format!("one{ending}two")).unwrap();
+        ask(&rig, "EditText", edit.clone()).await;
+        assert_eq!(rig.read("ch.tex"), format!("a{ending}b{ending}two"));
+    }
+    let bytes = b"one\n\xff\n";
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(refused(&rig, "EditText", edit).await, ErrorKind::Invalid);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let write = json!({ "path": "ch.tex", "text": "new" });
+    assert_eq!(
+        refused(&rig, "WriteText", write.clone()).await,
+        ErrorKind::Invalid
+    );
+    let big = 21 << 20;
+    std::fs::File::create(&path).unwrap().set_len(big).unwrap();
+    assert_eq!(refused(&rig, "WriteText", write).await, ErrorKind::Invalid);
+    assert_eq!(path.metadata().unwrap().len(), big);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_writes_and_edits_files_with_a_version_before_its_first_edit() {
     let rig = project().await;
     let written = ask(
@@ -624,11 +704,17 @@ async fn a_second_edit_before_the_editor_takes_the_first_keeps_both() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_cant_touch_hidden_files_or_reach_out_of_the_project() {
-    let rig = project().await;
+    // Prepare the links before watching the project so the fixture itself is not an outside edit.
+    let rig = Rig::open_with(&[("main.tex", MAIN), ("ch.tex", CHAPTER)], |library| {
+        let root = library.project_root("P");
+        let outside = library.path("outside");
+        common::write(&root, &[(".git/config", "[core]\n")]);
+        common::write(&outside, &[("secret.txt", "secret")]);
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+    })
+    .await;
     let history = rig.call("SaveVersion", json!({ "name": "Draft" }));
     assert!(history["id"].is_string());
-    std::fs::create_dir_all(rig.root().join(".git")).unwrap();
-    std::fs::write(rig.root().join(".git/config"), "[core]\n").unwrap();
     let refused = |command: &str, args: Value| {
         let asked = rig.sessions.ask(SESSION, command, args);
         async move { asked.await.unwrap_err().kind }
@@ -664,9 +750,11 @@ async fn an_agent_cant_touch_hidden_files_or_reach_out_of_the_project() {
         ErrorKind::Invalid
     );
     let outside = rig.library.path("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("secret.txt"), "secret").unwrap();
-    std::os::unix::fs::symlink(&outside, rig.root().join("linked")).unwrap();
+    rig.open_document("linked/secret.txt");
+    assert_eq!(
+        refused("ReadText", json!({ "path": "linked/secret.txt" })).await,
+        ErrorKind::Invalid
+    );
     let away = json!({ "from": "linked/secret.txt", "to": "got.txt" });
     assert_eq!(refused("AgentMove", away).await, ErrorKind::Invalid);
     let into = json!({ "from": "ch.tex", "to": "linked/ch.tex" });
@@ -855,6 +943,11 @@ async fn an_agent_exports_a_zip_only_to_a_new_file() {
     assert_eq!(
         refused(&rig, "AgentExportZip", export(&dest)).await,
         ErrorKind::Conflict
+    );
+    assert_eq!(
+        refused(&rig, "ExportZip", export(&dest)).await,
+        ErrorKind::Invalid,
+        "an agent may not use the app's overwrite route"
     );
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
     std::fs::create_dir(rig.root().join(".git")).unwrap();

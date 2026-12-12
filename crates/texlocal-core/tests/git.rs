@@ -352,6 +352,44 @@ async fn a_diff_compares_the_commit_with_the_index_or_the_index_with_the_saved_f
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn stage_and_unstage_only_touch_the_files_chosen_even_for_pattern_names() {
+    let rig = open(&[("main.tex", MAIN), ("*.tex", "one\n")]).await;
+    rig.call("GitInit", json!({}));
+    let paths = json!({ "paths": ["*.tex"] });
+    let state = rig.call("GitStage", paths.clone());
+    assert_eq!(files(&state), ["*.tex added -", "main.tex - untracked"]);
+    rig.call("GitStage", json!({ "paths": ["main.tex"] }));
+    let state = rig.call("GitUnstage", paths);
+    assert_eq!(files(&state), ["main.tex added -", "*.tex - untracked"]);
+    let unchanged = rig.call("GitUnstage", json!({ "paths": [] }));
+    assert_eq!(files(&unchanged), files(&state));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discarding_a_staged_deletion_keeps_the_restored_file_when_its_name_has_been_reused() {
+    let rig = open(&[("main.tex", MAIN), ("ch.tex", "first\n")]).await;
+    rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
+    let root = rig.root();
+    git(&rig.library, &root, &["rm", "--cached", "ch.tex"]);
+    fs::write(root.join("ch.tex"), "another\n").unwrap();
+    let discarded = rig.call("GitDiscard", json!({ "paths": ["ch.tex"] }));
+    assert_eq!(files(&discarded), Vec::<String>::new());
+    assert_eq!(rig.read("ch.tex"), "first\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discarding_a_new_file_that_was_already_removed_just_unstages_it() {
+    let rig = open(&[("main.tex", MAIN), ("ch.tex", "first\n")]).await;
+    rig.call("GitInit", json!({}));
+    let paths = json!({ "paths": ["ch.tex"] });
+    rig.call("GitStage", paths.clone());
+    fs::remove_file(rig.root().join("ch.tex")).unwrap();
+    let discarded = rig.call("GitDiscard", paths);
+    assert_eq!(files(&discarded), ["main.tex - untracked"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn discarded_changes_can_be_put_back_from_history() {
     let rig = open(&[("main.tex", MAIN), ("ch.tex", "theirs\n")]).await;
     rig.call("GitInit", json!({}));
@@ -552,6 +590,15 @@ async fn a_repositorys_own_hooks_and_programs_dont_run() {
         !marker.exists(),
         "neither the ssh command nor the filter ran"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_truncated_config_is_refused_before_using_the_repository() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    rig.call("GitInit", json!({}));
+    let config = format!("[notes]\n  text = {}\n", "a".repeat(1_000_000));
+    fs::write(rig.root().join(".git/config"), config).unwrap();
+    assert_eq!(refused_message(&rig, "GitStatus", json!({})), "too_large");
 }
 
 #[tokio::test(flavor = "multi_thread")]

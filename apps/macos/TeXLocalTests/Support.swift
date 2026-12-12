@@ -101,6 +101,7 @@ func pixelWindow(_ size: NSSize, dark: Bool, key: Bool, style: NSWindow.StyleMas
 
 func showPixelWindow(_ window: NSWindow, on screen: NSScreen?) {
     let frame = screen?.visibleFrame ?? .zero
+    window.ignoresMouseEvents = true
     window.setFrameOrigin(NSPoint(x: frame.minX + 40, y: frame.minY + 40))
     window.alphaValue = 0.01
     window.orderFrontRegardless()

@@ -23,7 +23,9 @@ impl Paged {
         let total = all.len();
         let page: Vec<Value> = all.into_iter().skip(self.offset).take(self.limit).collect();
         let end = self.offset + page.len();
-        let note = if page.is_empty() && total > 0 {
+        let note = if total == 0 {
+            None
+        } else if page.is_empty() {
             Some(format!(
                 "There are {total}, so nothing is left from offset {}.",
                 self.offset
@@ -78,10 +80,9 @@ fn paged(
     if let Some(note) = note {
         let _ = write!(text, "\n{note}");
     }
-    (
-        text,
-        json!({ "total": total, "offset": page.offset, key: shown }),
-    )
+    let mut result = json!({ "total": total, "offset": page.offset });
+    result[key] = Value::Array(shown);
+    (text, result)
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {
@@ -158,10 +159,9 @@ fn settings(settings: &Value) -> String {
         limit("wordLimit", "word", "words"),
         limit("pageLimit", "page", "pages"),
     ];
-    let limits: Vec<String> = limits.into_iter().flatten().collect();
-    let limits = match limits.is_empty() {
-        true => String::new(),
-        false => format!(" Limited to {}.", and(&limits)),
+    let limits = match and(limits.into_iter().flatten()).as_str() {
+        "" => String::new(),
+        limits => format!(" Limited to {limits}."),
     };
     format!(
         "Main file {}, built with {}; shell escape {}; stopping at the first error {}.{limits}",
@@ -237,20 +237,28 @@ pub(crate) fn file(read: &Value) -> String {
     if from > lines {
         return format!("{path} has {}{unsaved}.", plural(lines, "line", "lines"));
     }
-    let mut text = format!("{path}, lines {from}–{to} of {lines}{unsaved}:\n");
+    let mut text = format!("{path}, lines {from}–{to} of {lines}{unsaved}:");
     let width = to.to_string().len();
     for (number, line) in (from..).zip(str(&read["text"]).lines()) {
-        let _ = writeln!(text, "{number:>width$}\t{line}");
+        let _ = write!(text, "\n{number:>width$}\t{line}");
     }
     if to < lines {
         let _ = write!(
             text,
-            "Lines {}–{lines} follow: read on from line {}.",
+            "\nLines {}–{lines} follow: read on from line {}.",
             to + 1,
             to + 1
         );
     }
-    text.trim_end().to_owned()
+    text
+}
+
+fn fix_hint(fix: &Value, for_agents: bool) -> String {
+    match (fix["id"].as_str(), for_agents) {
+        (Some(id), true) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
+        (Some(_), false) => " [fix: shell escape, which only the person can turn on]".to_owned(),
+        (None, _) => String::new(),
+    }
 }
 
 fn issue(issue: &Value) -> String {
@@ -265,11 +273,7 @@ fn issue(issue: &Value) -> String {
         ""
     };
     let fix = &issue["fix"];
-    let fix = match (fix["id"].as_str(), fix["forAgents"] == true) {
-        (Some(id), true) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
-        (Some(_), false) => " [fix: shell escape, which only the person can turn on]".to_owned(),
-        (None, _) => String::new(),
-    };
+    let fix = fix_hint(fix, fix["forAgents"] == true);
     format!(
         "{}: {kind}{from}: {}{fix}",
         at(issue),
@@ -529,23 +533,35 @@ pub(crate) enum Change {
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn and(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+fn and(items: impl Iterator<Item = impl AsRef<str>>) -> String {
+    let mut text = String::new();
+    let mut items = items.enumerate().peekable();
+    while let Some((i, item)) = items.next() {
+        if i > 0 {
+            let separator = if items.peek().is_some() {
+                ", "
+            } else {
+                " and "
+            };
+            text.push_str(separator);
+        }
+        text.push_str(item.as_ref());
     }
+    text
 }
 
 /// The files a change wrote, each with how many places changed in it when they were counted.
 fn files_written(written: &[Value]) -> String {
-    let files: Vec<String> = (written.iter())
+    and(written
+        .iter()
         .map(|w| match w["count"].as_u64().unwrap_or_default() {
             0 => str(&w["file"]).to_owned(),
             count => format!("{} ({})", str(&w["file"]), plural(count, "place", "places")),
-        })
-        .collect();
-    and(&files)
+        }))
+}
+
+fn file_names(written: &[Value]) -> String {
+    and(written.iter().map(|w| str(&w["file"])))
 }
 
 pub(crate) fn changed(what: &Change, change: &Value) -> String {
@@ -607,8 +623,7 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
             format!("Turned the comment at {path}:{line} into todonotes notes{package}.")
         }
         Change::Restore(id) => {
-            let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();
-            format!("Put back {} as version {id} has them.", and(&files))
+            format!("Put back {} as version {id} has them.", file_names(written))
         }
     };
     format!("{done}\n{}", before(change))
@@ -647,6 +662,7 @@ pub(crate) fn tidied(findings: Value, page: Paged) -> (String, Value) {
         ),
     };
     let line = |finding: &Value| {
+        let message = format!("{}: {}", at(finding), str(&finding["message"]["text"]));
         let fix = &finding["fix"];
         let value = &fix["value"];
         let does = match str(&fix["type"]) {
@@ -656,13 +672,9 @@ pub(crate) fn tidied(findings: Value, page: Paged) -> (String, Value) {
                 str(&value["keep"])
             ),
             "rename" => format!("renames it “{}”", str(&value["to"])),
-            _ => return format!("{}: {}", at(finding), str(&finding["message"]["text"])),
+            _ => return message,
         };
-        format!(
-            "{}: {} Fix {fix}: {does}.",
-            at(finding),
-            str(&finding["message"]["text"])
-        )
+        format!("{message} Fix {fix}: {does}.")
     };
     paged(page, owned_items(findings), "findings", heading, line)
 }
@@ -742,16 +754,20 @@ pub(crate) fn tagging(report: &Value) -> String {
     text
 }
 
+/// The most names shown from a long list. The structured answer still includes them all.
+const FILES_NAMED: usize = 10;
+
+fn limited(items: &[Value], show: impl Fn(&Value) -> String) -> impl Iterator<Item = String> {
+    let more = (items.len() > FILES_NAMED).then(|| format!("{} more", items.len() - FILES_NAMED));
+    items.iter().take(FILES_NAMED).map(show).chain(more)
+}
+
 /// What importing a library added, under which keys, and what it left out as there already.
 pub(crate) fn references_imported(path: &str, imported: &Value) -> String {
     let file = str(&imported["file"]);
     let listed = |key: &str, line: &dyn Fn(&Value) -> String| {
         let all = items(&imported[key]);
-        let mut listed: Vec<String> = all.iter().take(FILES_NAMED).map(line).collect();
-        if all.len() > FILES_NAMED {
-            listed.push(format!("{} more", all.len() - FILES_NAMED));
-        }
-        (all.len() as u64, and(&listed))
+        (all.len() as u64, and(limited(all, line)))
     };
     let mut text = match listed("added", &|key| str(key).to_owned()) {
         (0, _) => format!("Added nothing from {path}."),
@@ -789,12 +805,9 @@ pub(crate) fn found(query: &str, found: &Value) -> String {
         );
     }
     let line = |found: &Value| {
-        let authors: Vec<String> = (items(&found["authors"]).iter())
-            .map(|author| str(author).to_owned())
-            .collect();
-        let authors = match authors.as_slice() {
-            [first, _, _, _, ..] => format!("{first} et al."),
-            authors => and(authors),
+        let authors = match items(&found["authors"]) {
+            [first, _, _, _, ..] => format!("{} et al.", str(first)),
+            authors => and(authors.iter().map(str)),
         };
         let parts = [
             Some(format!("“{}”", str(&found["title"]))),
@@ -907,7 +920,8 @@ pub(crate) fn not_in_library(name: &str) -> String {
     )
 }
 
-pub(crate) fn named_often(name: &str, folders: &[&str]) -> String {
+pub(crate) fn named_often(name: &str, folders: impl Iterator<Item = impl ToString>) -> String {
+    let folders: Vec<_> = folders.map(|folder| folder.to_string()).collect();
     format!(
         "More than one project is named “{name}”: give the full path of one of {}.",
         folders.join(", ")
@@ -986,16 +1000,8 @@ pub(crate) fn looked_up(path: &str, line: u32, column: u32, found: &Value) -> St
         "" => format!("“{title}”"),
         kind => format!("{kind} “{title}”"),
     };
-    if let Some(place) = found["place"].as_object() {
-        let file = place
-            .get("file")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let line = place
-            .get("line")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        let _ = write!(text, ", defined at {file}:{line}");
+    if found["place"].is_object() {
+        let _ = write!(text, ", defined at {}", at(&found["place"]));
     }
     match str(&found["detail"]).trim() {
         "" => text.push('.'),
@@ -1015,41 +1021,34 @@ pub(crate) fn fixed(id: &str, fixed: &Value) -> String {
         return format!("Applied {id}. Compile to see whether the error is gone.");
     }
     let written = items(&edits["written"]);
-    let files: Vec<String> = written.iter().map(|w| str(&w["file"]).to_owned()).collect();
-    match files.as_slice() {
+    match written {
         [] => format!("Nothing to change for {id}: the main file loads the package already."),
         _ => format!(
             "Applied {id} in {}. Compile to see whether the error is gone.\n{}",
-            and(&files),
+            file_names(written),
             before(edits)
         ),
     }
 }
 
 pub(crate) fn clashes(imported: &Value) -> String {
-    let clashes: Vec<String> = (items(&imported["existing"]).iter())
-        .map(|clash| str(&clash["path"]).to_owned())
-        .collect();
+    let clashes = items(&imported["existing"]);
     format!(
         "Nothing was copied: the project has {} already. Call again with `conflict` `replace` to replace them, \
          keeping a version before, or `keep_both` to number the new ones.",
-        and(&clashes)
+        and(clashes.iter().map(|clash| str(&clash["path"])))
     )
 }
 
 pub(crate) fn imported(imported: &Value, replacing: bool) -> String {
-    let paths: Vec<String> = (items(&imported["paths"]).iter())
-        .map(|p| str(p).to_owned())
-        .collect();
-    let listed: Vec<String> = paths.iter().take(FILES_NAMED).cloned().collect();
+    let paths = items(&imported["paths"]);
+    let listed = and(paths.iter().take(FILES_NAMED).map(str));
     let mut text = match paths.len() {
         0 => return "Nothing was copied: the folders given hold no files.".into(),
-        count if count > FILES_NAMED => format!(
-            "Copied {} into the project, among them {}.",
-            plural(count as u64, "file", "files"),
-            and(&listed)
-        ),
-        _ => format!("Copied {} into the project.", and(&listed)),
+        count if count > FILES_NAMED => {
+            format!("Copied {count} files into the project, among them {listed}.")
+        }
+        _ => format!("Copied {listed} into the project."),
     };
     let clashes = items(&imported["existing"]);
     if clashes.is_empty() {
@@ -1062,14 +1061,10 @@ pub(crate) fn imported(imported: &Value, replacing: bool) -> String {
             before(imported)
         );
     } else {
-        let kept: Vec<String> = (clashes.iter())
-            .map(|clash| format!("{} as {}", str(&clash["path"]), str(&clash["keepBoth"])))
-            .collect();
-        let _ = write!(
-            text,
-            "\nNamed apart from files already there: {}.",
-            and(&kept)
-        );
+        let kept = and(clashes
+            .iter()
+            .map(|clash| format!("{} as {}", str(&clash["path"]), str(&clash["keepBoth"]))));
+        let _ = write!(text, "\nNamed apart from files already there: {kept}.");
     }
     text
 }
@@ -1084,31 +1079,19 @@ pub(crate) fn exported(dest: &str, for_arxiv: bool) -> String {
 }
 
 pub(crate) fn exported_docx(path: &str, warnings: &Value) -> String {
-    let wrote = format!("Wrote the project to {path} as a Word file.");
-    let warnings = warnings
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    let listed: Vec<String> = warnings.map(|warning| format!("\n- {warning}")).collect();
-    match listed.is_empty() {
-        true => wrote,
-        false => format!(
-            "{wrote} What Pandoc said didn't convert:{}",
-            listed.concat()
-        ),
+    let mut text = format!("Wrote the project to {path} as a Word file.");
+    for (i, warning) in items(warnings).iter().filter_map(Value::as_str).enumerate() {
+        if i == 0 {
+            text.push_str(" What Pandoc said didn't convert:");
+        }
+        let _ = write!(text, "\n- {warning}");
     }
+    text
 }
 
 pub(crate) fn exported_submission(path: &str, anonymous: bool, exported: &Value) -> String {
-    let files: Vec<String> = items(&exported["files"])
-        .iter()
-        .map(|f| str(f).to_owned())
-        .collect();
-    let mut text = format!(
-        "Wrote a copy for submission to {path}, holding {}.",
-        and(&files)
-    );
+    let files = and(items(&exported["files"]).iter().map(str));
+    let mut text = format!("Wrote a copy for submission to {path}, holding {files}.");
     for warning in items(&exported["warnings"]) {
         let _ = write!(text, "\n- {}", str(&warning["text"]));
     }
@@ -1138,13 +1121,7 @@ pub(crate) fn changes_pdf(version: &str, path: &str, made: &Value) -> String {
     let mut text = "No PDF was written:".to_owned();
     for issue in items(&made["issues"]) {
         let fix = &issue["fix"];
-        let fix = match fix["id"].as_str() {
-            Some("shellEscape") => {
-                " [fix: shell escape, which only the person can turn on]".to_owned()
-            }
-            Some(id) => format!(" [fix: apply_fix {id}, “{}”]", str(&fix["title"])),
-            None => String::new(),
-        };
+        let fix = fix_hint(fix, fix["id"] != "shellEscape");
         let _ = write!(text, "\n- {}{fix}", str(&issue["message"]["text"]));
     }
     text
@@ -1156,19 +1133,12 @@ pub(crate) fn left_out(left_out: &[Value]) -> String {
     if left_out.is_empty() {
         return format!("Nothing was left out of the conversion. {check}");
     }
-    let listed: Vec<String> = (left_out.iter())
-        .map(|left| {
-            format!(
-                "- {} ({})",
-                left["what"].as_str().unwrap_or_default(),
-                left["count"]
-            )
-        })
-        .collect();
-    format!(
-        "Left out of the conversion:\n{}\n{check}",
-        listed.join("\n")
-    )
+    let mut text = String::from("Left out of the conversion:");
+    for left in left_out {
+        let _ = write!(text, "\n- {} ({})", str(&left["what"]), left["count"]);
+    }
+    let _ = write!(text, "\n{check}");
+    text
 }
 
 /// A time in milliseconds since 1970 as a UTC date and time, to the minute.
@@ -1202,9 +1172,6 @@ fn why_saved(version: &Value) -> String {
     }
 }
 
-/// The most files a version's line names.
-const FILES_NAMED: usize = 10;
-
 pub(crate) fn versions(list: Value, page: Paged) -> (String, Value) {
     let heading = |total| match total {
         0 => "History has no versions of this project yet.".to_owned(),
@@ -1214,16 +1181,10 @@ pub(crate) fn versions(list: Value, page: Paged) -> (String, Value) {
         ),
     };
     let line = |version: &Value| {
-        let changed = items(&version["changed"]);
-        let mut files: Vec<String> = (changed.iter().take(FILES_NAMED))
-            .map(|file| format!("{} {}", str(&file["change"]), str(&file["path"])))
-            .collect();
-        if changed.len() > FILES_NAMED {
-            files.push(format!("{} more", changed.len() - FILES_NAMED));
-        }
-        let files = match files.as_slice() {
+        let change = |file: &Value| format!("{} {}", str(&file["change"]), str(&file["path"]));
+        let files = match items(&version["changed"]) {
             [] => "no files changed".to_owned(),
-            _ => files.join(", "),
+            files => limited(files, change).collect::<Vec<_>>().join(", "),
         };
         let time = utc(version["time"].as_i64().unwrap_or_default());
         format!(
@@ -1297,6 +1258,11 @@ mod tests {
             page(9, 2).1.unwrap(),
             "There are 5, so nothing is left from offset 9."
         );
+        let beyond = Paged {
+            offset: usize::MAX,
+            limit: 1,
+        };
+        assert_eq!(beyond.take(Vec::new()), (Vec::new(), None));
     }
 
     #[test]
@@ -1337,6 +1303,8 @@ mod tests {
             file(&read),
             "a.tex, lines 9–10 of 12, with edits not yet saved:\n 9\tx\n10\ty\nLines 11–12 follow: read on from line 11."
         );
+        let read = json!({ "path": "a.tex", "lines": 1, "to": 1, "text": "last line \t\n" });
+        assert!(file(&read).ends_with("1\tlast line \t"));
     }
 
     #[test]

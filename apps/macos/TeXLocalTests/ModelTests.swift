@@ -237,46 +237,57 @@ struct FieldTests {
 
     @Test func aNameFieldSelectsTheBaseNameAndTakesFastTypingInOrder() async throws {
         let rename = InPlaceRename<String>()
-        let window = KeyOnlyWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = pixelWindow(NSSize(width: 300, height: 80), dark: false, key: true)
+        defer { window.close() }
         window.contentView = NSHostingView(rootView: Renaming(rename: rename))
-        window.makeKeyAndOrderFront(nil)
+        showPixelWindow(window, on: NSScreen.main)
         rename.begin("a.tex", name: "untitled.tex")
         try await waitUntil { (window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 8) }
         for key in "renamed".map(String.init) {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
-                NSApp.postEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                                                 context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!,
-                                atStart: false)
+                window.sendEvent(try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)))
             }
         }
         try await waitUntil { rename.name == "renamed.tex" }
     }
 
-    @Test func aDialogFieldShowsATypedSpaceAtOnce() async throws {
+    @Test func aBlankProjectNameKeepsTheCaretAtTheTrailingEdge() async throws {
         let defaults = TestDefaults(), model = defaults.window()
-        let window = KeyOnlyWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: NewProjectSheet(draft: NewProjectDraft(template: .blank, name: "water"))
-            .environment(model.app).environment(model))
-        window.makeKeyAndOrderFront(nil)
+        let window = pixelWindow(NSSize(width: 390, height: 200), dark: false, key: true)
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: NewProjectSheet(draft: NewProjectDraft(template: .blank, name: "Untitled"))
+            .environment(model.app).environment(model).background(Color(nsColor: .windowBackgroundColor)))
+        showPixelWindow(window, on: NSScreen.main)
         try await waitUntil { window.firstResponder is NSTextView }
         let editor = try #require(window.firstResponder as? NSTextView)
         let field = try #require(editor.delegate as? NSTextField)
-        let caret = { editor.firstRect(forCharacterRange: NSRange(location: $0, length: 0), actualRange: nil).minX }
-        editor.insertText(" ", replacementRange: NSRange(location: 5, length: 0))
-        try await waitUntil {
-            let bounds = window.convertToScreen(field.convert(field.bounds, to: nil))
-            let afterSpace = editor.firstRect(forCharacterRange: .caret(6), actualRange: nil)
-            return bounds.contains(NSPoint(x: afterSpace.minX, y: afterSpace.midY))
+        func caret(_ offset: Int) -> CGFloat {
+            editor.firstRect(forCharacterRange: .caret(offset), actualRange: nil).minX
         }
-        #expect(editor.string == "water ")
-        #expect(caret(6) > caret(5))
-    }
-}
+        try await settlePixelLayout(passes: 2)
+        let edge = caret(editor.string.utf16.count)
+        let bounds = window.convertToScreen(field.convert(field.bounds, to: nil))
+        #expect(editor.alignment == .right)
+        #expect(edge > bounds.midX && edge <= bounds.maxX)
+        for value in ["", "w", "water"] {
+            editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await settlePixelLayout(passes: 2)
+            #expect(window.firstResponder === editor)
+            #expect(editor.string == value)
+            #expect(abs(caret(value.utf16.count) - edge) < 1)
+        }
 
-private final class KeyOnlyWindow: NSWindow {
-    override var isKeyWindow: Bool { true }
+        // AppKit hangs a final space beyond the ink. It still advances the insertion point.
+        editor.insertText(" ", replacementRange: .caret(5))
+        try await settlePixelLayout(passes: 2)
+        #expect(editor.string == "water " && editor.selectedRange() == .caret(6))
+        #expect(caret(6) > caret(5))
+        editor.insertText("bee", replacementRange: editor.selectedRange())
+        try await settlePixelLayout(passes: 2)
+        #expect(editor.string == "water bee")
+        #expect(abs(caret(9) - edge) < 1)
+    }
 }
 
 private struct Renaming: View {
@@ -291,6 +302,14 @@ private struct Renaming: View {
 
 struct SwitchTests {
     private let defaults = TestDefaults()
+
+    @Test func aFailedAgentAnswerIsReportedInTheWindowThatAsked() async throws {
+        let app = defaults.app(), other = app.showHome()
+        let window = app.openWindow("P")
+        window.answerAgent(.max, .dontAllow)
+        try await waitUntil { window.alert != nil }
+        #expect(window.alert?.title == "Couldn’t Change Agent Access" && other.alert == nil)
+    }
 
     @Test func eachProjectOpensInAWindowOfItsOwnOnceEvenWhenOpenedTwiceAtOnceAndHomeNeverHoldsOne() async throws {
         let (first, second) = (try await newProject(), try await newProject())
@@ -452,6 +471,21 @@ struct SwitchTests {
 struct ViewsTests {
     private let defaults = TestDefaults()
 
+    @Test func commandsReachOnlyTheirIntendedHandler() {
+        let window = defaults.window(), host = UndoHost()
+        window.controller = host
+        let project = ProjectModel(id: "P", window: window)
+        let views = Views(project)
+        views.hasPDF = true
+        project.handle(.section(.openFile(OpenFile(path: "main.tex", kind: .tex, text: true))))
+        window.perform(.editBold, on: project)
+        window.perform(.pdfFind, on: project)
+        window.perform(.editPasteLaTeX, on: project)
+        #expect(views.edits == [.bold])
+        #expect(host.pdfActions.count == 1)
+        #expect(views.commands == [.editPasteLaTeX])
+    }
+
     @Test func aProjectOnItsCoreTellsItsViewsWhatTheStoreShows() async throws {
         let info = try await newProject()
         let window = defaults.window()
@@ -466,6 +500,7 @@ struct ViewsTests {
         #expect(await project.createEntry(in: "", directory: true) == "untitled-folder")
         await project.renameEntry("untitled.tex", to: "notes.tex")
         #expect(views.shown == ["main.tex", "untitled.tex", "notes.tex"])
+        #expect(project.navigator.recentFiles == ["notes.tex", "main.tex"])
         #expect(views.revealed == ["main.tex:3", "untitled.tex"])
         #expect(views.moved == ["untitled.tex", "notes.tex"])
         #expect(await project.close().value)
@@ -474,6 +509,26 @@ struct ViewsTests {
         project.engine = .xelatex
         await project.compile()
         #expect(window.alert == nil && views.shown.count == 3)
+    }
+
+    @Test func anAgentMovingAFolderKeepsTheOpenFileAndNavigationTogether() async throws {
+        let info = try await newProject(template: .blank)
+        let project = ProjectModel(id: info.id, window: defaults.window())
+        try await project.load()
+        let folder = try #require(await project.createEntry(in: "", directory: true))
+        let path = try #require(await project.createEntry(in: folder, directory: false))
+        project.navigator.fileSelection = path
+        project.expandedFolders = [folder]
+        project.foldedHeadings = ["\(path)\tIntro"]
+        project.trail.jumped(from: Place(path: path, line: 2))
+        try await project.session.call(AgentMove(from: folder, to: "chapters"))
+        let moved = "chapters/\(path.fileName)"
+        #expect(project.openPath == moved && project.navigator.fileSelection == moved)
+        #expect(project.navigator.recentFiles == [moved, "main.tex"])
+        #expect(project.expandedFolders == ["chapters"])
+        #expect(project.foldedHeadings == ["\(moved)\tIntro"])
+        #expect(project.trail.back == [Place(path: moved, line: 2)])
+        #expect(await project.close().value)
     }
 
     @Test func aFolderOpenedOrAHeadingFoldedWhileARenameOrItsUndoIsPendingStaysThatWayAndIsSaved() async throws {
@@ -512,6 +567,29 @@ struct ViewsTests {
         #expect(await project.close().value)
         let saved = try await reopened()
         #expect(saved.0 == expanded && saved.1 == folded)
+    }
+
+    @Test func aQueuedRedoCannotTrashAReplacementAfterPutBackFailed() async throws {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        var finished = false, calls: [String] = []
+        let older = UndoableTrash(undoManager: undo, trash: { "older" }, putBack: { _ in finished = true; return true })
+        let item = UndoableTrash(undoManager: undo, trash: { calls.append("trash"); return "file" }, putBack: { _ in
+            calls.append("restore")
+            return false
+        })
+        for entry in [older, item] {
+            undo.beginUndoGrouping()
+            await entry.moveToTrash()
+            undo.endUndoGrouping()
+        }
+        // Queue all four before the first restore can finish. The older action should still work.
+        undo.undo()
+        undo.redo()
+        undo.undo()
+        undo.undo()
+        try await waitUntil { finished }
+        #expect(calls == ["trash", "restore"])
     }
 
     @Test func deletingAnEntryMovesItToTheTrashWithItsUndoOnTheWindow() async throws {
@@ -764,6 +842,7 @@ struct ViewsTests {
         var shown: [String] = [], revealed: [String] = [], moved: [String] = [], refused: [String] = []
         var hasPDF = false, attention = 0
         var onApply: ((DocumentEdits, String) -> Bool)?
+        var edits: [EditorCommand] = [], commands: [MenuCommand] = []
 
         init(_ project: ProjectModel) {
             self.project = project
@@ -791,9 +870,9 @@ struct ViewsTests {
         func trashed(_ path: String) {}
         func beep() {}
         func requestAttention() { attention += 1 }
-        func perform(_ command: EditorCommand) {}
-        func perform(_ command: MenuCommand) {}
-        func validates(_ command: MenuCommand) -> Bool { false }
+        func perform(_ command: EditorCommand) { edits.append(command) }
+        func perform(_ command: MenuCommand) { commands.append(command) }
+        func validates(_ command: MenuCommand) -> Bool { command == .editPasteLaTeX }
     }
 
     private final class UndoHost: AppWindow {

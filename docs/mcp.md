@@ -24,8 +24,9 @@ before an agent first works on a project, and the menu bar shows the agents conn
   within Codex's 10-second startup limit, and lists the tools. At each request it tries the socket again; on reaching
   the app it repeats the client's `initialize` and drops the answer. If the app quits mid-call, the call is answered
   with an error.
-- A call uses the open project named by its `project`, else the one whose folder holds the agent's folder, else the
-  only one open, saying so. `projects` lists every project TeXLocal knows, with the open ones.
+- An explicit `project` must match one open project by name or exact folder. For repeated names, pass the full folder
+  path. Without `project`, TeXLocal tries the project containing the agent's working folder, then the only open project.
+  `projects` lists every project TeXLocal knows and marks the open ones.
 - No client dials a Unix socket, so the helper is needed. HTTP on localhost was not chosen: any local process and any
   web page (DNS rebinding) can reach it, so it would need a token and `Origin` checks, and MCP's security guidance
   prefers stdio or a restricted socket for a local server.
@@ -148,7 +149,8 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `export_submission` | Writes a copy for a journal to a new zip file, listing what gives an anonymous one away |
 | `changes_pdf` | Writes a new PDF of what changed since a version, marked up by latexdiff |
 
-The full descriptions an agent reads are in `crates/texlocal-mcp/src/tools.rs` and `offline.json`.
+In `crates/texlocal-mcp/src/tools.rs`, each tool's declaration supplies its description, annotations and input type.
+The same type generates the schema and parses the call. The helper serves the same descriptions from `offline.json`.
 
 Changes are written to disk. An open document without edits takes an agent's change as an undoable reload, named "Agent
 Edit" in the undo. One with edits typed meanwhile asks the person, as a change from outside does. If the editor's text

@@ -39,11 +39,12 @@ jobs:
           shared='^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'
           wire='^apps/macos/(TeXLocal/Models/Wire|TeXLocalTests/WireFixtures)\.swift$'
           version='^apps/macos/(Version\.xcconfig|TeXLocal\.xcodeproj/project\.pbxproj)$'
-          mac="$shared|^apps/macos/|^tools/build-core\.sh$"
-          build='(^|/)Cargo\.(toml|lock)$|^(rust-toolchain\.toml|tools/build-core\.sh|apps/macos/(Version\.xcconfig|TeXLocal\.xcodeproj/.*)|\.github/workflows/ci\.yml)$'
+          helpers='^tools/(build-core|bundle-mcp)\.sh$'
+          mac="$shared|^apps/macos/|$helpers"
+          build='(^|/)Cargo\.(toml|lock)$|^(rust-toolchain\.toml|apps/macos/(Version\.xcconfig|TeXLocal\.xcodeproj/.*)|\.github/workflows/ci\.yml)$'
           has "$shared|$wire|$version" && echo rust=true >> "$GITHUB_OUTPUT"
           has "$mac" && echo mac=true >> "$GITHUB_OUTPUT"
-          { has "$build" || { [ "$EVENT" != pull_request ] && has "$mac"; }; } && echo release=true >> "$GITHUB_OUTPUT"
+          { has "$build|$helpers" || { [ "$EVENT" != pull_request ] && has "$mac"; }; } && echo release=true >> "$GITHUB_OUTPUT"
           has '(^|/)Cargo\.(toml|lock)$|^(deny|rust-toolchain)\.toml$|^\.github/workflows/ci\.yml$' && echo deps=true >> "$GITHUB_OUTPUT"
           exit 0
 
@@ -64,6 +65,8 @@ jobs:
           tool: cargo-shear@1.14.0
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Install Pandoc for document and reference tests
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install pandoc
       - run: cargo test --locked --workspace
       - run: cargo shear
 

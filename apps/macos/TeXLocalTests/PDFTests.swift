@@ -236,6 +236,13 @@ struct PDFTests {
         try await waitUntil { view.find.text.pageStrings.last?.contains("two") == true }
     }
 
+    @Test func pagesFromBeforeASwapHaveNoIndexInTheNewDocument() throws {
+        let original = try textPDF(count: 2), rebuilt = try textPDF(count: 2)
+        let stale = try #require(original.page(at: 0)), current = try #require(rebuilt.page(at: 1))
+        #expect(rebuilt.pageIndex(stale) == nil && rebuilt.number(of: stale) == nil)
+        #expect([stale, current].compactMap(rebuilt.pageIndex) == [1])
+    }
+
     @Test func coversAreDrawnForEveryPageInViewAtLowZoom() async throws {
         let (controller, view, window) = try await shownPDF()
         defer { window.close() }
@@ -262,6 +269,16 @@ struct PDFTests {
         overlay.setFrameSize(NSSize(width: 611.94, height: 791.74))
         #expect(overlay.covered)
         try await waitUntil { !overlay.covered }
+    }
+
+    @Test func findRefreshesPageOffsetsWhenAnAccentChangesItsEncoding() async {
+        let view = SyncPDFView()
+        await view.find.update(["é", "needle"])
+        #expect(view.find.text.stringLength() == 7)
+        await view.find.update(["e\u{301}", "needle"])
+        var range = NSRange(), boundary: ObjCBool = false
+        #expect(view.find.text.string(at: 2, effectiveRange: &range, endsWithSearchBoundary: &boundary) == "needle")
+        #expect(range == NSRange(location: 2, length: 6) && view.find.text.stringLength() == 8)
     }
 
     @Test func findReadsEachPageAsAStringEndingInASearchBoundary() async throws {

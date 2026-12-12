@@ -42,6 +42,7 @@ final class OpenQuickly: FloatingPanel {
     }
 
     override func close() {
+        if Self.shown === self { Self.shown = nil }
         searching?.cancel()
         dismiss()
         super.close()

@@ -72,7 +72,7 @@ pub fn search_project(
         };
         let places = found(rel, &text);
         let mut hits = Vec::new();
-        let lines: Vec<&str> = text.split('\n').collect();
+        let mut lines = text.split('\n');
         let mut last = 0;
         for place in places {
             if count >= limit {
@@ -81,8 +81,10 @@ pub fn search_project(
             if place.line == last {
                 continue;
             }
+            let line = lines
+                .nth((place.line - last - 1) as usize)
+                .expect("matches follow the lines of the file");
             last = place.line;
-            let line = lines[place.line as usize - 1];
             let byte = |units: u32| utf16::byte_offset(line, units as usize).unwrap_or(line.len());
             let (start, end) = (byte(place.column), byte(place.column + place.length));
             let from = line[..start]
@@ -137,7 +139,11 @@ pub(crate) fn replace_in_files(
             Ok(file) => (file, true),
             Err(err) => (String::from_utf8_lossy(err.as_bytes()).into_owned(), false),
         };
-        let places = found(rel, &lf(file.clone()));
+        let places = if file.contains('\r') {
+            found(rel, &lf(file.clone()))
+        } else {
+            found(rel, &file)
+        };
         if places.is_empty() {
             return Ok(None);
         }
@@ -179,19 +185,28 @@ pub(crate) fn replace_in_files(
 }
 
 fn replaced(file: &str, places: &[(Place, String)]) -> String {
-    let byte = |s: &str, units: u32| utf16::byte_offset(s, units as usize).unwrap_or(s.len());
+    let ending = newline(file);
     let ends = file.match_indices(['\r', '\n']);
-    let ends = ends.filter(|&(at, end)| end == "\n" || !file[at..].starts_with("\r\n"));
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(ends.map(|(at, _)| at + 1))
-        .collect();
+    let mut ends = ends.filter(|&(at, end)| end == "\n" || !file[at..].starts_with("\r\n"));
     let mut out = String::with_capacity(file.len());
     let mut copied = 0;
+    // Advance from the previous match. Counting UTF-16 from the start for each match is quadratic on long lines.
+    let (mut line, mut column, mut at) = (1, 0, 0);
     for (place, to) in places {
-        let start = starts[place.line as usize - 1];
-        let at = start + byte(&file[start..], place.column);
+        if place.line != line {
+            let (end, _) = ends
+                .nth((place.line - line - 1) as usize)
+                .expect("edits follow the lines of the file");
+            (line, column, at) = (place.line, 0, end + 1);
+        }
+        at += spanned(&file[at..], place.column - column);
+        column = place.column;
         out.push_str(&file[copied..at]);
-        out.push_str(&to.replace('\n', newline(file)));
+        if ending == "\n" || !to.contains('\n') {
+            out.push_str(to);
+        } else {
+            out.push_str(&to.replace('\n', ending));
+        }
         copied = at + spanned(&file[at..], place.length);
     }
     out.push_str(&file[copied..]);
@@ -217,6 +232,23 @@ mod tests {
     use texlocal_latex::search::Query;
 
     use super::*;
+
+    #[test]
+    fn many_matches_on_one_line_keep_utf16_columns_and_the_files_line_endings() {
+        let query = Query::new("🐱", true, false);
+        for ending in ["\n", "\r", "\r\n"] {
+            let file = ["", &"é🐱🐱 ".repeat(4096), "", "🔎🐱"].join(ending);
+            let edits: Replacements = query
+                .places(&lf(file.clone()))
+                .into_iter()
+                .map(|place| (place, "x\ny".into()))
+                .collect();
+            assert_eq!(
+                replaced(&file, &edits),
+                file.replace('🐱', &format!("x{ending}y"))
+            );
+        }
+    }
 
     #[test]
     fn a_replacement_over_lines_keeps_crlf_endings_and_the_places_after_it() {

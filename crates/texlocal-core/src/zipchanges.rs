@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use texlocal_latex::diff::{DiffLine, compare};
+use texlocal_latex::diff::DiffLine;
 use zip::ZipArchive;
 
 use crate::import::{check_unzipped, occupant, unzip, validate, without_top_folder, zip_files};
@@ -14,10 +14,12 @@ use crate::paths::{
     Project, RelPath, fold_case, relative, safe_path, safe_write_path, same_folded,
 };
 use crate::process::MAX_OUTPUT;
-use crate::projects::{MAX_KEPT, Planned, inside, real_path, untrash, walk, write_all};
+use crate::projects::{
+    self, BINARY_PREFIX, MAX_KEPT, Planned, inside, is_binary, real_path, untrash, walk, write_all,
+};
 use crate::settings::read_settings;
 use crate::zipexport::left_out;
-use crate::{CoreError, lf, lossy_string, messages, newline, sys};
+use crate::{CoreError, lf, messages, newline, sys};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -61,23 +63,17 @@ pub(crate) struct Accepted {
     pub trash: Vec<String>,
 }
 
-// A NUL this near a file's start marks it as not text, where Git looks for one too.
-const HEAD: usize = 8000;
-
-fn is_text(bytes: &[u8]) -> bool {
-    !bytes[..bytes.len().min(HEAD)].contains(&0)
-}
-
 /// Whether a path is one the comparison covers: what History keeps of a project and an export holds of it.
 fn covered(project: &Project, rel: &str) -> bool {
     !rel.split('/').any(|name| name.starts_with('.')) && !left_out(project, rel)
 }
 
-/// Takes a file's bytes as they are read, for what the file comes to.
+/// Hash a file once, forking the digest only if a text file needs line endings normalized.
+#[derive(Default)]
 struct Sum {
     size: u64,
     bytes: Sha256,
-    // None once the file has shown itself not to be text.
+    binary: bool,
     text: Option<Sha256>,
     after_cr: bool,
 }
@@ -85,32 +81,25 @@ struct Sum {
 /// What a file comes to: its length, a hash of its bytes, and for text a hash of it with LF line endings.
 struct Summed {
     size: u64,
-    bytes: Vec<u8>,
-    text: Option<Vec<u8>>,
+    bytes: [u8; 32],
+    text: Option<[u8; 32]>,
 }
 
 impl Sum {
-    fn new() -> Self {
-        Self {
-            size: 0,
-            bytes: Sha256::new(),
-            text: Some(Sha256::new()),
-            after_cr: false,
-        }
-    }
-
     fn of(bytes: &[u8]) -> Summed {
-        let mut sum = Self::new();
+        let mut sum = Self::default();
         sum.take(bytes);
         sum.done()
     }
 
     fn take(&mut self, bytes: &[u8]) {
-        self.bytes.update(bytes);
-        let head = HEAD.saturating_sub(usize::try_from(self.size).unwrap_or(HEAD));
-        if bytes[..bytes.len().min(head)].contains(&0) {
-            self.text = None;
+        let head =
+            BINARY_PREFIX.saturating_sub(usize::try_from(self.size).unwrap_or(BINARY_PREFIX));
+        self.binary |= bytes[..bytes.len().min(head)].contains(&0);
+        if !self.binary && self.text.is_none() && bytes.contains(&b'\r') {
+            self.text = Some(self.bytes.clone());
         }
+        self.bytes.update(bytes);
         self.size += bytes.len() as u64;
         let Some(text) = &mut self.text else { return };
         if !self.after_cr && !bytes.contains(&b'\r') {
@@ -129,10 +118,12 @@ impl Sum {
     }
 
     fn done(self) -> Summed {
+        let bytes = self.bytes.finalize().into();
+        let text = (!self.binary).then(|| self.text.map_or(bytes, |text| text.finalize().into()));
         Summed {
             size: self.size,
-            bytes: self.bytes.finalize().to_vec(),
-            text: self.text.map(|text| text.finalize().to_vec()),
+            bytes,
+            text,
         }
     }
 }
@@ -165,7 +156,7 @@ impl Summed {
 /// A zip beside the open project.
 struct Beside {
     zip: ZipArchive<File>,
-    // The zip's files by the path each has in the project, with its path in the zip and its place there.
+    // Sorted by the zip's spelling for a stable digest, with each file's project path and zip index.
     zipped: BTreeMap<String, (String, usize)>,
     // The project's files that are compared.
     files: BTreeMap<String, PathBuf>,
@@ -183,26 +174,27 @@ impl Beside {
         let (mut zip, mut zipped) = zip_files(src)?;
         let main = read_settings(&project.settings).main_file;
         // A project that keeps everything in one folder has that folder in its zip too, where it wraps nothing.
-        if !zipped.iter().any(|(path, _)| same_folded(path, &main)) {
+        if !zipped
+            .iter()
+            .any(|(path, _)| path.starts_with('.') || same_folded(path, &main))
+        {
             without_top_folder(&mut zipped);
         }
-        zipped.retain(|(path, _)| covered(project, path));
+        // A zip kept in the project isn't a file to replace or trash.
+        let own = relative(&project.root, &real_path(src));
+        let included = |rel: &str| {
+            covered(project, rel) && own.as_ref().is_none_or(|own| !same_folded(rel, own))
+        };
+        zipped.retain(|(path, _)| included(path));
         check_unzipped(&mut zip, zipped.iter().map(|&(_, i)| i))?;
         validate(zipped.iter().map(|(path, _)| path.as_str()))?;
-        // A zip kept in the project's folder isn't one of the project's files.
-        let own = relative(&project.root, &real_path(src));
         let mut files = BTreeMap::new();
-        walk(
-            &project.root,
-            &|rel| covered(project, rel) && own.as_deref() != Some(rel),
-            false,
-            &mut |entry| {
-                if !entry.dir {
-                    files.insert(entry.rel.clone(), entry.path.clone());
-                }
-                Ok(true)
-            },
-        )?;
+        walk(&project.root, &included, false, &mut |entry| {
+            if !entry.dir {
+                files.insert(entry.rel.clone(), entry.path.clone());
+            }
+            Ok(true)
+        })?;
         // Where names fold together, a zip's file takes the place of the project's file spelt another way.
         let spelt: HashMap<String, &String> = (files.keys().rev())
             .map(|path| (fold_case(path), path))
@@ -212,7 +204,7 @@ impl Beside {
                 Some(&at) if !files.contains_key(&path) => at.clone(),
                 _ => path.clone(),
             };
-            (at, (path, i))
+            (path, (at, i))
         });
         Ok(Self {
             zipped: zipped.collect(),
@@ -226,8 +218,8 @@ impl Beside {
     /// together, which a later reading gives again only if the zip still holds the same.
     fn read(&mut self, kept: impl Fn(&str) -> bool) -> Result<Unzipped, CoreError> {
         let (mut sums, mut bytes) = (BTreeMap::new(), Vec::new());
-        let mut listed = BTreeMap::new();
-        for (at, (path, i)) in &self.zipped {
+        let mut listing = Vec::new();
+        for (path, (at, i)) in &self.zipped {
             let sum = if kept(at) {
                 let mut file = Vec::new();
                 unzip(&mut self.zip, *i, &mut file)?;
@@ -235,18 +227,14 @@ impl Beside {
                 bytes.push((at.clone(), file));
                 sum
             } else {
-                let mut sum = Sum::new();
+                let mut sum = Sum::default();
                 unzip(&mut self.zip, *i, &mut sum)?;
                 sum.done()
             };
-            listed.insert(path, sum.bytes.clone());
-            sums.insert(at.clone(), sum);
-        }
-        let mut listing = Vec::new();
-        for (path, hash) in listed {
             listing.extend_from_slice(path.as_bytes());
             listing.push(0);
-            listing.extend_from_slice(&hash);
+            listing.extend_from_slice(&sum.bytes);
+            sums.insert(at.clone(), sum);
         }
         Ok(Unzipped {
             sums,
@@ -271,7 +259,7 @@ impl Beside {
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             file => file.map_err(CoreError::at(abs))?,
         };
-        let mut sum = Sum::new();
+        let mut sum = Sum::default();
         io::copy(&mut file, &mut sum).map_err(CoreError::at(abs))?;
         Ok(Some(sum.done()))
     }
@@ -333,10 +321,9 @@ pub(crate) fn diff(
     edited: Option<String>,
 ) -> Result<Vec<DiffLine>, CoreError> {
     let mut beside = Beside::open(project, src)?;
-    let too_large = || CoreError::bad_request(messages::too_large(path));
-    let theirs = match beside.zipped.get(path) {
+    let theirs = match beside.zipped.values().find(|(at, _)| at == path) {
         Some(&(_, i)) if beside.zip.by_index_raw(i)?.size() >= MAX_OUTPUT => {
-            return Err(too_large());
+            return Err(CoreError::bad_request(messages::too_large(path)));
         }
         Some(&(_, i)) => {
             let mut bytes = Vec::new();
@@ -347,24 +334,13 @@ pub(crate) fn diff(
     };
     let ours = match (edited, beside.files.get(path)) {
         (Some(text), Some(_)) => Some(text.into_bytes()),
-        (_, Some(abs)) if fs::metadata(abs).is_ok_and(|meta| meta.len() >= MAX_OUTPUT) => {
-            return Err(too_large());
-        }
-        (_, Some(abs)) => match fs::read(abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            read => Some(read.map_err(CoreError::at(abs))?),
-        },
+        (_, Some(abs)) => projects::read_for_diff(abs)?,
         (_, None) => None,
     };
     if theirs.is_none() && ours.is_none() {
         return Err(CoreError::not_found(messages::no_zip_change(path)));
     }
-    let text = |bytes: Option<Vec<u8>>| match bytes.unwrap_or_default() {
-        bytes if bytes.len() as u64 >= MAX_OUTPUT => Err(too_large()),
-        bytes if !is_text(&bytes) => Err(CoreError::bad_request(messages::not_text(path))),
-        bytes => Ok(lf(lossy_string(bytes))),
-    };
-    Ok(compare(&text(ours)?, &text(theirs)?))
+    projects::diff(path, ours.unwrap_or_default(), theirs.unwrap_or_default())
 }
 
 /// Reads the zip again for the files chosen of it, refusing a zip that no longer holds what `compared` stands for.
@@ -382,27 +358,39 @@ pub(crate) fn accepted(
         let name = src.file_name().unwrap_or_default().to_string_lossy();
         return Err(CoreError::conflict(messages::zip_changed(name)));
     }
-    // History skips files over its limit, both when taking a version and when putting one back.
-    for &path in &chosen {
-        if let Some(abs) = beside.files.get(path)
+    let root = fs::canonicalize(&project.root)?;
+    let mut targets = BTreeSet::from([real_path(src)]);
+    let mut trash = Vec::new();
+    for path in chosen {
+        let ours = beside.files.get(path);
+        let theirs = unzipped.sums.get(path);
+        if theirs.is_none() {
+            if ours.is_none() || same_folded(path, &beside.main) {
+                return Err(CoreError::bad_request(messages::no_zip_change(path)));
+            }
+            trash.push(path.to_owned());
+        }
+        // An open document receives an edit directly and never goes through write().
+        let abs = root.join(path);
+        if !inside(&root, &abs) {
+            return Err(CoreError::bad_request(messages::zip_leads_out(path)));
+        }
+        // Writes follow links, including links in the parent of a new file. A second name
+        // must not overwrite the zip, a private file or another accepted change.
+        let target = real_path(&abs);
+        if relative(&root, &target).is_none_or(|rel| {
+            !covered(project, &rel) || theirs.is_none() && same_folded(&rel, &beside.main)
+        }) || !targets.insert(target)
+        {
+            return Err(CoreError::bad_request(messages::no_zip_change(path)));
+        }
+        // History skips large files both when taking a version and when restoring it.
+        if let Some(abs) = ours
             && (fs::metadata(abs)?.len() > MAX_KEPT
-                || unzipped
-                    .sums
-                    .get(path)
-                    .is_some_and(|file| file.size > MAX_KEPT))
+                || theirs.is_some_and(|file| file.size > MAX_KEPT))
         {
             return Err(CoreError::bad_request(messages::too_large_to_keep(path)));
         }
-    }
-    let mut trash = Vec::new();
-    for &path in chosen
-        .iter()
-        .filter(|&&path| !beside.zipped.contains_key(path))
-    {
-        if !beside.files.contains_key(path) || same_folded(path, &beside.main) {
-            return Err(CoreError::bad_request(messages::no_zip_change(path)));
-        }
-        trash.push(path.to_owned());
     }
     Ok(Accepted {
         write: unzipped.kept,
@@ -412,7 +400,7 @@ pub(crate) fn accepted(
 
 /// The zip's text with the line endings of the project's file, so that endings alone never change one.
 fn with_endings(bytes: Vec<u8>, was: &[u8]) -> Vec<u8> {
-    let (Ok(was), true, true) = (str::from_utf8(was), is_text(was), is_text(&bytes)) else {
+    let (Ok(was), false, false) = (str::from_utf8(was), is_binary(was), is_binary(&bytes)) else {
         return bytes;
     };
     match String::from_utf8(bytes) {
@@ -504,8 +492,9 @@ mod tests {
     fn a_text_comes_to_the_same_whatever_its_line_endings_and_however_it_is_read() {
         let (lf, crlf) = (Sum::of(b"a\nb\n\nc"), Sum::of(b"a\r\nb\r\n\r\nc"));
         assert!(lf.same(&crlf) && lf.bytes != crlf.bytes);
-        let mut split = Sum::new();
-        split.take(b"a\r");
+        let mut split = Sum::default();
+        split.take(b"a");
+        split.take(b"\r");
         split.take(b"\nb\r\n\r");
         split.take(b"\nc");
         let split = split.done();
@@ -518,11 +507,11 @@ mod tests {
     fn a_file_with_a_nul_near_its_start_is_the_same_only_byte_for_byte() {
         let (lf, crlf) = (Sum::of(b"\0a\nb"), Sum::of(b"\0a\r\nb"));
         assert!(lf.binary() && !lf.same(&crlf) && lf.same(&Sum::of(b"\0a\nb")));
-        let mut late = vec![b'a'; HEAD];
+        let mut late = vec![b'a'; BINARY_PREFIX];
         late.push(0);
         assert!(!Sum::of(&late).binary());
-        let mut split = Sum::new();
-        split.take(&late[..HEAD - 1]);
+        let mut split = Sum::default();
+        split.take(&late[..BINARY_PREFIX - 1]);
         split.take(&[0, 0]);
         assert!(split.done().binary());
     }

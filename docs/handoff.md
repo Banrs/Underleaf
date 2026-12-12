@@ -2,7 +2,7 @@
 
 Where the work stands, for the next session to pick up. Delete this file once its list is done.
 
-## State (2026-12-11)
+## State (2026-12-12)
 
 - Roadmap step 1, AI through MCP, is finished (PR 204).
 - PR 205 built the core and MCP parts of much of steps 2 to 8, with tests, on Linux; `docs/roadmap.md` marks each
@@ -30,8 +30,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
   it installs them, since a `latex-lab` newer than LaTeX itself doesn't load, and puts FreeSerif among the Mac's own
   fonts, since XeLaTeX finds a font by name only there. A package a test's build misses fails that job and is added
   to its `TEX_PACKAGES`.
-- Almost none of it has an app part yet, and nothing since step 1 has been seen on screen. Everything that needs the
-  Mac is in `docs/mac-round.md`; leave it there.
+- On macOS the review covered the Blank project name field and Agents settings in hosted windows, the MCP bridge,
+  Pandoc 3.14, TeXpresso and real TeX builds of all 17 templates. Remaining app work is in `docs/mac-round.md`.
 
 ## Not built
 
@@ -41,10 +41,6 @@ Where the work stands, for the next session to pick up. Delete this file once it
   from a Git URL; Git's state published as a section; a PDF of what changed since a Git commit.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
-- The session that built the list above ended while these were being written, with none of them finished or
-  checked. Nothing of them is in this branch. Start each from the roadmap's own sentence.
-- That session was also to say the same in fewer lines across what changed since commit `0ef13c98`, the last such
-  pass. It didn't start, so that pass is still to do, over PRs 204, 205 and 211 and this branch.
 - The signed, notarized download: signing and notarizing need the author's Apple Developer ID and a Mac, and no
   release is published. Of checking for an update the core's part is built; the first-launch notice, the switch in
   Settings and Check for Updates are the app's, and installing an update waits for a signed download and a decision
@@ -64,8 +60,7 @@ Where the work stands, for the next session to pick up. Delete this file once it
   the person's to name. The import test needs a newer Pandoc than the container's 3.1.3.
 - A submission copy reads in what the `import` package's commands bring in, and names a graphic or a package of an
   imported file from the project's folder. Inside an imported file it leaves as written a path a command builds, a
-  file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there; a
-  `\subfile` in a folder of its own is read in as `\input` is, though `subfiles` reads it as `\subimport` does.
+  file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there.
 - The table grid leaves as source a `longtable` with a row ended by `\kill`, or by a head or foot mark without a
   `\\` before it. It doesn't re-pad a table whose rows are indented with different tabs, or have a tab between cells.
 - Git: nothing publishes Git's state; the app asks. For a project inside a larger repository a pull, and the commit
@@ -78,17 +73,15 @@ Where the work stands, for the next session to pick up. Delete this file once it
   the report says so in `listThrough`. To finish it, add the rest from
   `https://latex3.github.io/tagging-project/tagging-status/full` and set `LIST_THROUGH` in `tagging.rs` to `None`.
   The list changes as packages are updated, so the copy ages either way; `LIST_READ` is the day it was read.
-- A tagged build is seen only in the real-TeX job on the Mac: the container's TeX Live 2023 has the LaTeX of
-  2023-11-01, and `tagging=on` needs 2025-06-01. The real-TeX test
+- The container's TeX Live 2023 has LaTeX 2023-11-01, and `tagging=on` needs 2025-06-01. The real-TeX test
   (`a_document_with_tagging_switched_on_builds_a_tagged_pdf`) skips there, printing why, and looks for
   `/StructTreeRoot` in the PDF on a newer LaTeX. The LaTeX release is read from a build's log, so the report names an
   old LaTeX only once the project has been built. Where `latex-lab` is newer than LaTeX itself the tagged build fails
   inside latex-lab's files, and the report doesn't say that updating TeX is the fix.
 - The page count is the one LaTeX writes in the log ("Output written on … (N pages"), so it is known only after a
   build and is dropped by Clean. A page limit counts every page of the PDF, front matter and references included.
-- The word count splits a word at an accent command (`na\"ive` counts as two), counts a `tabular`'s column spec as a
-  word, and counts `\title`'s words though it is above `\begin{document}`. A limit is compared with that count; a
-  journal's own counter may differ by a few words.
+- The word count splits a word at an accent command (`na\"ive` counts as two) and counts `\title`'s words above
+  `\begin{document}`. A journal's own counter may differ by a few words.
 - Turning tagging on writes only `tagging=on`. `lang` and `pdfstandard`, which the LaTeX Project's guidelines set
   beside it, are the author's to add, and the report doesn't ask for them.
 - The check for an update has never asked GitHub: its tests ask a server of their own on the loopback, and the
@@ -100,18 +93,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
   A file reached through a link that leads out of the project is listed, and refused when accepted. Restoring the
   "Before Changes from a Zip" version puts back what was changed or trashed and leaves the files the zip added.
 
-## Where the next session runs
-
-The work above was done in the restricted Linux cloud container: Rust builds and tests, no Mac, no Swift toolchain, no
-screen. Swift changes are checked only by CI's Mac app job (typecheck and build), so app changes there stay small and
-look-free. A new session section needs its case in `ProjectModel.apply`'s switch, or the app doesn't compile. The
-next useful session is on the Mac, working down `docs/mac-round.md` one picture at a time.
-
 ## Working notes
 
 - Two core tests fail in a Linux container running as root, on `main` too: `a_close_or_a_failed_open…` and
-  `a_library_that_cant_be_listed…`. With TeX installed in the container, two MCP bridge tests that expect no TeX
-  fail too (`an_agent_reads_the_open_project_through_the_helper`, `an_agent_on_the_stateless_protocol_reads_it_too`).
+  `a_library_that_cant_be_listed…`.
 - `cargo test -p texlocal-core --no-fail-fast`, or a unit-test failure hides every later test binary.
 - `a_project_made_from_each_template_builds_as_it_is_made` builds all seventeen templates with real TeX, so the TeX
   it runs on needs each template's class and what the class loads.

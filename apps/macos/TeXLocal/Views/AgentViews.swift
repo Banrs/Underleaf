@@ -112,19 +112,22 @@ struct AgentMenuIcon: View {
 
 struct AgentSettings: View {
     @Environment(AppModel.self) private var app
+    @State private var failure: String?
+    @State private var saving = false
 
     var body: some View {
         let grants = app.agents?.grants ?? []
         Form {
             Section {
-                Picker(selection: Binding(get: { app.agents?.access ?? .never }, set: { app.setAgentAccess($0) })) {
+                Picker("Allow Agents to Use TeXLocal", selection: Binding(get: { app.agents?.access ?? .never },
+                    set: { save(SetAgentAccess(access: $0)) })) {
                     Text("Always").tag(AgentAccess.always)
                     Text("While TeXLocal Is Open").tag(AgentAccess.whileOpen)
                     Text("Never").tag(AgentAccess.never)
-                } label: {
-                    Text("Allow Agents to Use TeXLocal")
-                    Text("Agents such as Claude Code and Codex can read, edit and compile your open projects. TeXLocal asks before an agent first uses a project, and keeps a version before an agent’s edits. With Always, an agent can open TeXLocal.")
                 }
+                .disabled(app.agents == nil || saving)
+            } footer: {
+                Text("Agents can read, edit and compile open projects. TeXLocal asks before an agent first uses a project and saves a version before edits. Always lets agents launch TeXLocal.")
             }
             Section {
                 AgentCommand(name: "Claude Code", command: "claude mcp add texlocal -- \(AppModel.agentHelperShell)")
@@ -132,7 +135,7 @@ struct AgentSettings: View {
             } header: {
                 Text("Set Up an Agent")
             } footer: {
-                Text("Run one of these in Terminal, or give another agent this program as an MCP server that runs on your Mac.")
+                Text("Run the command for your agent in Terminal. For other MCP clients, use the quoted path as the server executable.")
             }
             Section("Allowed Agents") {
                 if grants.isEmpty {
@@ -141,9 +144,20 @@ struct AgentSettings: View {
                 ForEach(grants, id: \.self) { grant in
                     LabeledContent(grant.program) { Text(grant.detail) }
                 }
-                Button("Forget All") { app.forgetAgentGrants() }
-                    .disabled(grants.isEmpty)
+                Button("Forget All") { save(ForgetAgentGrants()) }
+                    .disabled(grants.isEmpty || saving)
             }
+        }
+        .alert("Couldn’t Save Agent Access", item: $failure) { _ in } message: { Text($0) }
+    }
+
+    private func save(_ request: some LibraryRequest) {
+        saving = true
+        failure = nil
+        Task {
+            defer { saving = false }
+            do { _ = try await app.core.call(request) }
+            catch { failure = error.localizedDescription }
         }
     }
 }
@@ -158,6 +172,7 @@ private struct AgentCommand: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(command, forType: .string)
             }
+            .accessibilityLabel("Copy \(name) Command")
         } label: {
             Text(name)
             Text(command)

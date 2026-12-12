@@ -56,7 +56,7 @@ final class PDFController: NSObject {
 
     private var visiblePages: ClosedRange<Int>? {
         guard let document = view.document, view.hasShownArea else { return nil }
-        let shown = view.visiblePages.map { document.index(for: $0) }.filter { $0 != NSNotFound }
+        let shown = view.visiblePages.compactMap(document.pageIndex)
         return shown.min().flatMap { first in shown.max().map { first...$0 } }
     }
 
@@ -223,10 +223,13 @@ nonisolated extension PDFDocument {
 
     func page(number: Int) -> PDFPage? { page(ifAt: number - 1) }
 
-    func number(of page: PDFPage) -> Int? {
+    /// PDFKit can still report pages from the previous document during a swap.
+    func pageIndex(_ page: PDFPage) -> Int? {
         let index = index(for: page)
-        return index == NSNotFound ? nil : index + 1
+        return index == NSNotFound ? nil : index
     }
+
+    func number(of page: PDFPage) -> Int? { pageIndex(page).map { $0 + 1 } }
 }
 
 nonisolated extension PDFPage {
