@@ -219,7 +219,7 @@ fn fonts(engine: Engine, scripts: &[Script]) -> Vec<String> {
                 .to_owned(),
         );
         lines.push(format!(
-            "\\IfFontExistsTF{{{FALLBACK_FONT}}}{{\\setmainfont{{{FALLBACK_FONT}}}}}{{}}"
+            "\\IfFontExistsTF{{{FALLBACK_FONT}}}{{\\setmainfont{{{FALLBACK_FONT}}}}}{{%\n  \\IfFontExistsTF{{{FALLBACK_FONT}.otf}}{{\\setmainfont{{{FALLBACK_FONT}.otf}}}}{{}}}}"
         ));
     } else if !scripts.is_empty() {
         lines.push(

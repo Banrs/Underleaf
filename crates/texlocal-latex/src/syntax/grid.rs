@@ -1179,11 +1179,15 @@ fn contained(text: &str, follows: char) -> Result<String, Message> {
             written.extend([u16::from(b'\\'), u]);
             continue;
         }
-        let ended = control_word(&units, at).as_deref() == Some("end") && scanner.i > at + 4;
+        let word = control_word(&units, at);
+        let ended = word.as_deref() == Some("end") && scanner.i > at + 4;
         if scanner.i > length || (is(u, '}') || ended) && !token.closed {
             return Err(messages::table_cell_unbalanced());
         }
-        if top && row_end(&units, at, control_word(&units, at).as_deref()) {
+        if top
+            && (row_end(&units, at, word.as_deref())
+                || matches!(word.as_deref(), Some("cr" | "crcr")))
+        {
             return Err(messages::table_cell_ends_row());
         }
         if top && is(u, '&') {

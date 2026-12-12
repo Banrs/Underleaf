@@ -452,7 +452,7 @@ fn text_set_in_a_cell_is_escaped_or_refused_where_it_would_reach_past_the_cell()
         let refused = Source::call(&mut SourceDocument::new(&table), "SetTableCell", args);
         refused.unwrap_err().id
     };
-    for text in [r"a \\ b", r"36 \\", r"\\[2pt] \hline"] {
+    for text in [r"a \cr b", r"\crcr", r"a \\ b", r"36 \\", r"\\[2pt] \hline"] {
         assert_eq!(refused(text), "table_cell_ends_row", "{text}");
     }
     for text in [

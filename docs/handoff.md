@@ -59,10 +59,9 @@ Where the work stands, for the next session to pick up. Delete this file once it
 - A template's class and packages are offered one at a time as a build misses each `.sty` or `.cls`. The APA
   template also needs `biber` and `biblatex-apa`, which no offer covers: on TinyTeX they are installed with `tlmgr`.
 - An imported document with characters pdfLaTeX lacks compiles with XeLaTeX or LuaLaTeX, and its letters come out
-  where FreeSerif is installed (seen here for Greek, Cyrillic, Hebrew and Arabic). On a Mac that means among the
-  Mac's own fonts for XeLaTeX: the real-TeX job showed it doesn't find TeX Live's copy by name. No font of the Mac's
-  own is tried, as none could be seen here, and a font for Chinese, Japanese or Korean is the person's to name. The
-  import's test through Pandoc ran nowhere here: the container's Pandoc is 3.1.3.
+  where FreeSerif is installed (seen here for Greek, Cyrillic, Hebrew and Arabic). If the engine cannot find the
+  font by name, it tries TeX Live's FreeSerif.otf by filename. A font for Chinese, Japanese or Korean is still
+  the person's to name. The import test needs a newer Pandoc than the container's 3.1.3.
 - A submission copy reads in what the `import` package's commands bring in, and names a graphic or a package of an
   imported file from the project's folder. Inside an imported file it leaves as written a path a command builds, a
   file named to any other command (`\lstinputlisting`, `\includepdf`), and a `\graphicspath` set there; a

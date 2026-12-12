@@ -170,7 +170,7 @@ fn a_main_file_with_characters_pdflatex_lacks_is_written_for_an_engine_that_take
         preamble,
         "\\usepackage{fontspec}\n\
          % Latin Modern lacks some of this text's characters: name a font that has them.\n\
-         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{}"
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}"
     );
     assert_eq!(engine, Engine::Xelatex);
     assert_eq!(lacking, [Script::Greek, Script::Cyrillic, Script::Other]);
@@ -200,7 +200,7 @@ fn a_main_file_with_hebrew_or_arabic_letters_is_written_for_lualatex_with_babel_
          \\babelprovide[import, onchar=ids fonts]{arabic}\n\
          \\babelprovide[import, onchar=ids fonts]{korean}\n\
          % Latin Modern lacks some of this text's characters: name a font that has them.\n\
-         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{}"
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}"
     );
     assert_eq!(engine, Engine::Lualatex);
     assert_eq!(lacking, [Script::Hebrew, Script::Arabic, Script::Hangul]);
