@@ -28,7 +28,9 @@ xcodebuild archive -project $R/apps/macos/TeXLocal.xcodeproj -scheme TeXLocal -c
 rm -rf $D/build
 
 mkdir -p ${APP:h}; ditto $ARCHIVE/Products/Applications/TeXLocal.app $APP
-[[ -x $APP/Contents/Helpers/texpresso && -x $APP/Contents/Helpers/texpresso-xetex ]] || { echo "the archive has no TeXpresso helpers"; exit 1; }
+for helper in texpresso texpresso-xetex texlocal-mcp; do
+  [[ -x $APP/Contents/Helpers/$helper ]] || { echo "the archive is missing $helper"; exit 1; }
+done
 codesign --verify --deep --strict $APP
 codesign -d --entitlements - --xml $APP 2>/dev/null | grep -q get-task-allow && { echo "the app has the get-task-allow entitlement"; exit 1; }
 for code in $APP/Contents/Frameworks/* $APP/Contents/Helpers/* $APP; do
