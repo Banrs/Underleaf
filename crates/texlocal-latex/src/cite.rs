@@ -1,14 +1,14 @@
 //! Citations fetched by DOI or arXiv identifier: where to ask, and the entry laid out for a project's `.bib`. Also the
 //! entries another reference manager's library adds to it.
 
-use std::ops::Range;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::bib::{self, entries, field, fields, raw_fields, references, surnames, year};
+use crate::bib::{self, Record, field, references, surnames, year};
 use crate::lookup::Candidate;
 use crate::percent_encoded;
 use crate::tidy::KeyRename;
@@ -38,7 +38,7 @@ static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// An identifier a paper gives for itself: arXiv's stamp, or a DOI marked as one.
 static OWN_ID: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\barxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})|(?:doi\.org/|\bdoi:?\s*|digital object identifier:?\s*)10\.\d{4,9}/[^\s"<>]+"#).unwrap()
+    Regex::new(r#"(?i)\barxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})|(?:(?:https?://(?:dx\.)?)?doi\.org/|\bdoi:?\s*|digital object identifier:?\s*)10\.\d{4,9}/[^\s"<>]+"#).unwrap()
 });
 /// A title a program left in a PDF's metadata: a file's name or a placeholder.
 static NO_TITLE: LazyLock<Regex> = LazyLock::new(|| {
@@ -148,38 +148,46 @@ const FIRST: [&str; 15] = [
 /// first word, as Google Scholar keys them (`einstein1905does`), or by its own key when `keyed`, with a letter added
 /// while `taken` says the key is used.
 pub fn tidy(source: &str, keyed: bool, taken: impl Fn(&str) -> bool) -> Option<Tidied> {
-    let (entry, body) = entries(source).next()?;
-    let kind = entry[1].to_ascii_lowercase();
-    let mut raw = raw_fields(body);
-    raw.sort_by_key(|(name, _)| {
+    let (key, record) = references(source).next()?;
+    let parsed = record.fields();
+    let key = free(&base(key.as_str(), keyed, &parsed), taken);
+    Some(Tidied {
+        entry: formatted(record, &key),
+        key,
+        doi: doi(&parsed),
+        eprint: field(&parsed, "eprint")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+    })
+}
+
+fn base(original: &str, keyed: bool, fields: &[(String, String)]) -> String {
+    let supplied = ascii_key(original);
+    if keyed && !supplied.is_empty() {
+        return supplied;
+    }
+    let made: String = key_parts(fields).into_iter().flatten().collect();
+    [made, supplied]
+        .into_iter()
+        .find(|key| !key.is_empty())
+        .unwrap_or_else(|| "ref".into())
+}
+
+fn formatted(mut record: Record<'_>, key: &str) -> String {
+    let kind = record.kind.to_ascii_lowercase();
+    record.raw.sort_by_key(|(name, _)| {
         FIRST
             .iter()
             .position(|first| name.eq_ignore_ascii_case(first))
             .unwrap_or(FIRST.len())
     });
-    let parsed = fields(body);
-    let field = |name: &str| field(&parsed, name).map(|value| value.trim().to_owned());
-    let made = key_parts(&parsed).into_iter().flatten().collect::<String>();
-    let mut bases = [made, ascii_key(&entry[2])];
-    if keyed {
-        bases.reverse();
-    }
-    let base = bases
+    let lines: Vec<String> = record
+        .raw
         .into_iter()
-        .find(|base| !base.is_empty())
-        .unwrap_or_else(|| "ref".into());
-    let key = free(&base, taken);
-    let lines: Vec<String> = raw
-        .iter()
-        .map(|(name, at)| format!("  {name} = {}", &body[at.clone()]))
+        .map(|(name, at)| format!("  {name} = {}", &record.source[at]))
         .collect();
-    let entry = format!("@{kind}{{{key},\n{}\n}}\n", lines.join(",\n"));
-    Some(Tidied {
-        key,
-        entry,
-        doi: doi(&parsed),
-        eprint: field("eprint"),
-    })
+    format!("@{kind}{{{key},\n{}\n}}\n", lines.join(",\n"))
 }
 
 /// What a key is made of: the first author's surname, the year, and the title's first word that isn't a small one, each
@@ -263,48 +271,59 @@ impl Work {
 /// The key of an entry in `source` with the same DOI, ignoring case, in its `doi` field or its link, or the same arXiv
 /// identifier, ignoring version.
 pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Option<String> {
-    let bare = |id: &str| {
-        let id = id.trim().to_ascii_lowercase();
-        match id.rsplit_once('v') {
-            Some((bare, version))
-                if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                bare.to_owned()
-            }
-            _ => id,
-        }
-    };
+    fn bare(id: &str) -> &str {
+        let id = id.trim();
+        ARXIV
+            .captures(id)
+            .and_then(|m| m.get(1))
+            .map_or(id, |m| m.as_str())
+    }
+    let eprint = eprint.map(bare).filter(|id| !id.is_empty());
     let doi = doi.map(|doi| doi_in(doi).map_or(doi.trim(), |(doi, _)| doi));
-    entries(source).find_map(|(entry, body)| {
-        let fields = fields(body);
+    references(source).find_map(|(key, record)| {
+        let fields = record.fields();
         let same_doi = doi
             .zip(self::doi(&fields))
             .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
         let same_eprint = eprint
             .zip(field(&fields, "eprint"))
-            .is_some_and(|(a, b)| bare(a) == bare(b));
-        (same_doi || same_eprint).then(|| entry[2].to_owned())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(bare(b)));
+        (same_doi || same_eprint).then(|| key.as_str().to_owned())
     })
 }
 
 /// The key of an entry in `source` that is the same work as the first entry of `fetched`, for one that has no
 /// identifier to find it by.
 pub fn find_work(source: &str, fetched: &str) -> Option<String> {
-    let (_, body) = entries(fetched).next()?;
-    let work = Work::of(&fields(body));
-    let same = |body: &str| Work::of(&fields(body)).same(&work);
-    references(source).find_map(|(entry, body)| same(body).then(|| entry[2].to_owned()))
+    let (_, record) = references(fetched).next()?;
+    let work = Work::of(&record.fields());
+    references(source).find_map(|(key, record)| {
+        Work::of(&record.fields())
+            .same(&work)
+            .then(|| key.as_str().to_owned())
+    })
 }
 
 /// The key of an entry in `source` for a reference found by words: one with its DOI, else one with the same title
 /// and year.
 pub fn entry_for(source: &str, found: &Candidate) -> Option<String> {
+    let doi = doi_in(&found.id).map(|(id, _)| id.to_ascii_lowercase());
     let title = work_title(&found.title);
-    let titled = Some((title, found.year)).filter(|(title, _)| !title.is_empty());
-    let same = |body: &str| titled.is_some() && Work::of(&fields(body)).titled == titled;
-    let titled =
-        || entries(source).find_map(|(entry, body)| same(body).then(|| entry[2].to_owned()));
-    find_entry(source, Some(&found.id), None).or_else(titled)
+    let mut by_title = None;
+    for (key, record) in references(source) {
+        let work = Work::of(&record.fields());
+        if let (Some(id), Some(ours)) = (&doi, &work.doi) {
+            if id == ours {
+                return Some(key.as_str().to_owned());
+            }
+        } else if let Some((name, year)) = work.titled
+            && name == title
+            && year == found.year
+        {
+            by_title.get_or_insert(key.as_str());
+        }
+    }
+    by_title.map(str::to_owned)
 }
 
 /// EndNote's records, which Pandoc writes without a key.
@@ -316,18 +335,14 @@ static KEYLESS: LazyLock<Regex> =
 pub fn converted(bibtex: &str, biblatex: &str) -> String {
     let bibtex = KEYLESS.replace_all(bibtex, "${1}ref,");
     let biblatex = KEYLESS.replace_all(biblatex, "${1}ref,");
-    let is_doi = |(name, _): &&(&str, Range<usize>)| name.eq_ignore_ascii_case("doi");
     let (mut with, mut copied) = (String::new(), 0);
-    for ((entry, body), (_, other)) in entries(&bibtex).zip(entries(&biblatex)) {
-        let (fields, others) = (raw_fields(body), raw_fields(other));
-        let doi = others.iter().find(is_doi);
-        if let (Some((_, doi)), Some((_, last)), None) =
-            (doi, fields.last(), fields.iter().find(is_doi))
+    for ((_, entry), (_, other)) in references(&bibtex).zip(references(&biblatex)) {
+        if let (Some(at), Some((_, last)), None) =
+            (other.value("doi"), entry.raw.last(), entry.value("doi"))
         {
-            let after = entry.get_match().end() + last.end;
-            with.push_str(&bibtex[copied..after]);
-            with.push_str(&format!(",\n  doi = {}", &other[doi.clone()]));
-            copied = after;
+            with.push_str(&bibtex[copied..last.end]);
+            with.push_str(&format!(",\n  doi = {}", &biblatex[at]));
+            copied = last.end;
         }
     }
     with.push_str(&bibtex[copied..]);
@@ -368,28 +383,41 @@ pub fn library(
     bibliographies: &[&str],
     taken: impl Fn(&str) -> bool,
 ) -> Result<Library, String> {
-    let mut had: Vec<(String, Work)> = (bibliographies.iter())
+    let mut had: Vec<(String, Work)> = bibliographies
+        .iter()
         .flat_map(|bib| {
-            references(bib).map(|(entry, body)| (entry[2].to_owned(), Work::of(&fields(body))))
+            references(bib)
+                .map(|(key, record)| (key.as_str().to_owned(), Work::of(&record.fields())))
         })
         .collect();
     let defined = strings(source);
-    let had_strings: Vec<MacroDef> = bibliographies.iter().flat_map(|bib| strings(bib)).collect();
-    let (mut library, mut entries, mut used) = (Library::default(), Vec::new(), Vec::new());
-    for (entry, body) in references(source) {
-        let (key, work) = (&entry[2], Work::of(&fields(body)));
+    let (mut used, mut reserved) = (HashSet::new(), HashSet::new());
+    let mut assigned = HashMap::new();
+    let mut library = Library::default();
+    let mut entries = Vec::new();
+    for (at, record) in references(source) {
+        let key = at.as_str();
+        let fields = record.fields();
+        let work = Work::of(&fields);
         if let Some((had, _)) = had.iter().find(|(_, other)| other.same(&work)) {
+            assigned.entry(key).or_insert_with(|| had.clone());
             library.skipped.push(Skipped {
                 key: key.to_owned(),
                 in_bibliography: had.clone(),
             });
             continue;
         }
-        let added = &library.added;
-        let added_as = |key: &str| added.iter().any(|added| added.eq_ignore_ascii_case(key));
-        let taken = |key: &str| taken(key) || added_as(key);
-        let start = entry.get_match().start();
-        let text = &source[start..entry.get_match().end() + bib::end(body)];
+        if !defined.is_empty() {
+            let mut names = macros(&record);
+            while let Some(name) = names.pop() {
+                if let Some(def) = defined.iter().find(|def| def.name == name)
+                    && used.insert(name)
+                {
+                    names.extend(macros(&def.record));
+                }
+            }
+        }
+        let taken = |key: &str| taken(key) || reserved.contains(&key.to_ascii_lowercase());
         let (added, text) = if keyed && ascii_key(key) == key {
             let added = free(key, taken);
             if added != key {
@@ -398,39 +426,41 @@ pub fn library(
                     to: added.clone(),
                 });
             }
-            let at = entry.get(2).expect("an entry has a key").range();
-            let text = format!(
-                "{}{added}{}\n",
-                &source[start..at.start],
-                &text[at.end - start..]
-            );
+            let before = &source[record.span.start..at.start()];
+            let after = &source[at.end()..record.span.end];
+            let text = format!("{before}{added}{after}\n");
             (added, text)
         } else {
-            let Some(tidied) = tidy(text, false, taken) else {
-                continue;
-            };
-            (tidied.key, tidied.entry)
+            let added = free(&base(key, false, &fields), taken);
+            let text = formatted(record, &added);
+            (added, text)
         };
-        let mut bodies = vec![body];
-        while let Some(body) = bodies.pop() {
-            for name in macros(body) {
-                let def = defined.iter().find(|def| def.name == name);
-                if let Some(def) = def.filter(|def| !used.contains(def)) {
-                    used.push(def);
-                    bodies.push(def.body);
-                }
-            }
-        }
+        reserved.insert(added.to_ascii_lowercase());
+        assigned.entry(key).or_insert_with(|| added.clone());
         had.push((added.clone(), work));
         library.added.push(added);
         entries.push(text);
     }
+    // A parent can follow its child and may have been skipped in favour of an existing entry.
+    for entry in &mut entries {
+        let crossref = references(entry)
+            .next()
+            .and_then(|(_, record)| record.crossref());
+        if let Some(at) = crossref
+            && let Some(key) = assigned.get(&entry[at.clone()])
+        {
+            entry.replace_range(at, key);
+        }
+    }
     let mut needed = String::new();
-    for def in defined.iter().filter(|def| used.contains(def)) {
-        match had_strings.iter().find(|had| had.name == def.name) {
-            Some(had) if had.value != def.value => return Err(def.name.clone()),
-            Some(_) => {}
-            None => needed.push_str(&format!("{}\n", def.text)),
+    if !used.is_empty() {
+        let had_strings: Vec<_> = bibliographies.iter().flat_map(|bib| strings(bib)).collect();
+        for def in defined.iter().filter(|def| used.contains(&def.name)) {
+            match had_strings.iter().find(|had| had.name == def.name) {
+                Some(had) if had.value != def.value => return Err(def.name.clone()),
+                Some(_) => {}
+                None => needed.push_str(&format!("{}\n", &source[def.record.span.clone()])),
+            }
         }
     }
     if !needed.is_empty() {
@@ -440,42 +470,40 @@ pub fn library(
     Ok(library)
 }
 
-/// A `@string` definition: its name in lower case, its value, its body and the whole of it as written.
-#[derive(PartialEq)]
 struct MacroDef<'a> {
     name: String,
     value: String,
-    body: &'a str,
-    text: &'a str,
+    record: Record<'a>,
 }
 
-static STRING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)@string\s*[{(]").unwrap());
 static MACRO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r##"^[A-Za-z_][^\s"#%'(),={}]*$"##).unwrap());
 
-/// The `@string` definitions of a `.bib`.
 fn strings(source: &str) -> Vec<MacroDef<'_>> {
-    let defs = STRING.find_iter(source).filter_map(|at| {
-        let rest = &source[at.end()..];
-        let body = &rest[..bib::end(rest)];
-        let (name, value) = fields(body).into_iter().next()?;
-        let text = &source[at.start()..at.end() + body.len()];
-        Some(MacroDef {
-            name,
-            value,
-            body,
-            text,
+    bib::records(source)
+        .filter_map(|(_, record)| {
+            if !record.kind.eq_ignore_ascii_case("string") {
+                return None;
+            }
+            let (name, value) = record.fields().into_iter().next()?;
+            Some(MacroDef {
+                name,
+                value,
+                record,
+            })
         })
-    });
-    defs.collect()
+        .collect()
 }
 
 /// The `@string` names a body's fields use, in lower case.
-fn macros(body: &str) -> Vec<String> {
-    let values = raw_fields(body).into_iter().map(|(_, value)| &body[value]);
-    let parts = values.flat_map(|value| value.split('#').map(str::trim));
-    let names = parts.filter(|part| MACRO.is_match(part));
-    names.map(str::to_ascii_lowercase).collect()
+fn macros(record: &Record<'_>) -> Vec<String> {
+    record
+        .raw
+        .iter()
+        .flat_map(|(_, value)| bib::atoms(&record.source[value.clone()]))
+        .filter(|part| MACRO.is_match(part))
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 const STOP_WORDS: [&str; 15] = [
@@ -529,12 +557,14 @@ fn word(text: &str, any_script: bool) -> String {
                 "oe" | "OE" => "oe",
                 _ => "",
             });
-        } else {
+        } else if c.is_ascii_alphanumeric() {
+            word.push(c.to_ascii_lowercase());
+        } else if !c.is_ascii() {
             let folded = fold(c);
             if any_script && folded.is_empty() && c.is_alphanumeric() {
                 word.extend(c.to_lowercase());
             } else {
-                word.push_str(&folded);
+                word.push_str(folded);
             }
         }
     }
@@ -547,11 +577,8 @@ fn ascii_key(key: &str) -> String {
         .collect()
 }
 
-fn fold(c: char) -> String {
-    if c.is_ascii_alphanumeric() {
-        return c.to_ascii_lowercase().to_string();
-    }
-    let folded = match c.to_lowercase().next().unwrap_or(c) {
+fn fold(c: char) -> &'static str {
+    match c.to_lowercase().next().unwrap_or(c) {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
         'ç' | 'ć' | 'č' => "c",
         'ď' | 'đ' => "d",
@@ -571,8 +598,7 @@ fn fold(c: char) -> String {
         'æ' => "ae",
         'œ' => "oe",
         _ => "",
-    };
-    folded.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -717,6 +743,11 @@ mod tests {
             Some("old")
         );
         assert_eq!(find_entry(bib, Some("10.1/x"), Some("1111.11111")), None);
+        assert_eq!(
+            find_entry(bib, None, Some("arXiv:1706.03762v4")).as_deref(),
+            Some("other")
+        );
+        assert_eq!(find_entry("@misc{k, eprint={}}", None, Some("")), None);
         let linked = "@misc{gw, url = {https://doi.org/10.1103/PhysRevLett.116.061102}}";
         assert_eq!(
             find_entry(linked, Some("10.1103/physrevlett.116.061102"), None).as_deref(),
@@ -780,6 +811,9 @@ mod tests {
         assert_eq!(entry_for(bib, &attention).as_deref(), Some("vaswani"));
         let later = found("10.1000/1", "Attention Is All You Need", Some(2018));
         assert_eq!(entry_for(bib, &later), None);
+        let other =
+            "@article{other, title={Attention Is All You Need}, year={2017}, doi={10.1000/2}}";
+        assert_eq!(entry_for(other, &attention), None);
     }
 
     const PREPRINT: &str = "Provided proper attribution is provided, Google hereby grants permission to\n\
@@ -807,6 +841,10 @@ mod tests {
         assert_eq!(
             id(elsevier, "1-s2.0-S0092867420302294-main.pdf").as_deref(),
             Some("10.1016/j.cell.2020.02.052")
+        );
+        assert_eq!(
+            id("https://doi.org/10.1000/x?ref=pdf#page", "a.pdf").as_deref(),
+            Some("10.1000/x")
         );
         let cover =
             "Downloaded from the repository\n\u{c}The DOI Handbook, doi:10.1000/182.\n\u{c}";
@@ -964,5 +1002,39 @@ mod tests {
         assert_eq!(added("@string{jgr = {JGR}}").unwrap_err(), "jgr");
         let skipped = "@article{mine, title = {A}}";
         assert_eq!(added(skipped).unwrap().entries, "");
+    }
+
+    #[test]
+    fn a_reference_inside_a_comment_or_a_field_is_not_an_entry() {
+        let bib = "@comment{discard, @book{old, title={Old}}}\n\
+                   @string{book = {A Book}}\n\
+                   @misc{new, title={Example @book{fake, title={X}}}, note={See #book# here}}";
+        let imported = library(bib, true, &[], |_| false).unwrap();
+        assert_eq!(imported.added, ["new"]);
+        assert_eq!(
+            imported.entries,
+            format!("{}\n", bib.lines().last().unwrap())
+        );
+        assert_eq!(tidy(bib, true, |_| false).unwrap().key, "new");
+        assert!(find_work(bib, "@book{x, title={Old}}").is_none());
+    }
+
+    #[test]
+    fn imported_crossrefs_follow_renamed_and_skipped_parents() {
+        let existing = "@book{old, title={First}}";
+        let bib = "@inbook{a, title={See crossref={taken}}, crossref={taken}}\n\
+                   @inbook{b, title={B}, CROSSREF = \" same \"}\n\
+                   @book{same, title={First}}\n\
+                   @book{taken, title={Second}}";
+        let imported = library(bib, true, &[existing], |key| key == "taken").unwrap();
+        assert_eq!(
+            imported.entries,
+            "@inbook{a, title={See crossref={taken}}, crossref={takena}}\n\n\
+                @inbook{b, title={B}, CROSSREF = \" old \"}\n\n\
+                @book{takena, title={Second}}\n"
+        );
+        let rekeyed = library(bib, false, &[existing], |_| false).unwrap();
+        assert!(rekeyed.entries.contains("crossref = {second}"));
+        assert!(rekeyed.entries.contains("CROSSREF = \" old \""));
     }
 }

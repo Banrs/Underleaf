@@ -188,7 +188,7 @@ async fn a_document_with_characters_pdflatex_lacks_becomes_a_project_on_an_engin
 
     let imported = import("Plain.md", "Café “quoted” – naïve.\n").await;
     assert!(notes(&imported).is_empty());
-    assert!(settings("Plain")["engine"].is_null());
+    assert_eq!(settings("Plain")["engine"], "pdflatex");
 
     let imported = import("Greek.md", "Ελληνικά and Привет.\n").await;
     assert_eq!(
@@ -215,6 +215,12 @@ async fn a_document_with_characters_pdflatex_lacks_becomes_a_project_on_an_engin
 #[tokio::test]
 async fn what_isnt_a_document_pandoc_reads_is_refused() {
     let library = Library::new();
+    assert_eq!(
+        library
+            .refuse("ImportDocument", json!({ "path": "relative.md" }))
+            .await,
+        ErrorKind::Invalid
+    );
     let file = |name: &str| {
         let path = library.path(name);
         fs::write(&path, "text").unwrap();

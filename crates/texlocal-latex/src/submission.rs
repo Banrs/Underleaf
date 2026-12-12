@@ -8,20 +8,24 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::facts::{INPUTS, Input, joined, listed};
+use crate::facts::{Input, bibliography, joined, listed};
 use crate::message::Message;
 use crate::messages;
 use crate::project::INPUT_DEPTH;
 use crate::syntax::headings::LEVELS;
-use crate::syntax::scan::{Scanner, Visit, braced, environment_name, tex_space};
-use crate::syntax::{Text, is, letter};
+use crate::syntax::scan::{Group, Scanner, Visit, braced, environment_name, tex_space};
+use crate::syntax::{Text, command_name_ends, is};
 use crate::utf16;
 
-/// The extensions pdfLaTeX's `graphicx` tries, in its order, for a graphic named without one.
-const GRAPHICS: [&str; 8] = ["pdf", "png", "jpg", "mps", "jpeg", "jbig2", "jb2", "eps"];
+/// The name as given, then the extensions pdfLaTeX's `graphicx` tries, in order.
+const GRAPHICS: &[&str] = &[
+    "", ".pdf", ".png", ".jpg", ".mps", ".jpeg", ".jbig2", ".jb2", ".eps",
+];
 
 static ACKNOWLEDGEMENTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(acknowledge?ments?|acks?)\s*$").unwrap());
+static ANONYMOUS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^anonymous(?:\s+author(?:s|\(s\))?)?$").unwrap());
 static PDF_AUTHOR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"pdfauthor\s*=\s*(\{[^{}]*\}|[^,\]}]*)").unwrap());
 static HOME: LazyLock<Regex> = LazyLock::new(|| {
@@ -86,24 +90,28 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
         within: &[String],
     ) -> String {
         let text = Text::new(source);
-        let mut found = Inputs::new(&text);
+        let mut found = Inputs {
+            text: &text,
+            inputs: Vec::new(),
+            named: Vec::new(),
+            only: None,
+            body: None,
+        };
         Scanner::default().run(&text.units, text.units.len(), &[], &mut found);
         if reading.len() == 1 {
             self.only = found.only;
         }
-        let span = (found.body.filter(|_| body)).unwrap_or(0..text.units.len());
+        let span = found.body.filter(|_| body).unwrap_or(0..text.units.len());
         let mut changes = Vec::new();
-        let inputs = found.inputs.iter();
-        for (command, input, range) in inputs.filter(|(.., range)| span.contains(&range.start)) {
-            let rest = &text.units[range.end..];
-            let after = rest.iter().find(|&&u| !tex_space(u));
-            let tail = if after.is_none_or(|&u| is(u, '\n')) {
-                ""
-            } else {
-                "\n"
-            };
-            if let Some(read_in) = self.read_in(command, input, reading, within) {
-                changes.push((range.clone(), read_in + tail));
+        for (command, input, range) in found.inputs {
+            if span.contains(&range.start)
+                && let Some(mut content) = self.read_in(&command, &input, reading, within)
+            {
+                let after = text.units[range.end..].iter().find(|&&u| !tex_space(u));
+                if after.is_some_and(|&u| !is(u, '\n')) {
+                    content.push('\n');
+                }
+                changes.push((range, content));
             }
         }
         let named = found.named.into_iter();
@@ -142,15 +150,14 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
         if include && only.is_some_and(|only| !only.contains(&name)) {
             return Some("\\clearpage".to_owned());
         }
-        let mut source = None;
-        let found = input.resolve(within, |rel| {
-            source = (self.read)(rel);
-            source.as_ref().map(|_| rel.to_owned())
-        });
-        let readable = |((rel, _), _): &((String, Vec<String>), String)| {
-            !reading.contains(rel) && reading.len() < INPUT_DEPTH
+        let read = |rel: &str| {
+            let rel = crate::segments(rel)?.join("/");
+            (self.read)(&rel).map(|source| (rel, source))
         };
-        let Some(((rel, folders), source)) = found.zip(source).filter(readable) else {
+        let Some(((rel, source), folders)) = input
+            .resolve(within, read)
+            .filter(|((rel, _), _)| reading.len() < INPUT_DEPTH && !reading.contains(rel))
+        else {
             self.left.push(name);
             return None;
         };
@@ -174,29 +181,31 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
     /// read from, or none when the name is right as it is written. TeX tries each name the file may have in turn,
     /// in the folders the imports read from, the nearest first, then in the project's.
     fn moved(&self, name: &str, graphic: bool, within: &[String]) -> Option<String> {
-        if name.contains(['\\', '#']) {
+        if within.is_empty() || name.contains(['\\', '#']) {
             return None;
         }
-        let names = match graphic {
-            true => graphic_names(name),
-            false => vec![format!("{name}.sty")],
-        };
+        let extensions = if graphic { GRAPHICS } else { &[".sty"] };
         let folders = within.iter().map(String::as_str).chain([""]);
-        let has = |name: &String| {
-            let mut folders = folders.clone();
-            folders.find(|folder| (self.found)(&joined(folder, name)).is_some())
-        };
-        let folder = names.iter().find_map(has)?;
+        let (folder, _) = asset(name, extensions, folders, &self.found)?;
         let path = joined(folder, name);
         let path = crate::segments(&path)?.join("/");
         (!folder.is_empty() && path != name).then_some(path)
     }
 }
 
-/// The names a graphic's file may have, the name as written first, then with each extension pdfLaTeX tries.
-fn graphic_names(graphic: &str) -> Vec<String> {
-    let extended = GRAPHICS.map(|extension| format!("{graphic}.{extension}"));
-    [graphic.to_owned()].into_iter().chain(extended).collect()
+/// TeX tries each extension in all search folders before moving on to the next.
+fn asset<'a>(
+    name: &str,
+    extensions: &[&str],
+    folders: impl Iterator<Item = &'a str> + Clone,
+    found: &dyn Fn(&str) -> Option<String>,
+) -> Option<(&'a str, String)> {
+    extensions.iter().find_map(|extension| {
+        let file = format!("{name}{extension}");
+        folders
+            .clone()
+            .find_map(|folder| found(&joined(folder, &file)).map(|path| (folder, path)))
+    })
 }
 
 struct Inputs<'a> {
@@ -205,31 +214,28 @@ struct Inputs<'a> {
     // Where each graphic and each package is named, and whether it is a graphic.
     named: Vec<(Range<usize>, bool)>,
     only: Option<Vec<String>>,
-    begun: Option<usize>,
     body: Option<Range<usize>>,
 }
 
-impl<'a> Inputs<'a> {
-    fn new(text: &'a Text) -> Self {
-        Self {
-            text,
-            inputs: Vec::new(),
-            named: Vec::new(),
-            only: None,
-            begun: None,
-            body: None,
+impl Visit for Inputs<'_> {
+    fn closed(&mut self, group: &Group, close: Range<usize>) {
+        if self.body.is_none()
+            && group.environment() == Some("document")
+            && let Some((_, start)) =
+                environment_name(&self.text.units, group.open + r"\begin".len())
+        {
+            self.body = Some(start..close.start);
         }
     }
-}
 
-impl Visit for Inputs<'_> {
     fn command(&mut self, name: &str, start: usize, name_end: usize) {
+        if self.body.is_some() {
+            return;
+        }
         let units = &self.text.units;
         match name {
-            _ if INPUTS.contains(&name) => {
-                if let Some((input, end)) = Input::read(self.text, name, name_end) {
-                    self.inputs.push((name.to_owned(), input, start..end));
-                }
+            _ if let Some((input, end)) = Input::read(self.text, name, name_end) => {
+                self.inputs.push((name.to_owned(), input, start..end));
             }
             "includegraphics" | "usepackage" | "RequirePackage" => {
                 let graphic = name == "includegraphics";
@@ -241,37 +247,9 @@ impl Visit for Inputs<'_> {
                 let names: Vec<String> = names.map(|at| utf16::lossy(&units[at])).collect();
                 self.only = (!names.iter().any(|name| name.contains(['\\', '#']))).then_some(names);
             }
-            "begin" | "end" => {
-                let Some((environment, after)) = environment_name(units, name_end) else {
-                    return;
-                };
-                if utf16::lossy(environment).trim() != "document" {
-                    return;
-                }
-                match (name, self.begun) {
-                    ("begin", None) => self.begun = Some(after),
-                    ("end", Some(begun)) if self.body.is_none() => self.body = Some(begun..start),
-                    _ => {}
-                }
-            }
             _ => {}
         }
     }
-}
-
-#[derive(Default)]
-struct Comments(Vec<Range<usize>>);
-
-impl Visit for Comments {
-    fn comment(&mut self, from: usize, to: usize) {
-        self.0.push(from..to);
-    }
-}
-
-fn comments(text: &Text) -> Vec<Range<usize>> {
-    let mut comments = Comments::default();
-    Scanner::default().run(&text.units, text.units.len(), &[], &mut comments);
-    comments.0
 }
 
 /// The text without its comments, as the scanner finds them: not `\%`, nor in verbatim. A line that is only a comment
@@ -281,29 +259,22 @@ pub fn without_comments(source: &str) -> String {
     let text = Text::new(source);
     let units = &text.units;
     let (mut kept, mut at) = (String::new(), 0);
-    for comment in comments(&text) {
-        let line = text.around(comment.start);
-        let before = &units[line.start..comment.start];
+    for comment in crate::syntax::comments::starts(units) {
+        let line = text.around(comment);
+        let before = &units[line.start..comment];
         let code = before.len() - before.iter().rev().take_while(|&&u| tex_space(u)).count();
         let (cut, resume) = if code == 0 {
             (line.start, line.next)
         } else if code < before.len() || command_name_ends(&before[..code]) {
             (line.start + code, line.end)
         } else {
-            (comment.start + 1, line.end)
+            (comment + 1, line.end)
         };
         kept.push_str(&utf16::lossy(&units[at..cut]));
         at = resume;
     }
     kept.push_str(&utf16::lossy(&units[at..]));
     kept
-}
-
-fn command_name_ends(code: &[u16]) -> bool {
-    let letters = code.iter().rev().take_while(|&&u| letter(u)).count();
-    let rest = &code[..code.len() - letters];
-    let slashes = rest.iter().rev().take_while(|&&u| is(u, '\\')).count();
-    letters > 0 && slashes % 2 == 1
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -322,13 +293,13 @@ pub fn anonymity(source: &str) -> Vec<Finding> {
     let mut found = Giveaways {
         text: &text,
         found: Vec::new(),
+        comments: Vec::new(),
     };
     Scanner::default().run(&text.units, text.units.len(), &[], &mut found);
-    let mut findings: Vec<Finding> = (found.found.into_iter())
-        .map(|(at, message)| finding(text.line_index(at as u32), message))
-        .collect();
-    let mut code = text.units.clone();
-    for comment in comments(&text) {
+    let mut findings = found.found;
+    let comments = found.comments;
+    let mut code = text.units;
+    for comment in comments {
         code[comment].fill(u16::from(b' '));
     }
     findings.extend(written_out(&utf16::lossy(&code)));
@@ -346,10 +317,9 @@ pub fn anonymity_as_is(source: &str) -> Vec<Finding> {
 /// The authors in the PDF's properties and a home folder's name, on each line that has one.
 fn written_out(text: &str) -> impl Iterator<Item = Finding> {
     text.lines().enumerate().flat_map(|(index, line)| {
-        let author = PDF_AUTHOR
+        let named = PDF_AUTHOR
             .captures_iter(line)
-            .map(|found| found[1].to_owned());
-        let named = author.filter(|value| !value.trim_matches(['{', '}', ' ']).is_empty());
+            .filter(|found| !found[1].trim_matches(['{', '}', ' ', '\t']).is_empty());
         let named = named.map(|_| messages::pdf_author());
         let homes = HOME
             .find_iter(line)
@@ -370,10 +340,15 @@ fn finding(index: usize, message: Message) -> Finding {
 
 struct Giveaways<'a> {
     text: &'a Text,
-    found: Vec<(usize, Message)>,
+    found: Vec<Finding>,
+    comments: Vec<Range<usize>>,
 }
 
 impl Visit for Giveaways<'_> {
+    fn comment(&mut self, from: usize, to: usize) {
+        self.comments.push(from..to);
+    }
+
     fn command(&mut self, name: &str, start: usize, name_end: usize) {
         let units = &self.text.units;
         let argument = || {
@@ -384,7 +359,7 @@ impl Visit for Giveaways<'_> {
         let given = || argument().is_some_and(|text| !text.is_empty());
         let message = match name {
             "author" => argument()
-                .filter(|author| !author.is_empty() && !author.to_lowercase().contains("anonym"))
+                .filter(|author| !author.is_empty() && !ANONYMOUS.is_match(author))
                 .map(|_| messages::authors_named()),
             "thanks" => given().then(messages::thanks_note),
             "affiliation" | "affil" | "address" | "email" | "institute" | "institution"
@@ -398,7 +373,10 @@ impl Visit for Giveaways<'_> {
                 .map(|_| messages::acknowledgements()),
             _ => None,
         };
-        self.found.extend(message.map(|message| (start, message)));
+        if let Some(message) = message {
+            self.found
+                .push(finding(self.text.line_index(start as u32), message));
+        }
     }
 }
 
@@ -409,48 +387,46 @@ pub fn used_files(source: &str, found: impl Fn(&str) -> Option<String>) -> Vec<S
     let text = Text::new(source);
     let mut uses = Uses {
         text: &text,
+        found: &found,
+        ended: false,
         graphics: Vec::new(),
-        folders: vec![String::new()],
+        folders: Vec::new(),
         named: Vec::new(),
     };
     Scanner::default().run(&text.units, text.units.len(), &[], &mut uses);
-    let Uses {
-        graphics,
-        folders,
-        mut named,
-        ..
-    } = uses;
-    for graphic in graphics {
-        let names = graphic_names(&graphic);
-        let candidates = folders
-            .iter()
-            .flat_map(|folder| names.iter().map(|name| joined(folder, name)));
-        named.push(candidates.collect());
-    }
-    let mut files: Vec<String> = Vec::new();
-    for candidates in named {
-        let file = candidates.iter().find_map(|candidate| found(candidate));
-        if let Some(file) = file.filter(|file| !files.contains(file)) {
-            files.push(file);
-        }
-    }
-    files
+    let mut seen = std::collections::HashSet::new();
+    uses.named
+        .into_iter()
+        .chain(uses.graphics)
+        .filter(|file| seen.insert(file.clone()))
+        .collect()
 }
 
 struct Uses<'a> {
     text: &'a Text,
+    found: &'a dyn Fn(&str) -> Option<String>,
+    ended: bool,
     graphics: Vec<String>,
     folders: Vec<String>,
-    // For each file named, the paths it may be, first first.
-    named: Vec<Vec<String>>,
+    named: Vec<String>,
 }
 
 impl Visit for Uses<'_> {
+    fn closed(&mut self, group: &Group, _: Range<usize>) {
+        self.ended |= group.environment() == Some("document");
+    }
+
     fn command(&mut self, command: &str, _: usize, name_end: usize) {
+        if self.ended {
+            return;
+        }
         let list = match command {
             "bibliography" | "usepackage" | "RequirePackage" => true,
-            "includegraphics" | "graphicspath" | "addbibresource" | "bibliographystyle"
-            | "documentclass" => false,
+            "graphicspath" => {
+                self.folders.clear();
+                false
+            }
+            "includegraphics" | "addbibresource" | "bibliographystyle" | "documentclass" => false,
             _ => return,
         };
         let units = &self.text.units;
@@ -459,7 +435,11 @@ impl Visit for Uses<'_> {
         for name in names.filter(|name| !name.contains(['\\', '#'])) {
             let named = match command {
                 "includegraphics" => {
-                    self.graphics.push(name);
+                    let folders = [""]
+                        .into_iter()
+                        .chain(self.folders.iter().map(String::as_str));
+                    let graphic = asset(&name, GRAPHICS, folders, self.found);
+                    self.graphics.extend(graphic.map(|(_, path)| path));
                     continue;
                 }
                 "graphicspath" => {
@@ -468,13 +448,13 @@ impl Visit for Uses<'_> {
                     self.folders.extend(folders.map(str::to_owned));
                     continue;
                 }
-                "bibliography" => vec![format!("{name}.bib"), name],
-                "addbibresource" => vec![name],
-                "bibliographystyle" => vec![format!("{name}.bst")],
-                "documentclass" => vec![format!("{name}.cls")],
-                _ => vec![format!("{name}.sty")],
+                "bibliography" => (self.found)(&bibliography(name)),
+                "addbibresource" => (self.found)(&name),
+                "bibliographystyle" => (self.found)(&format!("{name}.bst")),
+                "documentclass" => (self.found)(&format!("{name}.cls")),
+                _ => (self.found)(&format!("{name}.sty")),
             };
-            self.named.push(named);
+            self.named.extend(named);
         }
     }
 }

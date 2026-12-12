@@ -5,103 +5,127 @@ use regex::Regex;
 
 use crate::syntax::headings::{SPACES, plain_title};
 
-static BIB_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"@([0-9A-Za-z_]+)\s*[{(]\s*([^,\s]+)\s*,").unwrap());
+// A directive has no citation key. Read its whole body as well, so an example entry
+// inside @comment or a field can't start a new record.
+static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i:@(comment|string|preamble))\s*[{(]|@([0-9A-Za-z_]+)\s*[{(]\s*([^,\s{}]+)\s*,")
+        .unwrap()
+});
 
-pub(crate) fn entries(source: &str) -> impl Iterator<Item = (regex::Captures<'_>, &str)> {
-    let mut found = BIB_KEY.captures_iter(source).peekable();
+pub(crate) struct Record<'a> {
+    pub source: &'a str,
+    pub kind: &'a str,
+    pub span: Range<usize>,
+    // Field names as written, and the ranges of their values in the original file.
+    pub raw: Vec<(&'a str, Range<usize>)>,
+}
+
+impl Record<'_> {
+    pub fn value(&self, name: &str) -> Option<Range<usize>> {
+        self.raw
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, at)| at.clone())
+    }
+
+    pub fn fields(&self) -> Vec<(String, String)> {
+        self.raw
+            .iter()
+            .map(|(name, at)| {
+                let raw = &self.source[at.clone()];
+                let value = if raw.contains('#') {
+                    atoms(raw).map(unquoted).collect()
+                } else {
+                    unquoted(raw).to_owned()
+                };
+                (name.to_ascii_lowercase(), value)
+            })
+            .collect()
+    }
+
+    /// A literal cross-reference, without braces, quotes or surrounding spaces.
+    pub fn crossref(&self) -> Option<Range<usize>> {
+        let at = self.value("crossref")?;
+        let raw = &self.source[at.clone()];
+        let key = unquoted(raw).trim();
+        if key.is_empty()
+            || key.contains(['{', '}', '"', '#', ','])
+            || key.contains(char::is_whitespace)
+        {
+            return None;
+        }
+        let start = at.start + raw.find(key)?;
+        Some(start..start + key.len())
+    }
+}
+
+pub(crate) fn references(source: &str) -> impl Iterator<Item = (regex::Match<'_>, Record<'_>)> {
+    records(source).filter_map(|(key, record)| Some((key?, record)))
+}
+
+pub(crate) fn records(
+    source: &str,
+) -> impl Iterator<Item = (Option<regex::Match<'_>>, Record<'_>)> {
+    let mut next = 0;
     std::iter::from_fn(move || {
-        let entry = found.next()?;
-        let next = found
-            .peek()
-            .map_or(source.len(), |next| next.get_match().start());
-        let body = &source[entry.get_match().end()..next];
-        Some((entry, body))
+        'record: loop {
+            let head = HEADER.captures_at(source, next)?;
+            let start = head.get_match();
+            let kind = head.get(1).or_else(|| head.get(2)).unwrap().as_str();
+            let comment = kind.eq_ignore_ascii_case("comment");
+            let close = if start.as_str().contains('{') {
+                '}'
+            } else {
+                ')'
+            };
+            let mut from = start.end();
+            let mut raw = Vec::new();
+            for (byte, c) in top_level(&source[from..], !comment) {
+                let at = start.end() + byte;
+                if c == '@' && !comment {
+                    // Recover at the next header without offering an incomplete entry for removal.
+                    next = at;
+                    continue 'record;
+                }
+                if c != close && c != ',' {
+                    continue;
+                }
+                if let Some((name, value)) = source[from..at].split_once('=') {
+                    let offset = at - value.trim_start().len();
+                    let (name, value) = (name.trim(), value.trim());
+                    if !name.is_empty() && !value.is_empty() {
+                        raw.push((name, offset..offset + value.len()));
+                    }
+                }
+                from = at + 1;
+                if c == close {
+                    next = from;
+                    let span = start.start()..next;
+                    let record = Record {
+                        source,
+                        kind,
+                        span,
+                        raw,
+                    };
+                    return Some((head.get(3), record));
+                }
+            }
+            return None;
+        }
     })
 }
 
-/// The entries that are references: not `@comment`, `@string` or `@preamble`.
-pub(crate) fn references(source: &str) -> impl Iterator<Item = (regex::Captures<'_>, &str)> {
-    entries(source).filter(|(entry, _)| {
-        let kind = entry[1].to_ascii_lowercase();
-        !matches!(kind.as_str(), "comment" | "string" | "preamble")
-    })
+/// BibTeX concatenates literals and macros with # outside quotes and braces.
+pub(crate) fn atoms(value: &str) -> impl Iterator<Item = &str> {
+    parted(value, "#").into_iter().map(str::trim)
 }
 
-/// Fields as written, so a month left as a macro (`month = jan`) stays one.
-pub(crate) fn raw_fields(body: &str) -> Vec<(&str, Range<usize>)> {
-    split(body).0
-}
-
-/// Where in its body an entry ends, just after its closing brace, or the body's end when it isn't closed.
-pub(crate) fn end(body: &str) -> usize {
-    split(body).1
-}
-
-fn split(body: &str) -> (Vec<(&str, Range<usize>)>, usize) {
-    let (mut found, mut depth, mut quoted, mut from) = (Vec::new(), 0_usize, false, 0);
-    let mut push = |part: Range<usize>| {
-        if let Some((name, value)) = body[part.clone()].split_once('=') {
-            let start = part.end - value.trim_start().len();
-            let (name, value) = (name.trim(), value.trim());
-            if !name.is_empty() && !value.is_empty() {
-                found.push((name, start..start + value.len()));
-            }
-        }
-    };
-    for (i, c) in body.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' | ')' if depth == 0 && (c == '}' || !quoted) => {
-                push(from..i);
-                return (found, i + 1);
-            }
-            '}' => depth -= 1,
-            '"' if depth == 0 => quoted = !quoted,
-            ',' if depth == 0 && !quoted => {
-                push(from..i);
-                from = i + 1;
-            }
-            _ => {}
-        }
-    }
-    push(from..body.len());
-    (found, body.len())
-}
-
-pub(crate) fn fields(body: &str) -> Vec<(String, String)> {
-    let (mut fields, mut name, mut value) = (Vec::new(), String::new(), None::<String>);
-    let (mut depth, mut quoted) = (0_usize, false);
-    for c in body.chars() {
-        let top = depth == 0 && !quoted;
-        match (c, value.as_mut()) {
-            ('}' | ')', _) if top => break,
-            (',', _) if top => {
-                fields.extend(value.take().map(|value| (name.clone(), value)));
-                name.clear();
-            }
-            ('=', None) => value = Some(String::new()),
-            (c, None) if !c.is_whitespace() => name.push(c.to_ascii_lowercase()),
-            (_, None) => {}
-            ('"', Some(_)) if depth == 0 => quoted = !quoted,
-            ('{', Some(text)) => {
-                if !top {
-                    text.push(c);
-                }
-                depth += 1;
-            }
-            ('}', Some(text)) => {
-                depth = depth.saturating_sub(1);
-                if depth > 0 || quoted {
-                    text.push(c);
-                }
-            }
-            (c, Some(_)) if top && (c == '#' || c.is_whitespace()) => {}
-            (c, Some(text)) => text.push(c),
-        }
-    }
-    fields.extend(value.map(|value| (name, value)));
-    fields
+fn unquoted(value: &str) -> &str {
+    value
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| value.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        .unwrap_or(value)
 }
 
 pub(crate) fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -150,8 +174,8 @@ pub(crate) fn detail(fields: &[(String, String)]) -> Option<String> {
 }
 
 pub fn entry(source: &str, key: &str) -> Option<String> {
-    let (_, body) = entries(source).find(|(entry, _)| &entry[2] == key)?;
-    let fields = fields(body);
+    let (_, record) = references(source).find(|(name, _)| name.as_str() == key)?;
+    let fields = record.fields();
     let field = |name| field(&fields, name);
     let author = |name: &str| match parted(name.trim(), ",").as_slice() {
         [last, first, ..] => plain_title(&format!("{first} {last}")),
@@ -170,22 +194,30 @@ pub fn entry(source: &str, key: &str) -> Option<String> {
     Some(lines.into_iter().flatten().collect::<Vec<_>>().join("\n"))
 }
 
-fn parted<'a>(text: &'a str, at: &str) -> Vec<&'a str> {
-    let (mut parts, mut depth, mut from) = (Vec::new(), 0_usize, 0);
-    for (i, c) in text.char_indices() {
+/// Positions outside braces and, in BibTeX field expressions, quoted strings.
+fn top_level(text: &str, quotes: bool) -> impl Iterator<Item = (usize, char)> {
+    let (mut depth, mut quoted) = (0_usize, false);
+    text.char_indices().filter(move |&(_, c)| {
         match c {
             '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            _ if depth == 0
-                && i >= from
-                && text
-                    .get(i..i + at.len())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(at)) =>
-            {
-                parts.push(&text[from..i]);
-                from = i + at.len();
-            }
-            _ => {}
+            '}' if depth > 0 => depth -= 1,
+            '"' if quotes && depth == 0 => quoted = !quoted,
+            _ => return depth == 0 && !quoted,
+        }
+        false
+    })
+}
+
+fn parted<'a>(text: &'a str, at: &str) -> Vec<&'a str> {
+    let (mut parts, mut from) = (Vec::new(), 0);
+    for (i, _) in top_level(text, at == "#") {
+        if i >= from
+            && text
+                .get(i..i + at.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(at))
+        {
+            parts.push(&text[from..i]);
+            from = i + at.len();
         }
     }
     parts.push(&text[from..]);

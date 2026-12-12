@@ -333,12 +333,33 @@ fn repeated_columns_that_would_write_out_too_long_are_refused_before_they_are_wr
 }
 
 #[test]
+fn a_star_in_column_material_is_not_a_repetition() {
+    let table = r"\begin{tabular}{*{2}{l@{\hspace*{1em}}}r}
+a & b & c \\
+\end{tabular}";
+    let args = json!({ "column": 1, "align": "center" });
+    assert_eq!(
+        edited(table, "AlignTableColumn", args),
+        table.replace(
+            r"*{2}{l@{\hspace*{1em}}}",
+            r"l@{\hspace*{1em}}c@{\hspace*{1em}}"
+        )
+    );
+}
+
+#[test]
 fn a_table_the_grid_cant_fully_read_is_refused_with_the_reason() {
     let table =
         |spec: &str, body: &str| format!("\\begin{{tabular}}{{{spec}}}\n{body}\n\\end{{tabular}}");
     let long = |body: &str| format!("\\begin{{longtable}}{{ll}}\n{body}\n\\end{{longtable}}");
     for (text, reason) in [
         (table("ll", r"a & b & c \\"), "table_row_too_long"),
+        (
+            table("ll", r"a & \multicolumn{18446744073709551615}{l}{b} \\"),
+            "table_row_too_long",
+        ),
+        (table("l>{a}<{b}l", r"a & b \\"), "table_columns_unread"),
+        (table("ll", r"a & b \cr c \\"), "table_rows_made"),
         (
             table("ll", r"\multicolumn{3}{c}{a} \\"),
             "table_row_too_long",
@@ -358,6 +379,11 @@ fn a_table_the_grid_cant_fully_read_is_refused_with_the_reason() {
         ),
         (table("ll", r"\input{rows}"), "table_rows_made"),
         (table("ll", r"a & {b \\"), "table_unbalanced"),
+        // The optional argument must not extend a row into text after the table.
+        (
+            table("ll", r"a & b \\[2pt") + "\nOutside ]",
+            "table_unbalanced",
+        ),
         (
             "\\begin{tabular}{ll}\na & b \\\\\n".to_owned(),
             "never_ended",
@@ -404,6 +430,11 @@ fn setting_a_cell_changes_only_its_text() {
     assert_eq!(set(1, 2, "Cambridge"), RULED.replace("London", "Cambridge"));
     assert_eq!(set(1, 0, "Q&A"), RULED.replace("Ada", r"Q\&A"));
     assert_eq!(set(1, 0, r"R\&D"), RULED.replace("Ada", r"R\&D"));
+    for text in ["[n]", "*"] {
+        let args = json!({ "row": 1, "cell": 0, "text": text });
+        let table = edited(TIGHT, "SetTableCell", args);
+        assert_eq!(table, TIGHT.replace("c&d", &format!("{{}}{text}&d")));
+    }
     let maths = r"$\begin{aligned} a &= b \end{aligned}$";
     assert_eq!(set(1, 0, maths), RULED.replace("Ada", maths));
     assert_eq!(set(1, 1, ""), RULED.replace("Ada & 36 &", "Ada & &"));
@@ -532,6 +563,49 @@ fn a_column_padded_into_alignment_is_padded_again() {
         .replace("110M   & ", "110M & ")
         .replace("340M   & ", "340M & ");
     assert_eq!(set(0, 1, "P"), narrower);
+    // Re-padding a different row shouldn't move the caret out of its cell.
+    let table = BOOKTABS.replace("Model", "Mo‸del");
+    let args = json!({ "row": 1, "cell": 0, "text": "Baseline" });
+    let (change, _) = called(&table, "SetTableCell", args);
+    assert_eq!(change["selections"][0], caret(placed(&table).1));
+}
+
+#[test]
+fn adding_a_single_cell_after_an_unterminated_row_keeps_a_visible_blank_row() {
+    let table = r"\begin{tabular}{l}
+  a‸
+\end{tabular}";
+    let (change, text) = called(table, "NextTableCell", json!({ "step": 1 }));
+    assert_eq!(cells(&text), [["a"], [""]]);
+    assert_eq!(
+        grid(&text)["rows"][1]["cells"][0]["range"],
+        change["selections"][0]
+    );
+    let clear = json!({ "row": 0, "cell": 0, "text": "" });
+    assert_eq!(cells(&edited(table, "SetTableCell", clear)), [[""]]);
+}
+
+#[test]
+fn a_trailing_comment_does_not_swallow_an_added_separator() {
+    let table = "\\begin{tabular}{ll}\na & b % note\n\\end{tabular}";
+    let more = edited(
+        table,
+        "InsertTableColumn",
+        json!({ "column": 1, "right": true }),
+    );
+    assert_eq!(cells(&more), [["a", "b % note", ""]]);
+    let more = edited(table, "InsertTableRow", json!({ "row": 0, "below": true }));
+    assert_eq!(cells(&more), [["a", "b % note"], ["", ""]]);
+    let literal = table.replace("% note", r"\%");
+    let more = edited(
+        &literal,
+        "InsertTableColumn",
+        json!({ "column": 1, "right": true }),
+    );
+    assert_eq!(
+        more,
+        literal.replace("{ll}", "{lll}").replace(r"\%", r"\% &")
+    );
 }
 
 #[test]
@@ -569,6 +643,18 @@ fn a_row_is_put_in_at_the_rows_indentation_and_in_their_style() {
     assert_eq!(
         insert(COMMENTED, 2, false),
         COMMENTED.replace("  Cake", "  & \\\\\n  Cake")
+    );
+    let crlf = |s: &str| s.replace('\n', "\r\n");
+    for below in [true, false] {
+        assert_eq!(
+            insert(&crlf(COMMENTED), 0, below),
+            crlf(&insert(COMMENTED, 0, below))
+        );
+    }
+    let commented = "\\begin{tabular}{l}\na \\\\ \\hline % note\n\\end{tabular}";
+    assert_eq!(
+        insert(commented, 0, true),
+        commented.replace("% note", "% note\n\\\\ \\hline")
     );
     let args = json!({ "row": 2, "below": true });
     assert_eq!(

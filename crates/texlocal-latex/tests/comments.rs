@@ -116,6 +116,31 @@ fn a_comment_in_verbatim_is_not_a_thread() {
 }
 
 #[test]
+fn adding_a_note_where_percent_is_literal_leaves_the_document_alone() {
+    for source in [
+        "\\begin{verbatim}\nshown in the PDF\n\\end{verbatim}",
+        "\\begin{verbatim}\n",
+        "\\url{https://example.org/\npath}",
+    ] {
+        let text = Text::new(source);
+        assert_eq!(
+            comments::add(&text, 2, "Ada", "2026-12-10", "private"),
+            None
+        );
+        assert!(comments::add(&text, 1, "Ada", "2026-12-10", "before").is_some());
+    }
+}
+
+#[test]
+fn a_bad_date_cannot_break_a_note_or_reply_out_of_its_comment() {
+    let text = Text::new("% TODO: check\nPara");
+    for date in ["December", "2026-12-10): text", "2026-12-10\nvisible"] {
+        assert_eq!(comments::add(&text, 1, "Ada", date, "why?"), None);
+        assert_eq!(comments::reply(&text, 1, "Ada", date, "why?"), None);
+    }
+}
+
+#[test]
 fn a_reply_with_no_note_above_is_a_thread_of_its_own_and_threads_above_one_another_share_an_anchor()
 {
     let text =
@@ -339,4 +364,7 @@ fn without_threads_leaves_no_trace_of_them_and_keeps_other_comments() {
         Some("Para % TODO: inline stays\n% plain")
     );
     assert_eq!(without_threads("% plain\nx"), None);
+    let source = "% TODO: first\r\nα\r\n% TODO: middle\r\n📖\r\n% TODO: last\r\n% FIXME: end";
+    assert_eq!(without_threads(source).as_deref(), Some("α\r\n📖"));
+    assert_eq!(without_threads("% TODO\n% FIXME").as_deref(), Some(""));
 }

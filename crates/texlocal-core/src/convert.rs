@@ -1,7 +1,7 @@
 //! Documents of the formats Pandoc reads made into projects: Pandoc reads the document into its tree, the rich model
 //! takes the tree, and its writer writes the LaTeX. And projects made into Word files, by Pandoc alone.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use texlocal_latex::facts::Facts;
 use texlocal_latex::message::Message;
 use texlocal_latex::rich::write::Script;
 use texlocal_latex::rich::{pandoc as tree, write};
-use texlocal_latex::{FileKind, file_kind, same_folded};
+use texlocal_latex::{FileKind, file_kind};
 use zip::ZipArchive;
 
 use crate::error::CoreError;
@@ -49,19 +49,30 @@ pub struct LeftOut {
     pub count: usize,
 }
 
+fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
+    if !path.is_absolute() {
+        return Err(CoreError::bad_request(messages::not_absolute(
+            path.display(),
+        )));
+    }
+    Ok((
+        paths::utf8_name(path)?,
+        fs::metadata(path).map_err(CoreError::at(path))?,
+    ))
+}
+
 /// Makes a project of a document: its main file, its images in `figures`, its references in `references.bib`, and a
 /// first version named for it.
 pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDocument, CoreError> {
-    let name = paths::utf8_name(path)?.to_owned();
-    let meta = fs::metadata(path).map_err(CoreError::at(path))?;
-    if file_kind(&name) == FileKind::Tex {
-        return Err(CoreError::bad_request(messages::latex_already(&name)));
+    let (name, meta) = source(path)?;
+    if file_kind(name) == FileKind::Tex {
+        return Err(CoreError::bad_request(messages::latex_already(name)));
     }
     if !meta.is_file() {
-        return Err(CoreError::bad_request(messages::not_a_document(&name)));
+        return Err(CoreError::bad_request(messages::not_a_document(name)));
     }
     if meta.len() > MAX_DOCUMENT {
-        return Err(CoreError::bad_request(messages::document_too_large(&name)));
+        return Err(CoreError::bad_request(messages::document_too_large(name)));
     }
     let pandoc = pandoc::found(service).await?;
     let (processes, path_env) = (&service.processes, service.tool_paths().0);
@@ -96,7 +107,7 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
     match read {
         (0, said) if !said.contains("Could not deduce format") => {}
         // Pandoc's code for a format it has no reader for.
-        (0 | 21, _) => return Err(CoreError::bad_request(messages::not_a_document(&name))),
+        (0 | 21, _) => return Err(CoreError::bad_request(messages::not_a_document(name))),
         (_, said) => return Err(pandoc::failed(&said)),
     }
     let references = match referenced {
@@ -104,23 +115,20 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         _ => String::new(),
     };
     let media = fs::canonicalize(&media).ok();
-    let mut figures: Vec<(PathBuf, String)> = Vec::new();
+    let mut figures: HashMap<PathBuf, String> = HashMap::new();
+    let mut names = HashSet::new();
     let figure = |src: &str| {
         let source = fs::canonicalize(src).ok()?;
-        if !media
-            .as_ref()
-            .is_some_and(|media| source.starts_with(media))
-            || !source.is_file()
-        {
+        if !source.starts_with(media.as_ref()?) || !source.is_file() {
             return None;
         }
-        if let Some((_, rel)) = figures.iter().find(|(taken, _)| *taken == source) {
+        if let Some(rel) = figures.get(&source) {
             return Some(rel.clone());
         }
         let wanted = format!("figures/{}", safe(source.file_name()?.to_str()?));
-        let mut free = copy_paths(&wanted);
-        let rel = free.find(|rel| !figures.iter().any(|(_, taken)| same_folded(taken, rel)))?;
-        figures.push((source, rel.clone()));
+        // safe() leaves only ASCII, so case folding the target name is enough.
+        let rel = copy_paths(&wanted).find(|rel| names.insert(rel.to_ascii_lowercase()))?;
+        figures.insert(source, rel.clone());
         Some(rel)
     };
     let document =
@@ -147,7 +155,7 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         write_settings(&root.join(SETTINGS_FILE), &settings)
     })?;
     // History keeps it quietly or not at all, as it does every version.
-    let named = messages::imported_from(&name).text;
+    let named = messages::imported_from(name).text;
     let _ = service
         .project(&project.id)
         .and_then(|made| projects::first_version(&made, named));
@@ -185,13 +193,7 @@ pub(crate) async fn library(
     owner: u64,
     path: &Path,
 ) -> Result<(String, bool), CoreError> {
-    if !path.is_absolute() {
-        return Err(CoreError::bad_request(messages::not_absolute(
-            path.display(),
-        )));
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let meta = fs::metadata(path).map_err(CoreError::at(path))?;
+    let (name, meta) = source(path)?;
     let from = match extension(path).as_str() {
         _ if !meta.is_file() => None,
         "bib" => Some("bibtex"),
@@ -200,9 +202,9 @@ pub(crate) async fn library(
         "json" => Some("csljson"),
         _ => None,
     };
-    let from = from.ok_or_else(|| CoreError::bad_request(messages::not_a_library(&name)))?;
+    let from = from.ok_or_else(|| CoreError::bad_request(messages::not_a_library(name)))?;
     if meta.len() > MAX_LIBRARY {
-        return Err(CoreError::bad_request(messages::library_too_large(&name)));
+        return Err(CoreError::bad_request(messages::library_too_large(name)));
     }
     let library = match from {
         "bibtex" => crate::lf(crate::lossy_string(fs::read(path)?)),
@@ -228,7 +230,7 @@ pub(crate) async fn library(
         .citations
         .is_empty()
     {
-        return Err(CoreError::bad_request(messages::no_references(&name)));
+        return Err(CoreError::bad_request(messages::no_references(name)));
     }
     Ok((library, matches!(from, "bibtex" | "csljson")))
 }

@@ -97,58 +97,86 @@ impl Inline {
             _ => discriminant(self) == discriminant(other),
         }
     }
+
+    fn single_line(&mut self) {
+        match self {
+            Inline::LineBreak => *self = Inline::Text(" ".into()),
+            Inline::DisplayMath(tex) => *self = Inline::Math(take(tex)),
+            _ => {
+                if let Some(children) = self.children() {
+                    children.iter_mut().for_each(Inline::single_line);
+                }
+            }
+        }
+    }
+}
+
+/// Runs the blocks in a heading, caption or cell together, keeping nested content in reading order.
+fn flattened(blocks: Vec<Block>, single_line: bool) -> Vec<Inline> {
+    fn append(block: Block, out: &mut Vec<Inline>) {
+        let part = match block {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => inlines,
+            Block::Image { caption, .. } => caption,
+            Block::List { items, .. } => {
+                return items.into_iter().flatten().for_each(|b| append(b, out));
+            }
+            Block::Quote(blocks) => return blocks.into_iter().for_each(|b| append(b, out)),
+            Block::Table(table) => {
+                append(Block::Paragraph(table.caption), out);
+                for cell in table.rows.into_iter().flatten() {
+                    append(Block::Paragraph(cell), out);
+                }
+                return;
+            }
+            Block::Code(code) => vec![Inline::Code(code.replace(['\r', '\n'], " "))],
+            Block::Math(tex) => vec![Inline::Math(tex)],
+            Block::Raw(tex) => vec![Inline::Raw(tex)],
+        };
+        if !out.is_empty() && !part.is_empty() {
+            out.push(Inline::Text(" ".into()));
+        }
+        out.extend(part);
+    }
+    let mut out = Vec::new();
+    for block in blocks {
+        append(block, &mut out);
+    }
+    if single_line {
+        out.iter_mut().for_each(Inline::single_line);
+    }
+    out
 }
 
 /// Blocks as a reader hands them over: with no empty blocks or wrappers, adjacent text and identical wrappers merged,
 /// spaces moved out of wrappers, and none at the ends of a paragraph or before a line break.
-pub fn normalised(blocks: Vec<Block>) -> Vec<Block> {
-    blocks.into_iter().filter_map(block).collect()
-}
-
-fn block(block: Block) -> Option<Block> {
-    let block = match block {
-        Block::Heading { level, inlines } => Block::Heading {
-            level,
-            inlines: trimmed(inlines),
-        },
-        Block::Paragraph(inlines) => Block::Paragraph(trimmed(inlines)),
-        Block::List { ordered, items } => {
-            let items = items.into_iter().map(normalised);
-            Block::List {
-                ordered,
-                items: items.filter(|item| !item.is_empty()).collect(),
+pub fn normalised(mut blocks: Vec<Block>) -> Vec<Block> {
+    fn keep(blocks: &mut Vec<Block>) -> bool {
+        let trim = |text: &mut Vec<Inline>| *text = trimmed(take(text));
+        blocks.retain_mut(|block| match block {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
+                trim(inlines);
+                !inlines.is_empty()
             }
-        }
-        Block::Quote(blocks) => Block::Quote(normalised(blocks)),
-        Block::Table(Table {
-            rows,
-            header,
-            caption,
-        }) => {
-            let rows = rows
-                .into_iter()
-                .map(|row| row.into_iter().map(trimmed).collect());
-            Block::Table(Table {
-                rows: rows.collect(),
-                header,
-                caption: trimmed(caption),
-            })
-        }
-        Block::Image { path, caption } => Block::Image {
-            path,
-            caption: trimmed(caption),
-        },
-        block => block,
-    };
-    let empty = match &block {
-        Block::Heading { inlines, .. } | Block::Paragraph(inlines) => inlines.is_empty(),
-        Block::List { items, .. } => items.is_empty(),
-        Block::Quote(blocks) => blocks.is_empty(),
-        Block::Code(text) | Block::Math(text) | Block::Raw(text) => text.trim().is_empty(),
-        Block::Table(table) => table.rows.iter().flatten().all(Vec::is_empty),
-        Block::Image { .. } => false,
-    };
-    (!empty).then_some(block)
+            Block::List { items, .. } => {
+                items.retain_mut(keep);
+                !items.is_empty()
+            }
+            Block::Quote(blocks) => keep(blocks),
+            Block::Code(text) | Block::Math(text) | Block::Raw(text) => !text.trim().is_empty(),
+            Block::Table(table) => {
+                trim(&mut table.caption);
+                table.rows.iter_mut().flatten().for_each(trim);
+                table.rows.iter().flatten().any(|cell| !cell.is_empty())
+            }
+            Block::Image { caption, .. } => {
+                trim(caption);
+                true
+            }
+        });
+        !blocks.is_empty()
+    }
+    keep(&mut blocks);
+    blocks
 }
 
 fn trimmed(inlines: Vec<Inline>) -> Vec<Inline> {
@@ -159,7 +187,7 @@ fn trimmed(inlines: Vec<Inline>) -> Vec<Inline> {
         inlines.pop();
     }
     if let Some(Inline::Text(text)) = inlines.first_mut() {
-        *text = text.trim_start().to_owned();
+        text.drain(..text.len() - text.trim_start().len());
     }
     if let Some(Inline::Text(text)) = inlines.last_mut() {
         text.truncate(text.trim_end().len());
@@ -196,8 +224,10 @@ fn push(merged: &mut Vec<Inline>, mut inline: Inline) {
     }
     let last = merged.last_mut().filter(|last| last.same_wrapper(&inline));
     if let Some(before) = last.and_then(Inline::children) {
-        before.append(&mut inner);
-        *before = self::inlines(take(before));
+        // Only the join can change. Re-reading everything before it is quadratic on long runs of styled spans.
+        for child in inner {
+            push(before, child);
+        }
     } else if let Some(children) = inline.children()
         && !inner.is_empty()
     {

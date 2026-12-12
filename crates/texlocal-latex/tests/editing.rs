@@ -287,6 +287,12 @@ fn a_caret_inside_a_crlf_moved_to_the_last_line_stays_inside_the_text() {
     );
     assert_eq!(moved["edits"][0]["text"], "two\r\none");
     assert_eq!(moved["selections"], json!([caret(8)]));
+    let copy = run(
+        &mut doc,
+        "DuplicateLines",
+        json!({ "selections": [caret(8)] }),
+    );
+    assert_eq!(copy["edits"][0]["text"], "two\r\n");
 }
 
 #[test]
@@ -811,6 +817,21 @@ fn the_grid_takes_over_a_table_put_in_by_rows_and_columns_at_its_caret() {
 }
 
 #[test]
+fn a_table_uses_the_surrounding_line_breaks_and_a_utf16_caret() {
+    let mut doc = SourceDocument::new("🙂\r\n  ");
+    let args = json!({ "selection": caret(6), "rows": 2, "columns": 1, "booktabs": false });
+    let change = run(&mut doc, "InsertTable", args);
+    apply(&mut doc, &change["edits"][0]);
+    let text = doc.text();
+    assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
+    let cell = text.find(r"\\").unwrap();
+    assert_eq!(
+        change["selections"][0],
+        caret(utf16::len(&text[..cell]) as u32)
+    );
+}
+
+#[test]
 fn a_table_replacing_multiple_lines_separates_the_surviving_suffix() {
     for (length, ending) in [
         (3, "\\end{tabular}\nd"),
@@ -928,6 +949,11 @@ fn pasted_blocks_go_on_lines_of_their_own_at_the_current_lines_indentation() {
             json!({ "edits": [edit], "selections": [caret] })
         );
     }
+    // Pasting before the indentation leaves the original line's spaces in place.
+    let mut doc = SourceDocument::new("  x");
+    let change = paste_rich(&doc.text(), 0, 0, "<h1>Title</h1>");
+    apply(&mut doc, &change["edits"][0]);
+    assert_eq!(doc.text(), "\\section{Title}\n  x");
 }
 
 #[test]

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::scan::{blank_line, closing_brace};
 use super::style::TextStyles;
 use super::{
-    INDENT, Insertion, Line, NEWLINE, SourceDocument, Text, TextEdit, TextRange, catalog, clamp,
+    INDENT, Insertion, Line, SourceDocument, Text, TextEdit, TextRange, catalog, clamp,
     comment_start, complete, edit, headings, indentation, is, span, splice,
 };
 use crate::{FileKind, file_kind, utf16};
@@ -342,12 +342,11 @@ impl SourceDocument {
             .map(|(first, last)| {
                 let start = text.bounds(first).start;
                 let Line { end, next, .. } = text.bounds(last);
-                let mut copy = text.units[start..next].to_vec();
+                let mut copy = String::from_utf16_lossy(&text.units[start..next]);
                 if end == next {
-                    let before = last.checked_sub(1).map(|line| text.bounds(line));
-                    copy.extend(before.map_or(&[NEWLINE][..], |b| &text.units[b.end..b.next]));
+                    copy.push_str(text.newline(last));
                 }
-                splice(start, 0, String::from_utf16_lossy(&copy))
+                splice(start, 0, copy)
             })
             .collect();
         Change {

@@ -43,7 +43,8 @@ pub enum Catalog {
     Zotero,
 }
 
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"</?[a-zA-Z][\w.:-]*(?:\s[^<>]*)?/?>").unwrap());
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{4}\b").unwrap());
 
 pub fn crossref_search(query: &str) -> String {
@@ -108,13 +109,11 @@ pub fn crossref_found(answer: &str) -> Option<Vec<Candidate>> {
     let answer: Value = serde_json::from_str(answer).ok()?;
     let works = answer["message"]["items"].as_array()?;
     let found = works.iter().filter_map(|work| {
-        let authors = work["author"].as_array().into_iter().flatten();
-        let authors = authors.filter_map(|author| person(author, ["given", "family"]));
         let year = work["issued"]["date-parts"][0][0].as_u64();
         Some(Candidate {
             id: work["DOI"].as_str()?.to_owned(),
             title: text(&work["title"][0])?,
-            authors: authors.take(AUTHORS).collect(),
+            authors: authors(&work["author"], &["given", "family"]),
             year: year.and_then(|year| year.try_into().ok()),
             venue: text(&work["container-title"][0]),
             source: Catalog::Crossref,
@@ -129,7 +128,7 @@ pub fn pubmed_ids(answer: &str) -> Option<Vec<String>> {
     let ids = answer["esearchresult"]["idlist"].as_array()?.iter();
     let ids = ids.filter_map(Value::as_str);
     let ids = ids.filter(|id| id.parse::<u64>().is_ok());
-    Some(ids.map(str::to_owned).collect())
+    Some(ids.take(ROWS).map(str::to_owned).collect())
 }
 
 /// The articles PubMed summarised, those without a DOI left out.
@@ -141,13 +140,11 @@ pub fn pubmed_found(answer: &str) -> Option<Vec<Candidate>> {
         let ids = article["articleids"].as_array()?;
         let doi = ids.iter().find(|id| id["idtype"] == "doi")?["value"].as_str()?;
         let title = text(&article["title"])?;
-        let authors = article["authors"].as_array().into_iter().flatten();
-        let authors = authors.filter_map(|author| text(&author["name"]));
         let year = article["pubdate"].as_str().and_then(|date| date.get(..4));
         Some(Candidate {
             id: doi.to_owned(),
             title: title.strip_suffix('.').unwrap_or(&title).to_owned(),
-            authors: authors.take(AUTHORS).collect(),
+            authors: authors(&article["authors"], &[]),
             year: year.and_then(|year| year.parse().ok()),
             venue: text(&article["source"]),
             source: Catalog::Pubmed,
@@ -161,8 +158,8 @@ pub fn zotero_found(answer: &str) -> Option<Vec<Candidate>> {
     let answer: Value = serde_json::from_str(answer).ok()?;
     let found = answer.as_array()?.iter().filter_map(|item| {
         let data = &item["data"];
-        let creators = data["creators"].as_array().into_iter().flatten();
-        let creators = creators.filter_map(|creator| person(creator, ["firstName", "lastName"]));
+        let id = format!("zotero:{}", item["key"].as_str()?);
+        zotero_key(&id)?;
         let year = data["date"].as_str().and_then(|date| YEAR.find(date));
         let venues = [
             "publicationTitle",
@@ -171,15 +168,15 @@ pub fn zotero_found(answer: &str) -> Option<Vec<Candidate>> {
             "publisher",
         ];
         Some(Candidate {
-            id: format!("zotero:{}", item["key"].as_str()?),
+            id,
             title: text(&data["title"])?,
-            authors: creators.take(AUTHORS).collect(),
+            authors: authors(&data["creators"], &["firstName", "lastName"]),
             year: year.and_then(|year| year.as_str().parse().ok()),
             venue: venues.iter().find_map(|venue| text(&data[*venue])),
             source: Catalog::Zotero,
         })
     });
-    Some(found.collect())
+    Some(found.take(FOUND).collect())
 }
 
 /// The services' candidates in the order given, each DOI once, at most twelve.
@@ -194,16 +191,26 @@ fn rpc(method: &str, params: Value) -> String {
     json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": 1 }).to_string()
 }
 
-/// A person's name from its parts, else as one name, as an organisation's is.
-fn person(person: &Value, parts: [&str; 2]) -> Option<String> {
-    let parts: Vec<&str> = parts
-        .iter()
-        .filter_map(|part| person[*part].as_str())
-        .collect();
-    match parts.is_empty() {
-        true => text(&person["name"]),
-        false => Some(plain(&parts.join(" "))),
-    }
+/// A person's name from its parts, else a single name as for an organisation.
+fn authors(people: &Value, parts: &[&str]) -> Vec<String> {
+    let name = |person: &Value| {
+        let names: Vec<_> = parts
+            .iter()
+            .filter_map(|part| text(&person[*part]))
+            .collect();
+        if names.is_empty() {
+            text(&person["name"])
+        } else {
+            Some(names.join(" "))
+        }
+    };
+    people
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(name)
+        .take(AUTHORS)
+        .collect()
 }
 
 fn encoded(query: &str) -> String {
@@ -405,5 +412,20 @@ mod tests {
         let failed =
             r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"not found: x"},"id":null}"#;
         assert_eq!(better_bibtex_result(failed), None);
+    }
+
+    #[test]
+    fn titles_keep_inequalities_and_only_references_with_valid_keys_are_offered() {
+        let answers = json!([
+            {"key": "ABC12345", "data": {
+                "title": "<i>x</i> < 3 and <jats:italic>y</jats:italic> > 4",
+                "creators": [{"name":"Group A", "firstName":" ", "lastName":""}]
+            }},
+            {"key": "missing", "data": {"title": "Malformed item"}}
+        ]);
+        let found = zotero_found(&answers.to_string()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "x < 3 and y > 4");
+        assert_eq!(found[0].authors, ["Group A"]);
     }
 }

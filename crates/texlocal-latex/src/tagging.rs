@@ -30,10 +30,6 @@ const LINE: &str = "\\DocumentMetadata{tagging=on}\n";
 /// The keys that turned tagging on before `tagging` did, and the one that sets it up and turns it on with that.
 const OWN_KEYS: [&str; 2] = ["testphase", "tagging-setup"];
 
-/// The keys that describe a graphic or mark it as decoration, as the guidelines give them for `\includegraphics`,
-/// `\tikz`, `tikzpicture` and `picture`.
-const DESCRIBES: [&str; 3] = ["alt", "artifact", "actualtext"];
-
 /// When the list in `tagging_status.txt` was read.
 pub const LIST_READ: &str = "2026-12-10";
 
@@ -153,8 +149,18 @@ pub(crate) fn undescribed(units: &[u16], command: &str, name_end: usize) -> Opti
     };
     let mut described = false;
     scan::arguments(units, options, |piece, braced| {
-        let keys = entries(units, piece);
-        described |= !braced && keys.iter().any(|key| DESCRIBES.contains(&&*key.name));
+        if braced {
+            return;
+        }
+        // Each of these keys selects the graphic's mode in latex-lab, so the last one wins.
+        for key in entries(units, piece) {
+            match key.name.as_str() {
+                "alt" | "actualtext" => described = !key.value(units).is_empty(),
+                "artifact" => described = true,
+                "tag" if key.value(units) == "artifact" => described = true,
+                _ => {}
+            }
+        }
     });
     (!described).then_some(graphic)
 }
@@ -255,35 +261,6 @@ fn entries(units: &[u16], list: Range<usize>) -> Vec<Entry> {
     entries
 }
 
-/// The inside of the braces that open at or after `from`, past spaces and line ends.
-fn braced(units: &[u16], from: usize) -> Option<Range<usize>> {
-    let blank = |&i: &usize| scan::tex_space(units[i]) || is(units[i], '\n');
-    let open = from + (from..units.len()).take_while(blank).count();
-    if !units.get(open).is_some_and(|&u| is(u, '{')) {
-        return None;
-    }
-    let (mut depth, mut i) = (0, open);
-    while i < units.len() {
-        match character(units, i) {
-            '%' => {
-                i = line_end(units, i, units.len());
-                continue;
-            }
-            '\\' => i += 1,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + 1..i);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
 #[derive(Default)]
 struct Preamble {
     metadata: Option<(usize, usize)>,
@@ -333,7 +310,14 @@ fn preamble(text: &Text) -> Result<(Option<Metadata>, Option<usize>), Message> {
     let mut preamble = Preamble::default();
     Scanner::default().run(units, units.len(), &[], &mut preamble);
     let metadata = preamble.metadata.map(|(start, name_end)| {
-        let keys = braced(units, name_end).ok_or_else(messages::metadata_unread)?;
+        let (_, keys) = scan::braced(units, name_end)
+            .0
+            .filter(|(_, keys)| {
+                units[name_end..keys.start - 1]
+                    .iter()
+                    .all(|&u| scan::tex_space(u) || is(u, '\n'))
+            })
+            .ok_or_else(messages::metadata_unread)?;
         Ok(Metadata {
             command: start..keys.end + 1,
             entries: entries(units, keys.clone()),
@@ -389,10 +373,6 @@ pub fn switch(text: &str, on: bool) -> Result<Vec<(Place, String)>, Message> {
     }
 }
 
-fn spaces_before(units: &[u16], from: usize, at: usize) -> bool {
-    units[from..at].iter().all(|&u| scan::tex_space(u))
-}
-
 /// The key as it goes in first among a `\DocumentMetadata`'s keys: on a line of its own, indented as they are, when
 /// they each have their own line.
 fn added(text: &Text, metadata: &Metadata) -> String {
@@ -401,8 +381,9 @@ fn added(text: &Text, metadata: &Metadata) -> String {
         return "tagging=on".to_owned();
     };
     let line = text.around(first.core.start);
-    let own_lines = line.start > keys.start && spaces_before(units, line.start, first.core.start);
-    if own_lines && spaces_before(units, keys.start, text.around(keys.start).end) {
+    let own_lines =
+        line.start > keys.start && scan::blank_line(&units[line.start..first.core.start]);
+    if own_lines && scan::blank_line(&units[keys.start..text.around(keys.start).end]) {
         let indent = String::from_utf16_lossy(&units[line.start..first.core.start]);
         format!("\n{indent}tagging=on,")
     } else {
@@ -416,39 +397,52 @@ fn removed(text: &Text, metadata: &Metadata) -> Vec<Range<usize>> {
     let units = &text.units;
     let alone = |at: &Range<usize>| {
         let (first, last) = (text.around(at.start), text.around(at.end));
-        let alone =
-            spaces_before(units, first.start, at.start) && spaces_before(units, at.end, last.end);
+        let alone = scan::blank_line(&units[first.start..at.start])
+            && scan::blank_line(&units[at.end..last.end]);
         alone.then_some(first.start..last.next)
     };
-    let keys = &units[metadata.keys.clone()];
-    let only = metadata.entries.len() == 1 && !keys.iter().any(|&u| is(u, '%'));
-    if only && let Some(line) = alone(&metadata.command) {
+    if metadata.entries.iter().all(|key| key.name == KEY)
+        && !units[metadata.command.clone()].contains(&u16::from(b'%'))
+        && let Some(line) = alone(&metadata.command)
+    {
         return vec![line];
     }
-    let entries = &metadata.entries;
-    let removed = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.name == KEY);
-    let removed = removed.map(|(index, entry)| {
-        let end = entry.comma.map_or(entry.core.end, |comma| comma + 1);
-        let line = (text.around(entry.core.start).start > metadata.keys.start)
-            .then(|| alone(&(entry.core.start..end)))
-            .flatten();
-        let before = index
-            .checked_sub(1)
-            .and_then(|before| entries[before].comma);
-        match (line, entry.comma, before) {
-            (Some(line), ..) => line,
-            (None, Some(_), _) => {
-                let spaces = units[end..].iter().take_while(|&&u| scan::tex_space(u));
-                entry.core.start..end + spaces.count()
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    for entry in metadata.tagging() {
+        let mut cut = entry.core.clone();
+        if let Some(comma) = entry.comma {
+            if units[cut.end..comma].contains(&u16::from(b'%')) {
+                cuts.push(cut);
+                cut = comma..comma;
             }
-            (None, None, Some(before)) => before..end,
-            (None, None, None) => entry.core.clone(),
+            cut.end = comma + 1;
         }
-    });
-    removed.collect()
+        if let Some(line) = alone(&cut) {
+            cuts.push(line);
+            continue;
+        }
+        // Adjacent keys share a comma. Treat the run as one deletion before taking a
+        // preceding comma, and never cross a line or a comment to reach it.
+        if let Some(last) =
+            cuts.pop_if(|last| last.end == cut.start && !is(units[last.end - 1], '\n'))
+        {
+            cut.start = last.start;
+        }
+        if entry.comma.is_some() {
+            cut.end += units[cut.end..]
+                .iter()
+                .take_while(|&&u| scan::tex_space(u))
+                .count();
+        } else if let Some(at) = units[..cut.start]
+            .iter()
+            .rposition(|&u| !scan::tex_space(u))
+            && is(units[at], ',')
+        {
+            cut.start = at;
+        }
+        cuts.push(cut);
+    }
+    cuts
 }
 
 #[cfg(test)]
@@ -458,13 +452,59 @@ mod tests {
     fn switched(text: &str, on: bool) -> String {
         let lines = Text::new(text).lines;
         let mut units: Vec<u16> = text.encode_utf16().collect();
-        let mut edits = switch(text, on).unwrap();
-        edits.sort_by_key(|(place, _)| std::cmp::Reverse(*place));
-        for (place, to) in edits {
+        let mut limit = units.len();
+        for (place, to) in switch(text, on).unwrap().into_iter().rev() {
             let start = (lines[place.line as usize - 1] + place.column) as usize;
+            assert!(start + place.length as usize <= limit, "overlapping edits");
+            limit = start;
             units.splice(start..start + place.length as usize, to.encode_utf16());
         }
         String::from_utf16(&units).unwrap()
+    }
+
+    #[test]
+    fn off_removes_repeated_keys_without_ever_taking_the_same_comma_twice() {
+        let tagged =
+            "\\DocumentMetadata{lang=en, tagging=off, tagging=on}\n\\documentclass{article}\n";
+        assert_eq!(state(tagged), Tagging::On);
+        assert_eq!(
+            switched(tagged, false),
+            "\\DocumentMetadata{lang=en}\n\\documentclass{article}\n"
+        );
+    }
+
+    #[test]
+    fn off_leaves_comments_beside_the_key_in_place() {
+        let tagged = "\\DocumentMetadata{lang=en, % English\n  tagging=on}\n";
+        assert_eq!(
+            switched(tagged, false),
+            "\\DocumentMetadata{lang=en, % English\n  }\n"
+        );
+        let tagged = "\\DocumentMetadata{tagging=on% keep\n, lang=en}\n";
+        assert_eq!(
+            switched(tagged, false),
+            "\\DocumentMetadata{% keep\nlang=en}\n"
+        );
+    }
+
+    #[test]
+    fn empty_descriptions_still_need_alternative_text() {
+        for (options, missing) in [
+            ("alt={}", true),
+            ("alt={A cat}, alt={ }", true),
+            ("tag=artifact, alt={}", true),
+            ("alt={}, artifact", false),
+            ("actualtext=", true),
+            ("alt={A cat, asleep}", false),
+            ("tag=artifact", false),
+        ] {
+            let text = Text::new(&format!("[{options}]{{cat}}"));
+            assert_eq!(
+                undescribed(&text.units, "includegraphics", 0).is_some(),
+                missing,
+                "{options}"
+            );
+        }
     }
 
     #[test]
@@ -572,6 +612,10 @@ mod tests {
         );
         assert_eq!(
             refused("\\DocumentMetadata{lang=en\n\\documentclass{article}\n"),
+            "metadata_unread"
+        );
+        assert_eq!(
+            refused("\\DocumentMetadata[options]{lang=en}\n\\documentclass{article}\n"),
             "metadata_unread"
         );
         assert!(switch("\\input{preamble}\n", false).unwrap().is_empty());

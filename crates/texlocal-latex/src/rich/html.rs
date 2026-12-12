@@ -4,13 +4,10 @@ use std::iter::Peekable;
 use std::mem::take;
 use std::vec::IntoIter;
 
-use super::{Block, Inline, Table, normalised};
+use super::{Block, Inline, Table, flattened, normalised};
 
 pub fn read(html: &str) -> Vec<Block> {
-    let root = parse(html);
-    let mut reader = Reader::default();
-    reader.children(&root, Style::default());
-    normalised(reader.finish())
+    normalised(blocks(&parse(html), Style::default()))
 }
 
 #[derive(Default)]
@@ -80,6 +77,7 @@ impl Element {
         style.filter_map(|declaration| {
             let (property, value) = declaration.split_once(':')?;
             let lower = |text: &str| text.trim().to_ascii_lowercase();
+            let value = value.split_once('!').map_or(value, |(value, _)| value);
             Some((lower(property), lower(value)))
         })
     }
@@ -104,6 +102,7 @@ impl Element {
     fn text(&self) -> String {
         let text = self.children.iter().map(|child| match child {
             Node::Text(text) => text.clone(),
+            Node::Element(element) if hidden(element) => String::new(),
             Node::Element(element) if element.name == "br" => "\n".to_owned(),
             Node::Element(element) => element.text(),
         });
@@ -384,8 +383,6 @@ struct Reader {
     items: Vec<Item>,
     /// Whether the paragraph so far ends in a word, so that white space after it is a space.
     word: bool,
-    /// Whether this reads a table cell, where a line break is a space.
-    cell: bool,
 }
 
 impl Reader {
@@ -409,19 +406,18 @@ impl Reader {
     }
 
     fn element(&mut self, element: &Element, style: Style) {
-        if hidden(element) {
+        if hidden(element) || marker(element) {
             return;
         }
         let style = style.with(element);
         let name = element.name.as_str();
         match name {
-            "br" if self.cell => self.text(" ", style),
             "br" => {
                 self.inlines.push(Inline::LineBreak);
                 self.word = false;
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                let inlines = inlines(element, style, false);
+                let inlines = flattened(blocks(element, style), false);
                 let level = name[1..].parse().unwrap_or(1);
                 self.push(Block::Heading { level, inlines });
             }
@@ -437,7 +433,7 @@ impl Reader {
                     level,
                     ordered: marker.starts_with(char::is_alphanumeric)
                         && marker.ends_with(['.', ')']),
-                    inlines: inlines(element, style, false),
+                    inlines: flattened(blocks(element, style), false),
                 });
             }
             "p" | "div" | "section" | "article" | "figure" | "figcaption" | "dt" | "dd" => {
@@ -514,9 +510,8 @@ impl Reader {
 /// Whether the page an element is from doesn't show it.
 fn hidden(element: &Element) -> bool {
     let unshown = |(property, value): (String, String)| {
-        let value = value.split('!').next().unwrap_or_default().trim_end();
         matches!(
-            (property.as_str(), value),
+            (property.as_str(), value.as_str()),
             ("display", "none") | ("mso-hide", "all")
         )
     };
@@ -524,7 +519,6 @@ fn hidden(element: &Element) -> bool {
         || element.attribute("hidden").is_some()
         || element.attribute("aria-hidden") == Some("true")
         || element.declarations().any(unshown)
-        || marker(element)
 }
 
 fn tex(element: &Element) -> bool {
@@ -577,29 +571,15 @@ fn blocks(element: &Element, style: Style) -> Vec<Block> {
     reader.finish()
 }
 
-/// An element's inline content, its paragraphs run together.
-fn inlines(element: &Element, style: Style, cell: bool) -> Vec<Inline> {
-    let mut reader = Reader {
-        cell,
-        ..Reader::default()
-    };
-    reader.children(element, style);
-    let paragraphs = reader.finish().into_iter().filter_map(|block| match block {
-        Block::Paragraph(inlines) | Block::Heading { inlines, .. } => Some(inlines),
-        _ => None,
-    });
-    paragraphs
-        .collect::<Vec<_>>()
-        .join(&Inline::Text(" ".to_owned()))
-}
-
 /// A list's items, anything else inside it, such as a list nested beside its item rather than in it, joining the item
 /// before.
 fn list(element: &Element, style: Style) -> Block {
     let mut items: Vec<Vec<Block>> = Vec::new();
     for child in &element.children {
         match child {
-            Node::Element(item) if item.name == "li" => items.push(blocks(item, style.with(item))),
+            Node::Element(item) if item.name == "li" && !hidden(item) => {
+                items.push(blocks(item, style.with(item)));
+            }
             other => {
                 let mut reader = Reader::default();
                 reader.node(other, style);
@@ -619,33 +599,34 @@ fn list(element: &Element, style: Style) -> Block {
 
 /// A table's rows, the first a header when it has a `th` or sits in a `thead`. Tables inside it are read as text.
 fn table(element: &Element, style: Style) -> Block {
-    let mut rows = Vec::new();
-    collect_rows(element, false, &mut rows);
-    let header = rows
-        .first()
-        .is_some_and(|(row, head)| *head || row.elements().any(|cell| cell.name == "th"));
-    let cells = |(row, _): &(&Element, bool)| {
-        let style = style.with(row);
-        let cells = row
-            .elements()
-            .filter(|cell| matches!(cell.name.as_str(), "td" | "th"));
-        cells
-            .map(|cell| inlines(cell, style.with(cell), true))
-            .collect()
-    };
-    Block::Table(Table {
-        rows: rows.iter().map(cells).collect(),
-        header,
-        caption: Vec::new(),
-    })
-}
-
-fn collect_rows<'a>(element: &'a Element, head: bool, rows: &mut Vec<(&'a Element, bool)>) {
-    for child in element.elements() {
-        match child.name.as_str() {
-            "tr" => rows.push((child, head)),
-            "table" => {}
-            name => collect_rows(child, head || name == "thead", rows),
+    fn rows(element: &Element, style: Style, head: bool, table: &mut Table) {
+        for child in element.elements().filter(|child| !hidden(child)) {
+            let style = style.with(child);
+            match child.name.as_str() {
+                "table" => {}
+                "tr" => {
+                    let mut row = Vec::new();
+                    for cell in child.elements().filter(|cell| !hidden(cell)) {
+                        if matches!(cell.name.as_str(), "th" | "td") {
+                            if table.rows.is_empty() && (head || cell.name == "th") {
+                                table.header = true;
+                            }
+                            row.push(flattened(blocks(cell, style.with(cell)), true));
+                        }
+                    }
+                    if !row.is_empty() {
+                        table.rows.push(row);
+                    }
+                }
+                name => rows(child, style, head || name == "thead", table),
+            }
         }
     }
+    let mut table = Table {
+        rows: Vec::new(),
+        header: false,
+        caption: Vec::new(),
+    };
+    rows(element, style, false, &mut table);
+    Block::Table(table)
 }

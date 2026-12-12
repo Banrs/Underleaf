@@ -116,6 +116,21 @@ Inside a div.
 }
 
 #[test]
+fn an_untitled_document_keeps_its_authors_and_date_and_uses_their_script() {
+    let json = r#"{"pandoc-api-version":[1,23,1],"meta":{
+        "author":{"t":"MetaString","c":"שירה"},"date":{"t":"MetaString","c":"2026"}
+    },"blocks":[]}"#;
+    let document = pandoc::read(json, |_| None).unwrap();
+    let main = write::document(&document, false);
+    assert_eq!(main.engine, Engine::Lualatex);
+    assert!(
+        main.text
+            .contains("\\title{}\n\\author{שירה}\n\\date{2026}")
+    );
+    assert!(main.text.contains("\\maketitle"));
+}
+
+#[test]
 fn without_a_bibliography_or_anything_needing_a_package_a_main_file_is_bare() {
     let document = pandoc::read(&fixture("everything.json"), |_| None).unwrap();
     let written = write::document(&document, false).text;

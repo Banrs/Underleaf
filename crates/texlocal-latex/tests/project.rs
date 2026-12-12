@@ -95,8 +95,41 @@ fn checks_read_what_the_import_package_brings_in_from_the_folders_it_reads_from(
 }
 
 #[test]
+fn subfiles_resolve_sibling_inputs_before_the_projects_root() {
+    let scan = project(
+        &[
+            ("main.tex", "\\subfile{chapter/body}\n\\ref{here}"),
+            ("chapter/body.tex", "\\input{note}"),
+            ("chapter/note.tex", "\\label{here}"),
+            ("note.tex", "\\label{elsewhere}"),
+        ],
+        &["article"],
+    );
+    assert!(found(&scan).is_empty());
+}
+
+#[test]
+fn only_bib_files_can_receive_new_entries() {
+    let main = "\\addbibresource{main.tex}\n\\bibliography{notes,refs}\n\\addbibresource{more.bib}";
+    let scan = project(
+        &[
+            ("main.tex", main),
+            ("notes", "Private notes"),
+            ("refs.bib", ""),
+            ("more.bib", ""),
+            ("more.bib.bib", ""),
+        ],
+        &[],
+    );
+    assert_eq!(
+        project::bibliographies(&scan, "main.tex"),
+        ["refs.bib", "more.bib"]
+    );
+}
+
+#[test]
 fn directives_after_the_document_ends_do_not_affect_project_checks() {
-    let main = "\\begin{document}\n\\ref{missing} \\cite{absent}\n\\end{document}\n\
+    let main = "\\begin{document}\n\\ref{missing} \\cite{absent}\n\\end{document}\\section{Draft}\n\
         \\documentclass{article}\n\\usepackage{xr}\n\\RequirePackage{lastpage}\n\
         \\bibliography{missing}\n\\addbibresource{ignored.bib}\n";
     let scan = project(&[("main.tex", main), ("ignored.bib", "@book{one,}\n")], &[]);
@@ -113,6 +146,11 @@ fn directives_after_the_document_ends_do_not_affect_project_checks() {
         ]
     );
     assert!(project::bibliographies(&scan, "main.tex").is_empty());
+    assert!(
+        project::analyze(&scan, Some("main.tex"), None)
+            .outline
+            .is_empty()
+    );
     let facts = &scan.facts["main.tex"];
     assert!(facts.packages.is_empty());
     assert_eq!(facts.new_package, None);
@@ -353,8 +391,13 @@ fn the_word_count_takes_the_text_a_reader_sees_and_leaves_out_what_only_latex_re
     assert_eq!(words("\\begin{abstract}\nWe show it.\n\\end{abstract}"), 3);
     assert_eq!(
         words("\\begin{tabular}{ll}\nName & Value \\\\\n\\end{tabular}"),
-        3
+        2
     );
+    assert_eq!(
+        words("\\begin{tabularx}{10cm}[t]{Xr}A & B\\end{tabularx}"),
+        2
+    );
+    assert_eq!(words("\\import{chapters/}{intro}\\subinputfrom{a/}{b}"), 0);
     assert_eq!(words("$x + y$ and \\[ a = b \\]"), 1);
     assert_eq!(words("$x \\text{if so}$"), 2);
     assert_eq!(words("% a comment\nText % and another"), 1);

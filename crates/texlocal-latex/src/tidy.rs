@@ -2,19 +2,19 @@
 //! most, and entries never cited. Each finding comes with the change that fixes it, when there is one, and nothing is
 //! changed until that change is asked for.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::bib::{self, field, fields};
+use crate::bib::{self, field};
 use crate::cite::{self, Work};
-use crate::facts::{Facts, Place};
+use crate::facts::Place;
 use crate::message::Message;
 use crate::syntax::Text;
-use crate::{FileKind, messages, utf16};
+use crate::{messages, utf16};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -63,23 +63,30 @@ struct Entry<'a> {
     line: u32,
     kind: String,
     key: &'a str,
+    repeated: bool,
     fields: Vec<(String, String)>,
 }
 
 fn entries(bibs: &[(String, String)]) -> Vec<Entry<'_>> {
-    let mut entries = Vec::new();
+    let mut entries: Vec<Entry<'_>> = Vec::new();
+    let mut seen = HashMap::new();
     for (file, text) in bibs {
         let (mut line, mut counted) = (1, 0);
-        for (entry, body) in bib::references(text) {
-            let key = entry.get(2).expect("an entry has a key");
+        for (key, record) in bib::references(text) {
             line += text[counted..key.start()].matches('\n').count() as u32;
             counted = key.start();
+            let key = key.as_str();
+            let previous = seen.insert(key.to_ascii_lowercase(), entries.len());
+            if let Some(index) = previous {
+                entries[index].repeated = true;
+            }
             entries.push(Entry {
                 file,
                 line,
-                kind: entry[1].to_ascii_lowercase(),
-                key: key.as_str(),
-                fields: fields(body),
+                kind: record.kind.to_ascii_lowercase(),
+                key,
+                repeated: previous.is_some(),
+                fields: record.fields(),
             });
         }
     }
@@ -145,23 +152,33 @@ fn duplicates(entries: &[Entry], cited: impl Fn(&Entry) -> bool) -> Vec<Option<u
         .map(|entry| Work::of(&entry.fields))
         .collect();
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut of: Vec<usize> = Vec::with_capacity(entries.len());
-    for i in 0..entries.len() {
-        let same = |&j: &usize| entries[j].key != entries[i].key && works[j].same(&works[i]);
-        let group = groups.iter().position(|group| group.iter().all(same));
-        of.push(group.unwrap_or(groups.len()));
-        match group {
-            Some(group) => groups[group].push(i),
+    for (i, entry) in entries.iter().enumerate() {
+        if entry.repeated {
+            continue;
+        }
+        let same = |&j: &usize| works[j].same(&works[i]);
+        match groups.iter_mut().find(|group| group.iter().all(same)) {
+            Some(group) => group.push(i),
             None => groups.push(vec![i]),
         }
     }
-    let kept = |group: &Vec<usize>| {
-        let cited = group.iter().find(|&&i| cited(&entries[i]));
-        *cited.unwrap_or(&group[0])
-    };
-    let kept: Vec<usize> = groups.iter().map(kept).collect();
-    let kept = |i: usize| Some(kept[of[i]]).filter(|&k| entries[k].key != entries[i].key);
-    (0..entries.len()).map(kept).collect()
+    let mut targets = vec![None; entries.len()];
+    for group in groups {
+        let keep = *group
+            .iter()
+            .find(|&&i| cited(&entries[i]))
+            .unwrap_or(&group[0]);
+        for i in group {
+            if i != keep && !points_to(&entries[keep], entries[i].key) {
+                targets[i] = Some(keep);
+            }
+        }
+    }
+    targets
+}
+
+fn points_to(entry: &Entry<'_>, key: &str) -> bool {
+    field(&entry.fields, "crossref").map(str::trim) == Some(key)
 }
 
 /// The fields BibTeX needs for each type of entry, each with the names that give it, biblatex's among them.
@@ -231,7 +248,9 @@ fn unlike_most<'e, 'a>(entries: &'e [Entry<'a>]) -> Vec<(&'e Entry<'a>, &'a str,
         .iter()
         .map(|entry| entry.key.to_lowercase())
         .collect();
-    let unlike = entries.iter().filter(|entry| !regex.is_match(entry.key));
+    let unlike = entries
+        .iter()
+        .filter(|entry| !entry.repeated && !regex.is_match(entry.key));
     let unlike = unlike.map(|entry| {
         let base = in_shape(shape, cite::key_parts(&entry.fields));
         let key = base.map(|base| cite::free(&base, |key| taken.contains(&key.to_lowercase())));
@@ -255,11 +274,22 @@ fn in_shape(shape: usize, [surname, year, word]: [Option<String>; 3]) -> Option<
 pub fn mergeable(bibs: &[(String, String)], remove: &str, keep: &str) -> Result<String, Message> {
     let entries = entries(bibs);
     let entry = |key| {
-        let entry = entries.iter().find(|entry| entry.key == key);
-        entry.ok_or_else(|| messages::no_citation(key))
+        let entry = entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .ok_or_else(|| messages::no_citation(key))?;
+        if entry.repeated {
+            return Err(messages::citation_defined_twice(
+                key, entry.line, entry.file,
+            ));
+        }
+        Ok(entry)
     };
     let (removed, kept) = (entry(remove)?, entry(keep)?);
-    if remove == keep || !Work::of(&removed.fields).same(&Work::of(&kept.fields)) {
+    if remove == keep
+        || points_to(kept, remove)
+        || !Work::of(&removed.fields).same(&Work::of(&kept.fields))
+    {
         return Err(messages::not_same_work(remove, keep));
     }
     Ok(removed.file.to_owned())
@@ -268,26 +298,44 @@ pub fn mergeable(bibs: &[(String, String)], remove: &str, keep: &str) -> Result<
 /// What merging `remove` into `keep` changes in a bibliography: a `crossref` to `remove` names `keep`, and, when the
 /// file `holds` it, the entry `remove` is taken out with the blank lines after it.
 pub fn merged(text: &str, remove: &str, keep: &str, holds: bool) -> Vec<(Place, String)> {
-    let facts = Facts::read(text, FileKind::Bib);
-    let crossrefs = facts.uses.iter().filter(|used| used.name == remove);
-    let mut edits: Vec<(Place, String)> = crossrefs.map(|used| (used.place, keep.into())).collect();
-    let entry = bib::references(text).find(|(entry, _)| &entry[2] == remove);
-    if let Some((entry, body)) = entry.filter(|_| holds) {
-        let (mut start, end) = (
-            entry.get_match().start(),
-            entry.get_match().end() + bib::end(body),
-        );
-        let end = text.len() - text[end..].trim_start().len();
-        // The last entry takes the blank lines before it instead, so the file still ends with a line break.
-        if end == text.len() {
-            let kept = text[..start].trim_end().len();
-            let line_end = text[kept..start].find('\n').map_or(0, |at| at + 1);
-            start = if kept == 0 { 0 } else { kept + line_end };
-        }
-        let units = |byte| utf16::len(&text[..byte]);
-        let place = Place::of(&Text::new(text), units(start)..units(end));
-        edits.push((place, String::new()));
-        edits.sort_by_key(|(place, _)| *place);
+    let source = Text::new(text);
+    let mut edits = Vec::new();
+    let mut removed = false;
+    let (mut byte, mut unit) = (0, 0);
+    let mut units = |to| {
+        unit += utf16::len(&text[byte..to]);
+        byte = to;
+        unit
+    };
+    for (key, record) in bib::references(text) {
+        let (range, replacement) = if holds && key.as_str() == remove {
+            if removed {
+                return Vec::new();
+            }
+            removed = true;
+            let mut start = record.span.start;
+            let mut end = text.len() - text[record.span.end..].trim_start().len();
+            // The last entry takes the blank lines before it, leaving a final line break.
+            if end == text.len() {
+                let kept = text[..start].trim_end().len();
+                let line_end = text[kept..start].find('\n').map_or(0, |at| at + 1);
+                start = if kept == 0 { 0 } else { kept + line_end };
+            } else if let Some(newline) = text[record.span.end..end].rfind('\n') {
+                // Remove this entry's indentation and keep the next line's.
+                let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
+                if text[line..start].trim().is_empty() {
+                    start = line;
+                }
+                end = record.span.end + newline + 1;
+            }
+            (start..end, String::new())
+        } else if let Some(at) = record.crossref().filter(|at| &text[at.clone()] == remove) {
+            (at, keep.to_owned())
+        } else {
+            continue;
+        };
+        let place = Place::of(&source, units(range.start)..units(range.end));
+        edits.push((place, replacement));
     }
     edits
 }
@@ -433,5 +481,53 @@ mod tests {
             merged("@book{a, title={T}}\n", "a", "b", true)[0].0.length,
             20
         );
+    }
+
+    #[test]
+    fn an_ambiguous_key_is_never_a_merge_target_or_source() {
+        let bib = "@book{one, title={A}}\n@book{two, title={A}}\n@book{one, title={B}}";
+        assert!(tidied(bib, &["*"]).iter().all(|f| f.3.is_none()));
+        assert!(
+            tidied(&bib.replace("one, title={B}", "ONE, title={B}"), &["*"])
+                .iter()
+                .all(|f| f.3.is_none())
+        );
+        assert!(merged("@book{one,}\n\n@book{one,}", "one", "two", true).is_empty());
+        let bibs = [("refs.bib".into(), bib.into())];
+        for (remove, keep) in [("one", "two"), ("two", "one")] {
+            assert_eq!(
+                mergeable(&bibs, remove, keep).unwrap_err().id,
+                "citation_defined_twice"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deleted_entry_cannot_also_receive_a_crossref_edit() {
+        let bib = "@book{a, title={A}}\n@book{b, title={A}, crossref={b}}";
+        let edits = merged(bib, "b", "a", true);
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].1.is_empty());
+    }
+
+    #[test]
+    fn merging_preserves_the_next_entrys_indentation_and_utf16_offsets() {
+        let removed = "  @book{b, title={😀}}\n\n";
+        let bib = format!("{removed}    @inbook{{c, crossref={{b}}}}");
+        let edits = merged(&bib, "b", "a", true);
+        assert_eq!(
+            edits[0].0,
+            Place::of(&Text::new(&bib), 0..utf16::len(removed))
+        );
+        assert_eq!((edits[1].0.line, edits[1].0.column), (3, 25));
+    }
+
+    #[test]
+    fn a_merge_cannot_delete_an_unfinished_entry_or_make_the_kept_one_its_own_parent() {
+        let incomplete = "@book{a, title={A}}\n@book{b, title={A}\n@string{j={Journal}}";
+        assert!(merged(incomplete, "b", "a", true).is_empty());
+        let child = "@book{a, title={A}, crossref={b}}\n@book{b, title={A}}";
+        let bibs = [("refs.bib".into(), child.into())];
+        assert!(mergeable(&bibs, "b", "a").is_err());
     }
 }

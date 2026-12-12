@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::scan::{Visit, arguments};
+use super::scan::{Visit, arguments, environment_name};
 use super::{Checker, SourceDocument, Text, TextRange, catalog::CATALOG, clamp, span};
 
 impl SourceDocument {
@@ -58,7 +58,7 @@ fn merge_range(ranges: &mut Vec<TextRange>, range: TextRange) {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Names {
-    from: Option<usize>,
+    from: Option<(usize, u8)>,
     parsed_until: usize,
 }
 
@@ -70,16 +70,37 @@ impl Names {
         end: usize,
         found: impl FnMut(TextRange),
     ) {
-        if command_start >= self.parsed_until && CATALOG.takes_names(name) {
-            self.from = Some(name_end);
-            self.resume(text, end, found);
+        if command_start < self.parsed_until {
+            return;
         }
+        let count = match name {
+            _ if crate::facts::is_import(name) => 2,
+            "begin" => match environment_name(&text.units[..end], name_end) {
+                Some((env, _)) => match String::from_utf16_lossy(env).trim() {
+                    "tabularx" | "tabular*" => 3,
+                    "tabular" | "longtable" | "array" => 2,
+                    _ => 1,
+                },
+                None => 1,
+            },
+            _ if CATALOG.takes_names(name) => 1,
+            _ => return,
+        };
+        self.from = Some((name_end, count));
+        self.resume(text, end, found);
     }
 
     pub(crate) fn resume(&mut self, text: &Text, end: usize, mut found: impl FnMut(TextRange)) {
-        if let Some(from) = self.from {
+        if let Some((mut from, count)) = self.from {
             let units = &text.units[..end];
-            self.parsed_until = arguments(units, from, |r, _| found(span(r.start, r.len()))).0;
+            for _ in 0..count {
+                let (stop, closed) = arguments(units, from, |r, _| found(span(r.start, r.len())));
+                self.parsed_until = stop;
+                if !closed {
+                    break;
+                }
+                from = stop;
+            }
         }
     }
 }

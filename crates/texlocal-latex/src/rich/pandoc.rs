@@ -1,7 +1,5 @@
 //! Pandoc's document tree, as `pandoc --to json` writes it for any format it reads, from Pandoc 3 on.
 
-use std::mem::replace;
-
 use serde_json::Value;
 
 use super::{Block, Document, Inline, Table, normalised, trimmed};
@@ -25,7 +23,6 @@ pub fn read(json: &str, image: impl FnMut(&str) -> Option<String>) -> Result<Doc
         left_out: Vec::new(),
         figures: Vec::new(),
         held: 0,
-        flat: false,
     };
     let meta = &tree["meta"];
     let mut title = reader.meta_inlines(&meta["title"]);
@@ -64,9 +61,6 @@ struct Reader<F> {
     figures: Vec<Block>,
     /// How many footnotes and table cells hold what is being read, where a figure can't go.
     held: usize,
-    /// Whether blocks are being run together into a line, as a table cell or a caption holds them, where a line break
-    /// or display maths can't go.
-    flat: bool,
 }
 
 fn list(value: &Value) -> &[Value] {
@@ -208,7 +202,6 @@ impl<F: FnMut(&str) -> Option<String>> Reader<F> {
         match inline["t"].as_str().unwrap_or_default() {
             "Str" => read.push(Inline::Text(text(c))),
             "Space" | "SoftBreak" => read.push(Inline::Text(" ".into())),
-            "LineBreak" if self.flat => read.push(Inline::Text(" ".into())),
             "LineBreak" => read.push(Inline::LineBreak),
             "Emph" => read.push(Inline::Emphasis(self.inlines(c))),
             "Strong" => read.push(Inline::Strong(self.inlines(c))),
@@ -246,9 +239,7 @@ impl<F: FnMut(&str) -> Option<String>> Reader<F> {
                 read.push(Inline::Cite(ids));
             }
             "Code" => read.push(Inline::Code(text(&c[1]))),
-            "Math" if c[0]["t"] == "DisplayMath" && !self.flat => {
-                read.push(Inline::DisplayMath(text(&c[1])))
-            }
+            "Math" if c[0]["t"] == "DisplayMath" => read.push(Inline::DisplayMath(text(&c[1]))),
             "Math" => read.push(Inline::Math(text(&c[1]))),
             "RawInline" if tex(&c[0]) => read.push(Inline::Raw(text(&c[1]))),
             "RawInline" => self.raw(&c[0]),
@@ -276,12 +267,7 @@ impl<F: FnMut(&str) -> Option<String>> Reader<F> {
 
     /// Blocks run together as inlines, a space between them.
     fn flattened(&mut self, blocks: &Value) -> Vec<Inline> {
-        let flat = replace(&mut self.flat, true);
-        let blocks = self.held(|reader| reader.blocks(blocks));
-        self.flat = flat;
-        let mut inlines = Vec::new();
-        flatten(blocks, &mut inlines);
-        inlines
+        super::flattened(self.held(|reader| reader.blocks(blocks)), true)
     }
 
     /// The rows of the head, then of each body, then of the foot, a merged cell's content in its first cell and the
@@ -328,26 +314,5 @@ fn covered(cells: &mut Vec<Vec<Inline>>, below: &mut [u64]) {
     while let Some(spanned) = below.get_mut(cells.len()).filter(|spanned| **spanned > 0) {
         *spanned -= 1;
         cells.push(Vec::new());
-    }
-}
-
-fn flatten(blocks: Vec<Block>, inlines: &mut Vec<Inline>) {
-    for block in blocks {
-        if !inlines.is_empty() {
-            inlines.push(Inline::Text(" ".into()));
-        }
-        match block {
-            Block::Heading { inlines: more, .. } | Block::Paragraph(more) => inlines.extend(more),
-            Block::Image { caption, .. } => inlines.extend(caption),
-            Block::List { items, .. } => flatten(items.into_iter().flatten().collect(), inlines),
-            Block::Quote(blocks) => flatten(blocks, inlines),
-            Block::Table(table) => {
-                let cells = table.rows.into_iter().flatten().map(Block::Paragraph);
-                flatten(cells.collect(), inlines);
-            }
-            Block::Code(code) => inlines.push(Inline::Code(code)),
-            Block::Math(tex) => inlines.push(Inline::Math(tex)),
-            Block::Raw(tex) => inlines.push(Inline::Raw(tex)),
-        }
     }
 }
