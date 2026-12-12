@@ -33,9 +33,10 @@ private struct FindHeader: View {
                     // Replace All changes every match in the project, so it waits until the filter no longer hides any.
                     let filtered = !project.navigator.searchFilter.isEmpty
                     Button("Replace All") { Task { await project.replaceAll() } }
-                        .disabled(search.hitCount == 0 || filtered)
+                        .disabled(filtered)
                         .help(filtered ? "Clear the filter to replace every match" : "Replace all search results")
                 }
+                .disabled(!search.canReplace)
             }
             if hits > 0 {
                 Text("^[\(hits) result](inflect: true) in ^[\(groups.count) file](inflect: true)")

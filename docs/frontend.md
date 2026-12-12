@@ -42,29 +42,31 @@ callbacks to the model and carries out events after the model handles them.
 Most properties read the store. `project.files` holds Finder-sorted files; the array's `ordered` and `node(at:)` live
 in `Models.swift`. Kept outline and styles avoid word-count redraws. The model holds caret/scroll headings, expanded
 folders and folded outline headings. `SetUiState` saves the sets; `savePlace` saves file, line, PDF zoom and place.
-`load` restores before allowing UI patches. A rename remaps the sets the model holds, not the saved copy, so a folder
-opened while it is pending stays open.
+`load` restores before allowing UI patches. The `renamed` event remaps the window's current sets, selection, recent
+files and navigation trail for moves by the user or an agent. Folders opened while a rename is pending stay open.
 
 `NavigatorModel.swift` holds `Navigator` and `NavigatorModel`: navigator choice, filters and recents;
 `BuildPanelModel.swift` holds log state. `ProjectSearch.swift` rejects stale replies; `ProjectNotices.swift` holds
 passing status. `Trail` in `Models.swift` holds Back and Forward places, beside outline and LaTeX extensions. The
 observable models update their own readers.
 
-`ProjectModel+Build.swift` handles builds and issues; `+Files.swift` handles file operations and undo; `+Live.swift`
-handles Live Preview and SyncTeX; `+Edits.swift` handles project-wide edits. `ProjectEdits` carries versioned edits,
-written files and a preceding snapshot. If the editor refuses stale edits, the model restores other written files.
-Single-hit replacement checks current text.
+`ProjectModel+Build.swift` handles builds and issues, `+Files.swift` handles file operations and `+Live.swift` handles
+Live Preview and SyncTeX. `Undo.swift` pairs asynchronous undo and redo actions and skips queued reversals of a
+failed operation. `+Edits.swift` handles project-wide edits. `ProjectEdits` carries versioned edits, written files and
+a preceding snapshot. If the editor refuses stale edits, the model restores other written files. Both Replace actions
+wait for results that match the search field and options. Single-hit replacement also checks current text.
 
 ## What a command goes through
 
-`MenuCommand` in `Commands.swift` supplies titles, shortcuts and an optional `EditorCommand` or `PDFAction`. Menus in
-`AppCommands.swift`, toolbar and context menus reach `WindowModel.perform(_:on:)`; `AppModel.isEnabled` is their shared
-rule. `CommandItem` menu items and Inline Math also require the source to have the keyboard.
+`MenuCommand` in `Commands.swift` supplies titles and shortcuts. Menus in `AppCommands.swift`, toolbar and context
+menus reach `WindowModel.perform(_:on:)`, which routes each command once to its handler. `AppModel.isEnabled` is their
+shared rule. `CommandItem` menu items and Inline Math also require the source to have the keyboard.
 
 Bold goes through `ProjectViews` to `SourceEditor.swift`, which asks `SourceDocument` for core edits and uses
-`SourceTextView.apply(_:named:)`. Compile sends a session request that saves before building; sections and the finished
+`SourceTextView.apply(_:named:)`. Add Citation sends a DOI or arXiv ID to the core's `AddReference` request, then
+inserts the returned key if the same file is still open. Compile saves before building. Sections and the finished
 event return through `ProjectModel.handle`. PDF actions reveal the pane before `WorkspaceViews.perform`. Standard
-editing, undo and find use the responder chain; `MainWindowController` routes find by the shown panes.
+editing, undo and find use the responder chain. `MainWindowController` routes find by the shown panes.
 
 ## The editor
 
@@ -144,8 +146,9 @@ its picker, Copy and filter over the log; `LogPane.swift` filters off the main t
 
 `Dialogs.swift` shares sheet fields, failures and actions; modals bind item alerts and file dialogs on clear
 backgrounds. `VersionHistory.swift` uses splits and a diff; Projects has a searchable list, templates and Quick Look
-thumbnails. Settings and Inspector use grouped forms. Symbols is a utility glass panel; `Colors.swift` supplies
-untinted text paper.
+thumbnails. Dialog fields use SwiftUI’s trailing text alignment for the prompt, caret and value. Settings and Inspector
+use grouped forms. The Agents pane keeps the form's scrolling for long lists of permissions. Symbols is a utility
+glass panel. `Colors.swift` supplies untinted text paper.
 
 ## The core boundary
 
@@ -202,7 +205,6 @@ The reviews kept these workarounds and measured choices; the commits record thei
 | Separate status item views and hover state | Observation and hover invalidate their own views; `cab54660` |
 | `BarLabelStyle` in `StatusBar.swift` | Stock `titleAndIcon` with `labelIconToTitleSpacing(4)` draws Not Saved and PDF Out of Date dimmer in the busy status bar; the `status-busy` renders differ |
 | `TreeRows` expansion bindings | `OutlineGroup` does not expose the needed expansion bindings and subtree action; `218d1632` |
-| `DialogField`'s measured width | A typed trailing space must move the text immediately; `8d6beeda` |
 | Version History's `DateFormatter` | Relative day names with time are kept together; `58c2db66` |
 | Projects' delayed progress and concentric card radius | Avoids flashes on short operations and keeps corners concentric; `fc00f571`, `302cfce5` |
 | Settings' `Double` stepper binding | The formatted Stepper requires a floating-point value; `3b2becc4` |
@@ -210,7 +212,6 @@ The reviews kept these workarounds and measured choices; the commits record thei
 | `answered` and the discard continuation | A sent conflict answer must not reappear; a discard belongs to its Close or Quit; `c16da776`, `02569560`, `8a756b86` |
 | Caret and scroll heading state | The heading follows whichever moved last; present in `53a57cf8`, whose message does not explain this choice |
 | `initialLoadComplete`, `livePreviewUsed`, `previewVersion` | Holds initial UI writes, remembers live use, refreshes non-text previews; `d91f89cc`, `3eb56840`, `caf76abe` |
-| Citation fetching in Swift | The LaTeX crate has no network; the app fetches and the core reads the entry; `a1f37945` |
 | PDF covers, deadline, cap and colour space | Hides blank tiles without main-thread drawing or colour conversion; `1d629dcb`, `d0ce6274`, `7b3a8ec1` |
 | `LiveFeed` loop and eight-page threshold | Coalesces updates; a cancelled read must leave its replacement alone; `7b4f362f`, `2da4b6e2` |
 | Native PDF find, `PDFText` lock and `lit` cache | Finder reads in the background; rebuilding thousands of selections costs up to 250 ms; `accd7a2c`, `8aeff504` |
@@ -226,7 +227,7 @@ The reviews kept these workarounds and measured choices; the commits record thei
 | Live rename remapping beside saved UI remapping | Keeps folder/fold changes made while the request waits; `249aa009` |
 | Source restoration after a failed editor call | Recovers the core's copy from the shown text; `74d1c7fa` |
 | SessionClient's owned tasks and late-reply checks | Closing cancels work and refuses late results; `4636bf12` |
-| Replace All's displayed query and options | Must act on the displayed search, which may trail the field; `88fecc05` |
+| Replace All's displayed query and options | Must wait for the field and displayed search to agree before changing files. See `88fecc05` |
 | Announcement-only failures while an alert is up | Deliberate per-window presentation policy; `787f70f9`, `8fb98f91` |
 | Completion's longest-detail measurement | Details truncate before commands and remain whole in help and VoiceOver; `1142b729` |
 | Zoom's font-sized measurement and padding calculation | Keeps native sizing without label-driven movement; `65c74548`, `5afdaf18` |

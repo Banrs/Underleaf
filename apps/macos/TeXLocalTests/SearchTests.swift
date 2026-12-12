@@ -62,6 +62,37 @@ struct SearchTests {
 }
 
 struct SearchIntegrationTests {
+    @Test func replacingWaitsForTheResultsToMatchTheFieldAndOptions() async throws {
+        let info = try await newProject(template: .blank)
+        let original = "cat dog"
+        try original.write(toFile: info.path + "/main.tex", atomically: true, encoding: .utf8)
+        let defaults = TestDefaults(), window = defaults.window()
+        let project = ProjectModel(id: info.id, window: window), views = WorkspaceViews(project: project)
+        try await project.load()
+        let search = project.search
+        search.query = "cat"
+        search.replacement = "fox"
+        await search.run { try await project.session.call($0) }
+        search.chosen = try #require(search.groups?.first?.hits.first?.id)
+        for asked in [ProjectSearch.Asked(query: "dog"), .init(query: "cat", matchCase: true), .init(query: "cat", wholeWords: true)] {
+            search.asked = asked
+            #expect(!search.canReplace)
+            await project.replaceChosen()
+            await project.replaceAll()
+            #expect(views.editor.textView.string == original)
+        }
+        search.query = "dog"
+        await search.run { try await project.session.call($0) }
+        #expect(search.canReplace)
+        project.navigator.searchFilter = "other.tex"
+        await project.replaceAll()
+        #expect(views.editor.textView.string == original)
+        project.navigator.searchFilter = ""
+        await project.replaceAll()
+        #expect(views.editor.textView.string == "cat fox")
+        #expect(await project.close().value)
+    }
+
     @Test(arguments: [false, true])
     func aPendingUsagesReplyCannotReplaceANewerSearchOrUsages(showUsages: Bool) async throws {
         let info = try await newProject(template: .blank)

@@ -59,9 +59,9 @@ struct WorkspaceModals: ViewModifier {
                      : "Another app changed “\(asked.path)” while it has unsaved changes here.")
             }
             .alert("Allow “\(asking?.program ?? "")” to Use “\(project.name)”?", item: Binding(get: { asking }, set: { _ in })) { agent in
-                Button("Always Allow") { window.app.answerAgent(agent.id, .alwaysAllow) }
-                Button("Allow for 24 Hours") { window.app.answerAgent(agent.id, .allowForADay) }
-                Button("Don’t Allow", role: .cancel) { window.app.answerAgent(agent.id, .dontAllow) }
+                Button("Always Allow") { window.answerAgent(agent.id, .alwaysAllow) }
+                Button("Allow for 24 Hours") { window.answerAgent(agent.id, .allowForADay) }
+                Button("Don’t Allow", role: .cancel) { window.answerAgent(agent.id, .dontAllow) }
             } message: { agent in
                 Text("“\(agent.program)” is asking to read, edit and compile this project. History keeps a version before its edits. You can change who may use TeXLocal in Settings › Agents.")
             }

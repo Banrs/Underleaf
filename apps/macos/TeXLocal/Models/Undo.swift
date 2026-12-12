@@ -4,19 +4,30 @@ private var undoLane: Task<Void, Never>?
 
 extension UndoManager {
     func registerAsyncUndo<Target: AnyObject>(withTarget target: Target, actionName: String,
-                                              reversal: @escaping @MainActor () -> Void,
-                                              work: @escaping @MainActor () async -> Bool) {
-        registerUndo(withTarget: target) { [weak self] _ in
-            reversal()
-            let previous = undoLane
-            undoLane = Task { await previous?.value; if await !work() { self?.removeAllActions(withTarget: target) } }
+                                              undo: @escaping @MainActor () async -> Bool,
+                                              redo: @escaping @MainActor () async -> Bool) {
+        // UndoManager needs the reverse action registered synchronously. A failure also invalidates
+        // any reversals already queued, e.g. Redo must not trash another file after a failed Put Back.
+        var failed = false
+        func register(_ manager: UndoManager, undoing: Bool) {
+            manager.registerUndo(withTarget: target) { [weak manager] _ in
+                guard let manager else { return }
+                register(manager, undoing: !undoing)
+                let previous = undoLane, step = undoing ? undo : redo
+                undoLane = Task {
+                    await previous?.value
+                    guard !failed, await !step() else { return }
+                    failed = true
+                    manager.removeAllActions(withTarget: target)
+                }
+            }
+            manager.setActionName(actionName)
         }
-        setActionName(actionName)
+        register(self, undoing: true)
     }
 }
 
 final class UndoableTrash {
-    private var trashed: String?
     private weak var undoManager: UndoManager?
     private let trash: () async -> String?
     private let putBack: (String) async -> Bool
@@ -25,23 +36,14 @@ final class UndoableTrash {
         (self.undoManager, self.trash, self.putBack) = (undoManager, trash, putBack)
     }
 
-    func moveToTrash() async { if await recycle() { registerPutBack() } }
-
-    private func recycle() async -> Bool {
-        trashed = await trash()
-        return trashed != nil
-    }
-
-    private func restore() async -> Bool {
-        guard let trashed, await putBack(trashed) else { return false }
-        self.trashed = nil
-        return true
-    }
-
-    private func registerPutBack() { register(reversal: registerTrashAgain, step: restore) }
-    private func registerTrashAgain() { register(reversal: registerPutBack, step: recycle) }
-
-    private func register(reversal: @escaping @MainActor () -> Void, step: @escaping @MainActor () async -> Bool) {
-        undoManager?.registerAsyncUndo(withTarget: self, actionName: String(localized: "Move to Trash"), reversal: reversal, work: step)
+    func moveToTrash() async {
+        guard var path = await trash() else { return }
+        undoManager?.registerAsyncUndo(withTarget: self, actionName: String(localized: "Move to Trash"), undo: {
+            await self.putBack(path)
+        }, redo: {
+            guard let next = await self.trash() else { return false }
+            path = next
+            return true
+        })
     }
 }

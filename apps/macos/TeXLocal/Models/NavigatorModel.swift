@@ -34,7 +34,10 @@ final class NavigatorModel {
         if recentFiles.count > 10 { recentFiles.removeLast() }
     }
 
-    func renamed(_ remap: (String) -> String) { recentFiles = recentFiles.map(remap) }
+    func renamed(_ remap: (String) -> String) {
+        fileSelection = fileSelection.map(remap)
+        recentFiles = recentFiles.map(remap)
+    }
     @ObservationIgnored private var beforeFailedBuild: Navigator?
     @ObservationIgnored private let project: String
     @ObservationIgnored private let defaults: UserDefaults
