@@ -56,16 +56,28 @@ final class PDFFind: NSObject, NSMenuItemValidation {
     /// page keeps its text once read, so a live update rereads only that page. NSTextFinder doesn't search again when told
     /// the text changed, so its matches are cleared only when the text did change.
     func pagesChanged() {
-        let pages = PageTexts(document: view.document)
         lit = [:]
-        _ = restart(&reading) { [weak self] in
-            let strings = await pages.read()
-            guard let self, !Task.isCancelled else { return }
-            guard strings != text.pageStrings else { return highlightMatches() }
-            lit = [:]
-            finder.noteClientStringWillChange()
-            text.pageStrings = strings
+        _ = restart(&reading) { [weak self, weak view] in
+            // Consecutive live changes can supersede a snapshot before it starts.
+            guard !Task.isCancelled, let view else { return }
+            let strings = await PageTexts(document: view.document).read()
+            if !Task.isCancelled { await self?.update(strings) }
         }
+    }
+
+    // Canonically equivalent strings can put the next match at different UTF-16 offsets.
+    // Compare exact text off the main thread even when only one page of a long book changed.
+    @concurrent private static func identical(_ old: [String], _ new: [String]) async -> Bool {
+        old.elementsEqual(new) { !Task.isCancelled && $0.utf8.elementsEqual($1.utf8) }
+    }
+
+    func update(_ strings: [String]) async {
+        let same = await Self.identical(text.pageStrings, strings)
+        guard !Task.isCancelled else { return }
+        if same { return highlightMatches() }
+        lit = [:]
+        finder.noteClientStringWillChange()
+        text.pageStrings = strings
     }
 
     /// Each match's selection while the pages stay the same. NSTextFinder reports matches a few at a time, and making and
