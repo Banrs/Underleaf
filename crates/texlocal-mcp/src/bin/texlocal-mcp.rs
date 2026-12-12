@@ -47,10 +47,8 @@ struct Bridge {
     initialized: Option<String>,
     // Whether the app's answer to a repeated `initialize` is still to come, so the client doesn't get it.
     skip_replayed: bool,
-    // Whether the client started with `initialize`, before the protocol had results say their type.
-    legacy: bool,
     // The client's requests the app hasn't answered, so they are answered if the app goes.
-    pending: HashSet<String>,
+    pending: HashSet<Value>,
     client_name: Option<String>,
     opened: Option<Instant>,
 }
@@ -77,7 +75,6 @@ fn main() {
         initialize: None,
         initialized: None,
         skip_replayed: false,
-        legacy: false,
         pending: HashSet::new(),
         client_name: None,
         opened: None,
@@ -155,15 +152,13 @@ fn program(client: Option<&str>) -> String {
 }
 
 fn hello(client: Option<&str>) -> String {
-    let cwd = std::env::current_dir().ok();
-    let project_dir = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    let cwd = std::env::current_dir()
+        .ok()
+        .filter(|path| path.to_str().is_some());
+    let project_dir = std::env::var("CLAUDE_PROJECT_DIR").ok();
     let hello =
         json!({ "texlocal": 1, "cwd": cwd, "projectDir": project_dir, "program": program(client) });
     format!("{hello}\n")
-}
-
-fn id_key(message: &Value) -> Option<String> {
-    message.get("id").map(Value::to_string)
 }
 
 impl Bridge {
@@ -178,7 +173,8 @@ impl Bridge {
             return false;
         };
         let mut start = hello(self.client_name.as_deref());
-        if let (Some(initialize), Some(initialized)) = (&self.initialize, &self.initialized) {
+        let replay = self.initialize.as_ref().zip(self.initialized.as_ref());
+        if let Some((initialize, initialized)) = replay {
             start.push_str(&format!("{initialize}\n{initialized}\n"));
         }
         let Ok(reader) = stream.try_clone() else {
@@ -187,7 +183,7 @@ impl Bridge {
         if stream.write_all(start.as_bytes()).is_err() {
             return false;
         }
-        self.skip_replayed = self.initialized.is_some();
+        self.skip_replayed = replay.is_some();
         self.connections += 1;
         let number = self.connections;
         let events = self.events.clone();
@@ -206,17 +202,19 @@ impl Bridge {
 
     /// Opens the app if it lets agents start it, and waits for it to listen.
     fn open_app(&mut self) -> bool {
-        let always = self.socket.with_file_name(ALWAYS_FILE).exists();
+        let marker = self.socket.with_file_name(ALWAYS_FILE);
+        let always = !marker.parent().is_some_and(Path::is_symlink)
+            && marker.symlink_metadata().is_ok_and(|meta| meta.is_file());
         let recently = self.opened.is_some_and(|opened| opened.elapsed() < OPENING);
         let Some(app) = bundle().filter(|_| always && !recently) else {
             return false;
         };
         self.opened = Some(Instant::now());
-        if Command::new("/usr/bin/open")
+        if !Command::new("/usr/bin/open")
             .arg("-g")
             .arg(app)
             .status()
-            .is_err()
+            .is_ok_and(|status| status.success())
         {
             return false;
         }
@@ -239,7 +237,6 @@ impl Bridge {
         let request = method.is_some() && message.get("id").is_some();
         match method {
             Some("initialize") => {
-                self.legacy = true;
                 let params = &message["params"];
                 self.client_name = params["clientInfo"]["name"].as_str().map(str::to_owned);
                 let mut replayed = message.clone();
@@ -260,8 +257,8 @@ impl Bridge {
             // The app's answer comes through the same loop as this, so it can't arrive before the request is pending;
             // a request whose write failed is answered here, not also as pending when the app is gone.
             if writeln!(app.stream, "{line}").is_ok() {
-                if request && let Some(key) = id_key(&message) {
-                    self.pending.insert(key);
+                if request {
+                    self.pending.insert(message["id"].clone());
                 }
                 return;
             }
@@ -285,8 +282,8 @@ impl Bridge {
                 self.skip_replayed = false;
                 return;
             }
-            if let Some(key) = id_key(message) {
-                self.pending.remove(&key);
+            if let Some(id) = message.get("id") {
+                self.pending.remove(id);
             }
         }
         self.send_client(line);
@@ -297,8 +294,7 @@ impl Bridge {
             return;
         }
         self.app = None;
-        for key in std::mem::take(&mut self.pending) {
-            let id: Value = serde_json::from_str(&key).unwrap_or(Value::Null);
+        for id in std::mem::take(&mut self.pending) {
             let error = json!({ "code": -32603, "message": "TeXLocal closed before it answered." });
             self.send_client(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
         }
@@ -342,7 +338,7 @@ impl Bridge {
     /// A result as the protocol the client chose has it: one begun with `initialize` doesn't say its type.
     fn shaped(&self, result: &Value) -> Value {
         let mut result = result.clone();
-        if self.legacy
+        if self.initialize.is_some()
             && let Some(fields) = result.as_object_mut()
         {
             for key in ["resultType", "ttlMs", "cacheScope"] {

@@ -570,9 +570,10 @@ async fn the_helper_reaches_the_app_once_it_lets_agents_in_and_loses_it_when_it_
     );
 
     app.set_access("always").await;
-    wait_until("the app listens", || app.socket.exists());
     let always = app.socket.with_file_name(texlocal_mcp::ALWAYS_FILE);
-    assert!(always.exists());
+    wait_until("the app listens and lets agents start it", || {
+        app.socket.exists() && always.is_file()
+    });
     let outline = ok(&call(&client, "outline", json!({})).await);
     assert!(
         outline.ends_with("Intro (Section, main.tex:3)"),
@@ -656,6 +657,13 @@ async fn an_agent_lists_the_projects_and_opens_and_makes_them() {
         "{not_opened}"
     );
     assert_eq!(app.sessions.open_projects().len(), 2);
+    let link = folder.path().join("link.tex");
+    std::os::unix::fs::symlink(&zip, &link).unwrap();
+    let linked = refused(&call(&client, "open_project", json!({ "project": link })).await);
+    assert!(
+        linked.ends_with("which is for the person using TeXLocal to do."),
+        "{linked}"
+    );
     let path = folder.path().to_string_lossy();
     let opened = ok(&call(&client, "open_project", json!({ "project": path })).await);
     assert!(opened.starts_with("Opened “"), "{opened}");
@@ -673,6 +681,34 @@ async fn an_agent_lists_the_projects_and_opens_and_makes_them() {
     );
     let made = ok(&call(&client, "outline", json!({ "project": "Q" })).await);
     assert!(made.contains("Introduction"), "{made}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_project_must_match_one_open_name_or_folder() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("P");
+    let chapter = other.join("chapter");
+    std::fs::create_dir_all(&chapter).unwrap();
+    std::fs::write(other.join("main.tex"), MAIN).unwrap();
+    let client = agent(&app.socket, &chapter, false).await;
+    ok(&call(&client, "open_project", json!({ "project": other })).await);
+    let write =
+        |project: Value| json!({ "project": project, "path": "notes.tex", "text": "draft" });
+    let why = refused(&call(&client, "write_file", write(json!("P"))).await);
+    assert!(why.contains("More than one project is named"), "{why}");
+    refused(&call(&client, "write_file", write(json!(chapter))).await);
+    assert!(!other.join("notes.tex").exists());
+    ok(&call(&client, "write_file", write(json!(other))).await);
+    let notes = ok(&call(&client, "read_file", json!({ "path": "notes.tex" })).await);
+    assert!(notes.ends_with("draft"));
+    assert!(!app.root.join("notes.tex").exists());
+
+    // A nested project cannot open alongside its parent. Report the conflict without waiting for a window.
+    std::fs::write(chapter.join("main.tex"), "Nested project").unwrap();
+    let why = refused(&call(&client, "open_project", json!({ "project": chapter })).await);
+    assert!(why.contains("Close “P” first"), "{why}");
     client.cancel().await.unwrap();
 }
 
@@ -721,6 +757,7 @@ async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
     assert!(!app.root.join(".git").exists());
 
     let trashed = call(&client, "trash", json!({ "path": "figures/plot-2.png" })).await;
+    ok(&trashed);
     let trashed = trashed.structured_content.unwrap()["trashed"].clone();
     let back = json!({ "path": "figures/plot-2.png", "trashed": trashed });
     let back = ok(&call(&client, "put_back", back).await);
