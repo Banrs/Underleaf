@@ -64,9 +64,10 @@ struct SheetsPixelTests {
         app.core.library.apply(.projects(Self.projects))
         try await hosted("home-projects", HomeView(), NSSize(width: 720, height: 600), list: true)
 
-        try await hosted("dialog-new-empty", NewProjectSheet(draft: NewProjectDraft(template: .article, name: "")), NSSize(width: 390, height: 220))
-        try await hosted("dialog-new-named", NewProjectSheet(draft: NewProjectDraft(template: .beamer, name: "Thesis")),
-                         NSSize(width: 390, height: 220))
+        for (state, name) in [("empty", ""), ("named", "Thesis")] {
+            try await hosted("dialog-new-\(state)", NewProjectSheet(draft: NewProjectDraft(template: .blank, name: name))
+                .background(Color(nsColor: .windowBackgroundColor)), NSSize(width: 390, height: 220))
+        }
         try await hosted("dialog-save-version", SaveVersionSheet(project: project), NSSize(width: 390, height: 200))
         let failure = "The folder “Thesis” already exists in the projects folder, so nothing was created. Choose another name."
         try await hosted("failure-text", FailureText(text: failure).frame(width: 340).padding(), NSSize(width: 372, height: 100))
