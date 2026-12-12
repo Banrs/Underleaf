@@ -382,6 +382,18 @@ pub(crate) fn accepted(
         let name = src.file_name().unwrap_or_default().to_string_lossy();
         return Err(CoreError::conflict(messages::zip_changed(name)));
     }
+    // History skips files over its limit, both when taking a version and when putting one back.
+    for &path in &chosen {
+        if let Some(abs) = beside.files.get(path)
+            && (fs::metadata(abs)?.len() > MAX_KEPT
+                || unzipped
+                    .sums
+                    .get(path)
+                    .is_some_and(|file| file.size > MAX_KEPT))
+        {
+            return Err(CoreError::bad_request(messages::too_large_to_keep(path)));
+        }
+    }
     let mut trash = Vec::new();
     for &path in chosen
         .iter()
@@ -436,6 +448,9 @@ pub(crate) fn write(
             Some(was) => with_endings(bytes, was),
             None => bytes,
         };
+        if was.is_some() && bytes.len() as u64 > MAX_KEPT {
+            return Err(CoreError::bad_request(messages::too_large_to_keep(&rel)));
+        }
         let changed = was.as_ref() != Some(&bytes);
         Ok(changed.then_some(Planned {
             abs,

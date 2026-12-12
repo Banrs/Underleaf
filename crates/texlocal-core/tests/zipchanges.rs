@@ -480,3 +480,39 @@ async fn an_agent_is_refused_a_zips_changes() {
     }
     assert_eq!(rig.read("ch.tex"), CHAPTER);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_that_would_prevent_restoring_the_original_is_refused() {
+    let rig = Rig::open(&[("main.tex", MAIN), ("plot.pdf", "original")]).await;
+    let large = "a".repeat((20 << 20) + 1);
+    let zip = zipped(&rig, &[("main.tex", MAIN), ("plot.pdf", &large)]);
+    let compared = rig.call("CompareZip", json!({"zip":zip}));
+    let taken = accept(&rig, &zip, &["plot.pdf"], &compared);
+    assert_eq!(refused(taken).1, "too_large_to_keep");
+    assert_eq!(rig.read("plot.pdf"), "original");
+    fs::write(rig.root().join("plot.pdf"), &large).unwrap();
+    let zip = zipped(&rig, &[("main.tex", MAIN)]);
+    let compared = rig.call("CompareZip", json!({"zip":zip}));
+    let taken = accept(&rig, &zip, &["plot.pdf"], &compared);
+    assert_eq!(refused(taken).1, "too_large_to_keep");
+    assert!(rig.root().join("plot.pdf").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_document_never_receives_a_lossy_zip_edit() {
+    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
+    let doc = rig.open_document("ch.tex");
+    for bytes in [b"caf\xe9\n", b"abc\0d"] {
+        let zip = rig.library.path("legacy.zip");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        archive
+            .start_file("ch.tex", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+        archive.finish().unwrap();
+        let compared = rig.call("CompareZip", json!({"zip":zip}));
+        let taken = accept(&rig, &zip, &["ch.tex"], &compared);
+        assert_eq!(refused(taken).1, "not_text");
+        assert_eq!(doc.with(|s| s.text()), CHAPTER);
+    }
+}
