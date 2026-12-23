@@ -19,7 +19,6 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
 - With the app quit and access set to Always: the first tool call opens TeXLocal behind and answers.
 - Edit a file in another editor: History gets "Before Changes from Outside TeXLocal" and "Changed Outside TeXLocal";
   quit, edit, reopen: "Changed While TeXLocal Was Closed".
-- Citation from DOI or arXiv…: still adds and cites, now fetched by the core.
 - `page_image` on the Mac: the Mac CI checks only the sizes of what the CoreGraphics renderer in `sys/macos.rs` draws.
   Check a whole page, a region near each corner, a rotated page and a page with a CropBox smaller than its MediaBox
   against the PDF view: right way up, right region, white behind, about 1200 px wide.
@@ -32,36 +31,21 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   and plain text each puts on the pasteboard, and that the emphasis, lists, links and tables come in. The item is
   enabled with anything on the pasteboard in an editable LaTeX file and not otherwise, and a paste is one undo step,
   Paste as LaTeX.
-- Import (roadmap step 2, core built): Open takes the formats Pandoc reads as well as folders, `.tex` and `.zip`, and
-  sends `ImportDocument`; `.tex` still opens where it is. When it answers that Pandoc is missing, offer
-  `InstallPandoc` (as TinyTeX is offered) and try again; `CheckPandoc` says whether one is found. After an import,
-  show the left-out list (`leftOut`: what and how many) with the new project, and under it the answer's `notes`: the
-  engine the project compiles with when it isn't pdfLaTeX, and where a font is still to name. An old `.doc` goes
-  through textutil in the core: check it on a real `.doc`. Acceptance: a real Word file with equations, footnotes,
-  images and Zotero citations imports, compiles, and lists what it left out. Import a Word file with Greek, Cyrillic,
-  Hebrew, Arabic and Chinese text on a Mac and look at the PDF: the main file takes FreeSerif only where it is
+- Import: open a real Word file with equations, footnotes, images and Zotero citations. It should offer Pandoc when
+  there is none, compile, and list what it left out. Check an old `.doc`, which goes through textutil in the core, and
+  a Word file with Greek, Cyrillic, Hebrew, Arabic and Chinese text: the main file takes FreeSerif only where it is
   installed, so see which of the Mac's own fonts XeLaTeX and LuaLaTeX find by name (Times New Roman, PingFang SC) and
   whether the main file should try one.
-- File › Export as Word…: a save panel for a `.docx` beside Export as Zip…, sending `ExportDocx`; offer
-  `InstallPandoc` when Pandoc is missing, and show the answer's `warnings` (what didn't convert) when there are any.
-  Open the result in Word or Pages: headings, citations and the bibliography, footnotes, equations and figures.
-- References (roadmap step 3, core built): the Citation from DOI or arXiv… field also takes a title or authors' names.
-  When it isn't a DOI or arXiv identifier, send `FindReferences` and list the matches (title, authors, year, venue),
-  marking with its key one the bibliography has already (`inBibliography`); choosing a match sends `AddReference` with
-  its `id`, a DOI. A PDF dropped on the editor or the bibliography sends `ReferenceInPdf`, then `AddReference` with the
-  `id` it gives, else `FindReferences` with its `title`, else says nothing was found. Agree the pictures first.
+- File › Export To › Word…: open the result in Word or Pages and check headings, citations and the bibliography,
+  footnotes, equations and figures.
+- Add Citation: search by title and by author against the real Crossref and PubMed. A PDF is chosen in File › Import
+  References…; dropping one on the editor doesn't look it up yet.
 - `ReferenceInPdf` with PDFKit (`sys/macos.rs`), which no session has run; the Mac CI runs only the hand-written PDF.
   Check its text and title on real papers: a two-column paper, an arXiv preprint (whose sideways stamp must come out
   as `arXiv:…` on one line), a journal PDF with its DOI on the first page, and a scanned PDF with no text, which should
   answer with only its title, or nothing. `objc2-pdf-kit`, and `dispatch2`, which came with it, are Zlib, Apache-2.0
   or MIT, all of which `deny.toml` allows; run `cargo deny check` on the Mac, which the container didn't have.
-- Tidy Bibliography (roadmap step 3, core built): a command that sends `TidyBibliography` and lists its findings by
-  file and line, each finding's message with its fix, if any, as a change to accept (`ApplyTidyFix`, with a version
-  before it). Nothing is written until one is accepted; a refused fix means the bibliography changed, so tidy again.
-- Importing references (roadmap step 3, core built): a `.ris`, EndNote `.xml`, CSL `.json` or `.bib` chosen by Open or
-  dropped on the bibliography sends `ImportReferences` with its full path, then says which keys were added, which were
-  renamed (`renamed`) and which were there already (`skipped`, with `inBibliography`). Offer `InstallPandoc` when it
-  answers that Pandoc is missing. Try it on exports from Zotero, Mendeley and EndNote.
+- File › Import References…: try exports from Zotero, Mendeley and EndNote.
 - Zotero (roadmap step 3, core built, never run against a real Zotero): the request shapes come from Zotero's
   `server_localAPI.js` and `server.js` and Better BibTeX's `json-rpc.ts`, and the tests answer with JSON written from
   them. Check each against Zotero 7, with Better BibTeX and without, and save the real answers as the fixtures:
@@ -100,34 +84,11 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
     `\usepackage{todonotes}` where a build's fix adds a package when the document doesn't load it, and `addedTo` names
     that file. A version is saved before it unless all of it is the shown document's edit. `needsPackage` is true
     only when no file of the document has a preamble: then say that it needs `\usepackage{todonotes}`.
-- A PDF of what changed (roadmap step 6, core built): File › Export › Changes Since a Version…, choosing the version
-  from History's list, then a save panel for a `.pdf`, sending `ChangesPdf` (`from`, the version's id, and `to`). When
-  `written` is false, show the `issues`: the first says in words why, and one with a fix (`latexdiff` missing offers
-  `install:latexdiff.pl`) gets an Install button that sends `ApplyFix` and then tries again. Try it on a real revision,
-  with a changed table and equation.
-- A copy for a journal (roadmap step 6, core built): File › Export › Export for Submission…, a save panel for a `.zip`
-  with an Anonymous checkbox, sending `ExportSubmission` (`dest`, `anonymous`). Show the answer's `warnings` (no
-  `.bbl`: compile first; an input left as it is) and, for an anonymous one, its `findings` by file and line, each
-  opening its line, but for one in the `.bbl`, which is the zip's file and not the project's. The zip is written
-  either way. Agree the picture first.
-- The formatting bar (roadmap step 4, not built; its calls are). What the menus do today the bar does by the same
-  calls (`ToggleStyle`, `SetHeading`, `InsertBlock`, `InsertSymbol`, `Cite`), and `StylesAt` gives the style at the
-  caret. A table by rows and columns is `InsertTable` (`selection`, `rows`, `columns`, and `booktabs` as `PasteTable`
-  takes it): make its change and open the grid at its selection, which is the table's first cell. It answers nothing
-  for no rows or columns, or more than 100 of either, so keep the picker within that. A figure from a file is what a
-  dropped picture gets: the file copied into the project, then `IncludeGraphics` (`path`, `into`) for the text to
-  insert, which is nothing for a file that isn't a png, jpg, jpeg or pdf. Where the bar sits and how it looks are
+- Version History › Export Changes as PDF…: try it on a real revision with a changed table and equation, and on a TeX
+  without `latexdiff`, which should offer to install it and then carry on.
+- The formatting bar (roadmap step 4, not built). What the menus do today, a figure and an empty table among it, the
+  bar does by the same calls, and `StylesAt` gives the style at the caret. Where the bar sits and how it looks are
   pictures to agree first.
-- Limits (roadmap step 6, core built): two number fields in the inspector, a word limit and a page limit, each empty
-  for none. A change sends `SetSettings` with `wordLimit` or `pageLimit`; 0 takes the limit off, and a field left out
-  of the patch changes nothing. The `project` section's settings carry `wordLimit` and `pageLimit` to fill the fields,
-  absent when there is none. The counts come ready, so the app computes nothing: the `outline` section's `words` with
-  `wordLimit`, and the `build` section's `pages` with `pageLimit`, each limit as `limit` and `over`, with `over` 0
-  when the count is within it. `pages` is the last build's and absent until a build's log has given one; `wordLimit`
-  is absent while the outline shown is of a file the main file doesn't read. Each of these is a picture to agree:
-  - The two fields, and what an empty one and a cleared one look like.
-  - The count beside its limit, where the word count is shown today and for the pages, and how a count over its limit
-    looks ("5,240 of 5,000 words, 240 over").
 - A tagged PDF (roadmap step 6, core built). `TaggingReport` answers with `tagging` (`on`, `off`, or `ownKeys` when
   the main file's own `testphase` or `tagging-setup` keys decide), `problems` (messages: the installed LaTeX is older
   than the release of 2025-06-01, known once a build's log names it, or the engine is XeLaTeX), `packages` (each
@@ -175,19 +136,9 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   meets it is a picture to agree: the Home window while the library is empty, the first launch, or a Help menu item.
   Work through it on the Mac, doing each "Try it": every menu item and shortcut it names is in the app's menus as
   written, the broken brace is reported on its line, and the PDF follows each edit with Compile Automatically on.
-- Git (roadmap step 5, core built). The core answers `GitStatus` with a `GitState`: whether the project is in a
-  repository (`inside` names a larger one it is in), the branch, upstream, `ahead` and `behind`, each changed file's
-  staged and unstaged change (`from` for a rename), `merging`, and the remote's URL without credentials. `GitDiff`
-  gives History's `DiffLine`s and refuses a binary file or one over 1 MB with a message. `GitStage`, `GitUnstage`,
-  `GitDiscard`, `GitInit`, `GitPull` and `GitAbortMerge` answer with the new state, `GitCommit` with the commit's
-  short id, and the library's `CloneProject` (`url`, optional `name`) with the new project. Nothing publishes the
-  state: ask again when the panel shows, after a save and after each request. Each of these is a picture to agree:
-  - The panel: the files by staged and not, stage and unstage, discard (it says History keeps a version), a message
-    and Commit, Pull and Push with ahead and behind, the branch and the remote, and Initialize for a project that isn't
-    a repository. Errors come with their message: `nothing_staged`, `git_no_identity` (naming `git config --global`),
-    `push_rejected` (pull first), `no_upstream`, `git_runs_a_program` (the repository's own config names a program).
-    Where `inside` names a larger repository, Commit takes what is staged under the project and leaves staged what
-    is staged elsewhere in it, while Pull and the commit that ends a merge are the whole repository's: say so there.
+- Git (roadmap step 5; the sheet and cloning are built). Commit, pull and push against a real GitHub and a real
+  Overleaf remote. Nothing publishes Git's state, so the sheet asks when it opens, after each request and when TeXLocal
+  comes to the front. Left, each a picture to agree:
   - Conflicts in the editor: after a pull answers with `merging` and `conflicted` files, the markers in each file
     drawn as the two sides to choose between; `GitStage` marks a file resolved, `GitCommit` concludes the merge and
     `GitAbortMerge` restores the files.
@@ -198,8 +149,6 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
     `git.overleaf.com`, protocol https, account `git`) and the core would need nothing more; check that on a Mac. If
     not, a request that runs `git credential approve` with the token on its input, or a helper of TeXLocal's own given
     with `-c credential.helper=`, keeps it out of the URL and the repository's config.
-  - Cloning from the Home window: a URL field beside New Project and Open, sending `CloneProject`, then opening the
-    project as any other.
   - What an agent changed shown as a diff: `CompareVersion` from its "Before an Agent’s Edits" version, or `GitDiff`
     in a repository.
   - On a Mac without the command line tools, `GitStatus` answers `no_git` and no install dialog appears; with them,

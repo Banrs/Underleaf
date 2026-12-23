@@ -89,7 +89,7 @@ pub fn threads(text: &Text) -> Vec<Thread> {
 
 pub(crate) fn starts(units: &[u16]) -> Vec<usize> {
     let mut comments = Comments::default();
-    Scanner::default().run(units, units.len(), &[], &mut comments);
+    Scanner::whole(units, &mut comments);
     comments.0
 }
 

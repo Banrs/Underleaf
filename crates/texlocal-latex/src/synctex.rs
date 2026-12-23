@@ -199,8 +199,8 @@ struct Reader {
     parent: Option<u32>,
     child: Option<u32>,
     pending: Vec<Vec<u32>>,
-    last_kern: Option<u32>,
-    last_glue: Option<u32>,
+    /// The kern just read, and the glue read after it.
+    kerned: (Option<u32>, Option<u32>),
     form_depth: u32,
 }
 
@@ -247,8 +247,7 @@ impl SyncTex {
             parent: None,
             child: None,
             pending: vec![Vec::new()],
-            last_kern: None,
-            last_glue: None,
+            kerned: (None, None),
             form_depth: 0,
         };
         for line in lines {
@@ -299,6 +298,7 @@ impl Input {
 
 impl Reader {
     fn record(&mut self, line: &[u8]) -> bool {
+        let (kern, glue) = std::mem::take(&mut self.kerned);
         // Only refs reach a form's content, and refs are unlinked, so forms are skipped.
         if self.form_depth > 0 || line.starts_with(b"<") {
             match line.first() {
@@ -306,52 +306,36 @@ impl Reader {
                 Some(b'>') => self.form_depth -= 1,
                 _ => {}
             }
-            self.reset_kern();
             return true;
         }
         if self.sheet.is_none() {
             return self.outside(line);
         }
-        let first = line.first().copied().unwrap_or(b'\n');
-        let handled = match first {
+        let open = self.parent.map(|parent| self.s.node(parent).kind);
+        match line.first().copied().unwrap_or(b'\n') {
             b'[' => self.begin_box(line, Kind::VBox),
             b'(' => self.begin_box(line, Kind::HBox),
-            b']' if self
-                .parent
-                .is_some_and(|p| self.s.node(p).kind == Kind::VBox) =>
-            {
-                self.end_vbox();
-                true
+            b']' if open == Some(Kind::VBox) => self.end_vbox(),
+            b')' if open == Some(Kind::HBox) => self.end_hbox(kern, glue),
+            b'k' => self.kerned = (self.leaf(line, Kind::Kern), None),
+            b'g' => {
+                let glue = self.leaf(line, Kind::Glue);
+                if glue.is_some() && kern.is_some() {
+                    self.kerned = (kern, glue);
+                }
             }
-            b')' if self
-                .parent
-                .is_some_and(|p| self.s.node(p).kind == Kind::HBox) =>
-            {
-                self.end_hbox();
-                true
-            }
-            b'v' => self.leaf(line, Kind::VoidVBox),
-            b'h' => self.leaf(line, Kind::VoidHBox),
-            b'k' => self.leaf(line, Kind::Kern),
-            b'g' => self.leaf(line, Kind::Glue),
-            b'r' => self.leaf(line, Kind::Rule),
-            b'$' => self.leaf(line, Kind::Math),
-            b'x' => self.leaf(line, Kind::Boundary),
+            b'v' => drop(self.leaf(line, Kind::VoidVBox)),
+            b'h' => drop(self.leaf(line, Kind::VoidHBox)),
+            b'r' => drop(self.leaf(line, Kind::Rule)),
+            b'$' => drop(self.leaf(line, Kind::Math)),
+            b'x' => drop(self.leaf(line, Kind::Boundary)),
             b'f' => self.form_ref(line),
             b'}' if self.parent == self.sheet.map(|i| self.s.sheets[i].node) => {
                 (self.sheet, self.parent) = (None, None);
-                return true;
             }
-            _ => false,
-        };
-        if !handled {
-            self.reset_kern();
+            _ => {}
         }
         true
-    }
-
-    fn reset_kern(&mut self) {
-        (self.last_kern, self.last_glue) = (None, None);
     }
 
     fn outside(&mut self, line: &[u8]) -> bool {
@@ -367,7 +351,6 @@ impl Reader {
             });
             self.sheet = Some(self.s.sheets.len() - 1);
             self.parent = Some(node);
-            self.reset_kern();
         } else if line.starts_with(b"Postamble:") {
             return false;
         }
@@ -437,9 +420,9 @@ impl Reader {
         }
     }
 
-    fn begin_box(&mut self, line: &[u8], kind: Kind) -> bool {
+    fn begin_box(&mut self, line: &[u8], kind: Kind) {
         let Some(node) = self.decode(line, kind) else {
-            return false;
+            return;
         };
         let id = self.append(node);
         self.pending.push(Vec::new());
@@ -450,8 +433,6 @@ impl Reader {
             let start = self.append(Node::boundary(node.place(), node.at));
             self.make_friend(start);
         }
-        self.reset_kern();
-        true
     }
 
     fn close(&mut self) -> u32 {
@@ -475,10 +456,9 @@ impl Reader {
             self.make_friend(vbox);
         }
         self.close();
-        self.reset_kern();
     }
 
-    fn end_hbox(&mut self) {
+    fn end_hbox(&mut self, kern: Option<u32>, glue: Option<u32>) {
         let hbox = self.parent.expect("an hbox is open");
         if let Some(sheet) = self.sheet {
             self.s.sheets[sheet].hboxes.push(hbox);
@@ -526,7 +506,7 @@ impl Reader {
             ..Extent::default()
         };
         start.seen = start.at;
-        if let (Some(kern), Some(glue)) = (self.last_kern, self.last_glue) {
+        if let (Some(kern), Some(glue)) = (kern, glue) {
             let before = self
                 .s
                 .children(hbox)
@@ -540,14 +520,11 @@ impl Reader {
         }
         self.close();
         let seen = self.s.node(hbox).seen;
-        self.contain(Bounds::of_extent(seen));
-        self.reset_kern();
+        self.contain(seen);
     }
 
-    fn leaf(&mut self, line: &[u8], kind: Kind) -> bool {
-        let Some(node) = self.decode(line, kind) else {
-            return false;
-        };
+    fn leaf(&mut self, line: &[u8], kind: Kind) -> Option<u32> {
+        let node = self.decode(line, kind)?;
         let previous = self.child.map(|child| self.s.node(child).kind);
         let id = self.append(node);
         let at = self.s.node(id).at;
@@ -565,39 +542,25 @@ impl Reader {
             self.settle_pending(id);
         }
         match kind {
-            Kind::VoidHBox => self.contain(Bounds::of_extent(at)),
-            Kind::Kern => {
-                let (h, width) = (i64::from(at.h), i64::from(at.width));
-                let (min_h, max_h) = if width > 0 {
-                    (h - width, h)
-                } else {
-                    (h, h - width)
-                };
-                self.contain(Bounds {
-                    min_h,
-                    max_h,
-                    ..Bounds::point(at.h, at.v)
-                });
-            }
-            Kind::Glue | Kind::Math | Kind::Boundary => self.contain(Bounds::point(at.h, at.v)),
+            Kind::VoidHBox | Kind::Glue | Kind::Math | Kind::Boundary => self.contain(at),
+            // A kern's place is where it ends.
+            Kind::Kern => self.contain(Extent {
+                h: at.h.wrapping_sub(at.width),
+                ..at
+            }),
             _ => {}
         }
-        match kind {
-            Kind::Kern => (self.last_kern, self.last_glue) = (Some(id), None),
-            Kind::Glue if self.last_kern.is_some() => self.last_glue = Some(id),
-            _ => self.reset_kern(),
-        }
-        true
+        Some(id)
     }
 
-    fn form_ref(&mut self, line: &[u8]) -> bool {
+    fn form_ref(&mut self, line: &[u8]) {
         let mut fields = Fields {
             text: &line[1..],
             at: 0,
         };
         let mut decode = || Some((fields.int()?, fields.int()?, fields.v(&mut self.last_v)?));
         let Some((tag, h, v)) = decode() else {
-            return false;
+            return;
         };
         let at = Extent {
             h,
@@ -612,39 +575,46 @@ impl Reader {
             seen: at,
             ..Node::new(Kind::Ref)
         });
-        self.reset_kern();
-        true
     }
 
-    fn contain(&mut self, bounds: Bounds) {
+    /// Widens the hbox being read to show what it holds.
+    fn contain(&mut self, inner: Extent) {
         let Some(parent) = self.parent.filter(|&p| self.s.node(p).kind == Kind::HBox) else {
             return;
         };
         let seen = &mut self.s.nodes[parent as usize].seen;
-        let (h, width) = (i64::from(seen.h), i64::from(seen.width));
-        if width < 0 {
-            let (min, max) = (h + width, h);
-            if bounds.min_h < min {
-                seen.width = (bounds.min_h - max) as i32;
-            } else if bounds.max_h > max {
-                seen.h = bounds.max_h as i32;
-                seen.width = (min - bounds.max_h) as i32;
+        let ((min, max), (inner_min, inner_max)) = (seen.sides(), inner.sides());
+        if seen.width < 0 {
+            if inner_min < min {
+                seen.width = (inner_min - max) as i32;
+            } else if inner_max > max {
+                seen.h = inner_max as i32;
+                seen.width = (min - inner_max) as i32;
             }
-        } else {
-            let (min, max) = (h, h + width);
-            if bounds.min_h < min {
-                seen.h = bounds.min_h as i32;
-                seen.width = (max - bounds.min_h) as i32;
-            } else if bounds.max_h > max {
-                seen.width = (bounds.max_h - min) as i32;
-            }
+        } else if inner_min < min {
+            seen.h = inner_min as i32;
+            seen.width = (max - inner_min) as i32;
+        } else if inner_max > max {
+            seen.width = (inner_max - min) as i32;
         }
-        let n = i64::from(seen.v);
-        if bounds.min_v < n - i64::from(seen.height) {
-            seen.height = (n - bounds.min_v) as i32;
-        } else if bounds.max_v > n + i64::from(seen.depth) {
-            seen.depth = (bounds.max_v - n) as i32;
+        let (v, inner_v) = (i64::from(seen.v), i64::from(inner.v));
+        let (top, bottom) = (
+            inner_v - i64::from(inner.height),
+            inner_v + i64::from(inner.depth),
+        );
+        if top < v - i64::from(seen.height) {
+            seen.height = (v - top) as i32;
+        } else if bottom > v + i64::from(seen.depth) {
+            seen.depth = (bottom - v) as i32;
         }
+    }
+}
+
+impl Extent {
+    /// The left and right edges, whichever way the width runs.
+    fn sides(self) -> (i64, i64) {
+        let (h, end) = (i64::from(self.h), i64::from(self.h) + i64::from(self.width));
+        (h.min(end), h.max(end))
     }
 }
 
@@ -686,40 +656,6 @@ impl Node {
             parent: None,
             child: None,
             sibling: None,
-        }
-    }
-}
-
-struct Bounds {
-    min_h: i64,
-    max_h: i64,
-    min_v: i64,
-    max_v: i64,
-}
-
-impl Bounds {
-    fn point(h: i32, v: i32) -> Self {
-        let (h, v) = (i64::from(h), i64::from(v));
-        Self {
-            min_h: h,
-            max_h: h,
-            min_v: v,
-            max_v: v,
-        }
-    }
-
-    fn of_extent(e: Extent) -> Self {
-        let (h, width, v) = (i64::from(e.h), i64::from(e.width), i64::from(e.v));
-        let (min_h, max_h) = if width < 0 {
-            (h + width, h)
-        } else {
-            (h, h + width)
-        };
-        Self {
-            min_h,
-            max_h,
-            min_v: v - i64::from(e.height),
-            max_v: v + i64::from(e.depth),
         }
     }
 }
@@ -1077,7 +1013,7 @@ impl SyncTex {
     fn h_ordered(&self, hit: Point, id: u32) -> i64 {
         let node = self.node(id);
         match node.kind {
-            Kind::VBox | Kind::VoidVBox | Kind::HBox | Kind::VoidHBox => {
+            kind if kind.is_box() => {
                 let min = i64::from(node.seen.h);
                 outside(hit.h, min, min + i64::from(node.seen.width).abs())
             }
@@ -1109,9 +1045,7 @@ impl SyncTex {
     fn v_ordered(&self, hit: Point, id: u32) -> i64 {
         let node = self.node(id);
         let (v, height, depth) = match node.kind {
-            Kind::VBox | Kind::VoidVBox | Kind::HBox | Kind::VoidHBox => {
-                (node.seen.v, node.seen.height, node.seen.depth)
-            }
+            kind if kind.is_box() => (node.seen.v, node.seen.height, node.seen.depth),
             Kind::Rule | Kind::Kern | Kind::Glue | Kind::Math => {
                 let parent = node.parent.map(|p| self.node(p).at).unwrap_or_default();
                 (node.at.v, parent.height, parent.depth)
@@ -1133,14 +1067,7 @@ impl SyncTex {
         };
         match node.kind {
             Kind::VBox | Kind::HBox => {
-                let seen = node.seen;
-                let (h, v) = (i64::from(seen.h), i64::from(seen.v));
-                to_box(
-                    h,
-                    h + i64::from(seen.width).abs(),
-                    v - i64::from(seen.height).abs(),
-                    v + i64::from(seen.depth).abs(),
-                )
+                self.h_ordered(hit, id).abs() + self.v_ordered(hit, id).abs()
             }
             Kind::VoidVBox | Kind::VoidHBox => {
                 let (top, bottom) = (

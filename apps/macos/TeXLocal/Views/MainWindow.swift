@@ -180,16 +180,18 @@ struct WindowModals: View {
         }
         .background {
             Color.clear
-                .fileImporter(isPresented: $window.openingProject, allowedContentTypes: AppModel.openableTypes) { result in
-                    switch result {
-                    case .success(let url): Task { await window.open(url) }
-                    case .failure(let error): window.report("Couldn’t Open the Project", error)
-                    }
-                }
-                .fileDialogConfirmationLabel("Open")
-                .fileDialogMessage("A folder, or a .tex file’s folder, opens where it is. A .zip is copied into the projects folder.")
+                .fileImporter(isPresented: Binding(get: { window.choosing && project?.closed != true }, set: { window.choosing = $0 }),
+                              allowedContentTypes: window.choice.types, allowsMultipleSelection: window.choice == .files) { window.chose($0) }
+                .fileDialogConfirmationLabel(Text(window.choice.confirm))
+                .fileDialogMessage(Text(window.choice.message))
         }
-        .sheet(item: $window.newProjectDraft) { NewProjectSheet(draft: $0) }
+        .sheet(item: $window.sheet, onDismiss: window.sheetClosed) { sheet in
+            switch sheet {
+            case .newProject(let draft): NewProjectSheet(draft: draft)
+            case .clone: CloneSheet()
+            case .pandoc(let offer): PandocSheet(offer: offer)
+            }
+        }
         .alert(window.alert?.title ?? "", item: $window.alert) { _ in } message: { Text($0.message) }
         .environment(window.app)
         .environment(window)

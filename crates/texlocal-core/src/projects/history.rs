@@ -197,19 +197,19 @@ impl History {
             scope.is_none_or(|paths| paths.iter().any(|p| within(rel, p) || within(p, rel)))
         };
         let keep = |rel: &str| shown(project, rel) && near(rel);
-        walk(&project.root, &keep, false, &mut |entry| {
+        for entry in walk(&project.root, keep, false) {
+            let entry = entry?;
             let wanted = scope.is_none_or(|paths| paths.iter().any(|p| within(&entry.rel, p)));
             if entry.dir || !wanted {
-                return Ok(true);
+                continue;
             }
             let kept = HASHES.get(&entry.path, |abs| store(&objects, abs))?;
             let hash = match kept.as_deref() {
                 Some(hash) if !objects.join(hash).exists() => store(&objects, &entry.path)?,
                 hash => hash.map(str::to_owned),
             };
-            files.extend(hash.map(|hash| (entry.rel.clone(), hash)));
-            Ok(true)
-        })?;
+            files.extend(hash.map(|hash| (entry.rel, hash)));
+        }
         Ok(files)
     }
 

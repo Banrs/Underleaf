@@ -11,7 +11,7 @@ use texlocal_latex::{FileKind, file_kind, utf16};
 use super::files::{Planned, write_all};
 use super::history::MAX_KEPT;
 use super::read_capped;
-use super::tree::visit_files;
+use super::tree::{Entry, shown_files};
 use crate::error::CoreError;
 use crate::messages;
 use crate::paths::Project;
@@ -59,18 +59,19 @@ pub fn search_project(
 ) -> Result<Vec<SearchGroup>, CoreError> {
     let mut groups = Vec::new();
     let mut count = 0;
-    visit_files(project, &mut |abs, rel| {
-        if !chosen(rel) {
-            return Ok(true);
+    for entry in shown_files(project) {
+        let Entry { path, rel, .. } = entry?;
+        if !chosen(&rel) {
+            continue;
         }
-        let text = match open.get(rel) {
+        let text = match open.get(&rel) {
             Some(text) => Cow::Borrowed(text.as_str()),
-            None => match read_capped(abs, cap(rel))? {
+            None => match read_capped(&path, cap(&rel))? {
                 Some(bytes) => Cow::Owned(lf(lossy_string(bytes))),
-                None => return Ok(true),
+                None => continue,
             },
         };
-        let places = found(rel, &text);
+        let places = found(&rel, &text);
         let mut hits = Vec::new();
         let mut lines = text.split('\n');
         let mut last = 0;
@@ -99,7 +100,7 @@ pub fn search_project(
             let ellipsis = if from > 0 { "…" } else { "" };
             count += 1;
             hits.push(SearchHit {
-                file: rel.to_owned(),
+                file: rel.clone(),
                 line: place.line,
                 column: place.column,
                 length: place.length,
@@ -111,13 +112,12 @@ pub fn search_project(
             });
         }
         if !hits.is_empty() {
-            groups.push(SearchGroup {
-                file: rel.to_owned(),
-                hits,
-            });
+            groups.push(SearchGroup { file: rel, hits });
         }
-        Ok(count < limit)
-    })?;
+        if count >= limit {
+            break;
+        }
+    }
     groups.sort_by(|a, b| a.file.cmp(&b.file));
     Ok(groups)
 }
@@ -163,16 +163,16 @@ pub(crate) fn replace_in_files(
         .into_iter()
         .collect();
     let mut edited = BTreeMap::new();
-    visit_files(project, &mut |abs, rel| {
-        let inside = || real(abs).filter(|real| real.starts_with(&project.root));
-        if chosen(rel)
+    for entry in shown_files(project) {
+        let Entry { path, rel, .. } = entry?;
+        let inside = || real(&path).filter(|real| real.starts_with(&project.root));
+        if chosen(&rel)
             && inside().is_some_and(|real| seen.insert(real))
-            && replace(abs, rel)?.is_some()
+            && replace(&path, &rel)?.is_some()
         {
-            edited.insert(rel.to_owned(), abs.to_owned());
+            edited.insert(rel, path);
         }
-        Ok(true)
-    })?;
+    }
     write_all(edited, |(rel, abs)| {
         let planned = replace(&abs, &rel)?.map(|(file, count, was)| Planned {
             abs,

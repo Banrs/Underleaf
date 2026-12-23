@@ -124,19 +124,15 @@ fn set_out(
         fs::write(path, bytes)?;
     }
     fs::create_dir_all(now)?;
-    walk(
-        &project.root,
-        &|rel| !left_out(project, rel),
-        true,
-        &mut |entry| {
-            let path = now.join(&entry.rel);
-            match entry.dir {
-                true => fs::create_dir_all(path)?,
-                false => drop(fs::copy(&entry.path, path)?),
-            }
-            Ok(true)
-        },
-    )
+    for entry in walk(&project.root, |rel| !left_out(project, rel), true) {
+        let entry = entry?;
+        let path = now.join(&entry.rel);
+        match entry.dir {
+            true => fs::create_dir_all(path)?,
+            false => drop(fs::copy(&entry.path, path)?),
+        }
+    }
+    Ok(())
 }
 
 /// A name beside the main file that no file of the project has.

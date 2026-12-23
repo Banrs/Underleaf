@@ -50,6 +50,10 @@ files and navigation trail for moves by the user or an agent. Folders opened whi
 passing status. `Trail` in `Models.swift` holds Back and Forward places, beside outline and LaTeX extensions. The
 observable models update their own readers.
 
+`WindowModel+Files.swift` handles what a window opens, imports and exports. One file dialog serves every choice: a
+`FileChoice` says its types and words. What needs Pandoc goes through `withPandoc`, which offers to install it and
+then carries on.
+
 `ProjectModel+Build.swift` handles builds and issues, `+Files.swift` handles file operations and `+Live.swift` handles
 Live Preview and SyncTeX. `Undo.swift` pairs asynchronous undo and redo actions and skips queued reversals of a
 failed operation. `+Edits.swift` handles project-wide edits. `ProjectEdits` carries versioned edits, written files and
@@ -63,10 +67,11 @@ menus reach `WindowModel.perform(_:on:)`, which routes each command once to its 
 shared rule. `CommandItem` menu items and Inline Math also require the source to have the keyboard.
 
 Bold goes through `ProjectViews` to `SourceEditor.swift`, which asks `SourceDocument` for core edits and uses
-`SourceTextView.apply(_:named:)`. Add Citation sends a DOI or arXiv ID to the core's `AddReference` request, then
-inserts the returned key if the same file is still open. Compile saves before building. Sections and the finished
-event return through `ProjectModel.handle`. PDF actions reveal the pane before `WorkspaceViews.perform`. Standard
-editing, undo and find use the responder chain. `MainWindowController` routes find by the shown panes.
+`SourceTextView.apply(_:named:)`. What carries a value, such as a heading or a table's size, goes as an `EditorCommand`
+to `insert`. Add Citation sends a DOI, an arXiv ID or a match chosen from a search to the core's `AddReference`
+request, then inserts the returned key if the same file is still open. Compile saves before building. Sections and the
+finished event return through `ProjectModel.handle`. PDF actions reveal the pane before `WorkspaceViews.perform`.
+Standard editing, undo and find use the responder chain. `MainWindowController` routes find by the shown panes.
 
 ## The editor
 
@@ -145,7 +150,9 @@ its picker, Copy and filter over the log; `LogPane.swift` filters off the main t
 `LogTextView`, which follows the tail unless selection, find or scrolling away stops it.
 
 `Dialogs.swift` shares sheet fields, failures and actions; modals bind item alerts and file dialogs on clear
-backgrounds. `VersionHistory.swift` uses splits and a diff; Projects has a searchable list, templates and Quick Look
+backgrounds. `VersionHistory.swift` and `GitSheet.swift` share `DiffPane.swift`; `ReferenceSheets.swift`,
+`ExportSheets.swift` and `InsertTableSheet.swift` hold the rest. A window's `sheet` is one at a time: a new project, a
+clone or the offer of Pandoc. Projects has a searchable list, templates and Quick Look
 thumbnails. Dialog fields use SwiftUI’s trailing text alignment for the prompt, caret and value. Settings and Inspector
 use grouped forms. The Agents pane keeps the form's scrolling for long lists of permissions. Symbols is a utility
 glass panel. `Colors.swift` supplies untinted text paper.

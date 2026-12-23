@@ -50,6 +50,44 @@ struct ExportFile: Transferable {
             .suggestedFileName(\.name)
         FileRepresentation(exportedContentType: .zip) { SentTransferredFile(try await $0.make()) }
             .suggestedFileName(\.name)
+        FileRepresentation(exportedContentType: .docx) { SentTransferredFile(try await $0.make()) }
+            .suggestedFileName(\.name)
+    }
+}
+
+nonisolated extension UTType {
+    static let docx = UTType(filenameExtension: "docx")!
+}
+
+/// What the person is choosing files for in the Open panel.
+enum FileChoice {
+    case project, files, figure, references
+
+    var types: [UTType] {
+        switch self {
+        case .project: AppModel.openableTypes
+        case .files: [.item, .folder]
+        case .figure: [.png, .jpeg, .pdf]
+        case .references: ["bib", "ris", "xml", "json", "pdf"].compactMap { UTType(filenameExtension: $0) }
+        }
+    }
+
+    var confirm: LocalizedStringResource {
+        switch self {
+        case .project: "Open"
+        case .files: "Add"
+        case .figure: "Insert"
+        case .references: "Import"
+        }
+    }
+
+    var message: LocalizedStringResource {
+        switch self {
+        case .project: "A folder, or a .tex file’s folder, opens where it is. A .zip is copied into the projects folder, and a Word or other document is converted to LaTeX there."
+        case .files: "Files and folders are copied into the project."
+        case .figure: "The picture is copied into the project beside the open file."
+        case .references: "References exported as BibTeX, RIS, EndNote XML or CSL JSON, or a paper’s PDF to look up."
+        }
     }
 }
 
@@ -232,12 +270,22 @@ final class AppModel {
         try await core.call(request)
     }
 
-    static let openableTypes: [UTType] = [.folder, .zip] + [UTType(filenameExtension: "tex")].compactMap(\.self)
+    /// The documents offered to convert into a project. Pandoc reads more, but these are what people write in.
+    private static let documentTypes = ["docx", "doc", "odt", "rtf", "html", "md", "ipynb", "typ", "epub"]
+        .compactMap { UTType(filenameExtension: $0) }
+    static let openableTypes: [UTType] = [.folder, .zip] + [UTType(filenameExtension: "tex")].compactMap(\.self) + documentTypes
 
     static func canOpen(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
-        guard let type = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentTypeKey]).contentType else { return true }
+        guard let type = contentType(url) else { return true }
         return openableTypes.contains { type.conforms(to: $0) }
+    }
+
+    /// Whether opening it converts it into a new project.
+    static func converts(_ url: URL) -> Bool { contentType(url).map { type in documentTypes.contains { type.conforms(to: $0) } } ?? false }
+
+    private static func contentType(_ url: URL) -> UTType? {
+        try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentTypeKey]).contentType
     }
 
     func openPath(_ url: URL, deferRelist: Bool? = nil) async throws -> Opening {

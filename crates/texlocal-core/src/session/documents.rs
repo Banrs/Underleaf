@@ -82,8 +82,6 @@ pub(crate) struct Docs {
     shared: Shared,
     opened: u64,
     pub open: Option<String>,
-    /// Where the editor's caret is: a file and a UTF-16 offset in it.
-    pub caret: Option<(String, usize)>,
     pub opens: Arc<AtomicU64>,
 }
 

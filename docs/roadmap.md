@@ -49,7 +49,7 @@ import and any later reader give the same LaTeX.
 
 - **Paste as LaTeX** (built). Rich text from Word, a web page or Google Docs pastes as LaTeX, with emphasis, lists, links,
   tables and headings kept, the way a spreadsheet already pastes as a table. Plain ⌘V stays plain text.
-- **Import** (core built; the app's part is in `docs/mac-round.md`). Any document Pandoc reads opens as a new project:
+- **Import** (built). Any document Pandoc reads opens as a new project:
   Word (`.docx`), OpenDocument (`.odt`), RTF, HTML, Markdown, Jupyter notebooks, Typst, EPUB and some forty formats in
   all. An old `.doc` is turned into `.docx` first by macOS's `textutil`. Google Docs and Pages come in through their
   Word export.
@@ -66,7 +66,7 @@ import and any later reader give the same LaTeX.
     out, and the project as converted is saved as a version.
   - Our own `.docx` reader is built only if the download proves a barrier. It would replace one reader and nothing
     else.
-- **Export to Word** (core built; the app's part is in `docs/mac-round.md`), for a supervisor or co-author who wants a
+- **Export to Word** (built), for a supervisor or co-author who wants a
   `.docx`: the project flattened, then converted by Pandoc with the bibliography resolved. It isn't for round trips:
   custom macros, TikZ and fine layout don't survive.
 - Equations in an image, a scan or a PDF are for an agent through MCP, not for TeXLocal itself.
@@ -75,19 +75,19 @@ import and any later reader give the same LaTeX.
 
 A reference is looked up, never typed from memory, by a person or an agent.
 
-- **Finding a reference by title or author** (core built; the app's part is in `docs/mac-round.md`), not only by DOI
+- **Finding a reference by title or author** (built), not only by DOI
   or arXiv identifier. Crossref needs no key and gives BibTeX for a DOI; PubMed (biomedicine) fills gaps. DBLP
   (computer science) is left until its API answers outside a browser, and OpenAlex has needed a key since February
   2026, so it's optional. A search sends the words typed and nothing about the project, and a match already in the
   `.bib` is marked.
-- **From a paper's PDF** (core built; the app's part is in `docs/mac-round.md`): dropping it reads its DOI or arXiv
+- **From a paper's PDF** (built): choosing it in Import References reads its DOI or arXiv
   identifier from its first pages or its file's name, and its title from its metadata, and looks the entry up.
-- **From another reference manager** (core built; the app's part is in `docs/mac-round.md`): a `.ris` file or an
+- **From another reference manager** (built): a `.ris` file or an
   EndNote XML library becomes entries to add, through Pandoc.
 - **Zotero** (core built, unverified against a real Zotero; the app's part is in `docs/mac-round.md`): read the user's library through Zotero 7's local API (`localhost:23119`, once the user allows it in
   Zotero) and, when Better BibTeX is installed, use its keys and its citation picker. Entries cited are copied into
   the project's `.bib`, so it compiles without Zotero. A `.bib` Zotero exports automatically is never written to.
-- **Tidying a bibliography** (core built; the app's part is in `docs/mac-round.md`): duplicates, missing fields,
+- **Tidying a bibliography** (built): duplicates, missing fields,
   inconsistent keys and entries never cited, shown as a change to accept, never written silently.
 
 ## A download, once step 3 is done
@@ -126,8 +126,8 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
   it.
 - A formatting bar for people who don't know the commands yet. Bold, italic, underline, headings, blocks, symbols and
   citations are menu commands today; the bar puts them where a newcomer looks, shows the style at the caret, and adds
-  inserting a figure from a file and a table by rows and columns. The core has both inserts' calls (the bar is the
-  app's part, in `docs/mac-round.md`): `IncludeGraphics` gives the `\includegraphics` for a picture of the project, as
+  inserting a figure from a file and a table by rows and columns. Both are in the Insert menu (the bar is in
+  `docs/mac-round.md`): `IncludeGraphics` gives the `\includegraphics` for a picture of the project, as
   a dropped one gets today, and `InsertTable` writes an empty table of the rows and columns asked, in the style a
   pasted table gets, with the caret in its first cell, where the grid takes over.
 - A grid for tables (core built; the app's part is in `docs/mac-round.md`): with the caret in a `tabular`,
@@ -145,11 +145,11 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 
 ## 5. Git, with Overleaf as a remote
 
-- A Git panel (core built; the app's part is in `docs/mac-round.md`): status, diff, stage, commit, push and pull, with
+- A Git panel (built but for conflicts in the editor and a token, which are in `docs/mac-round.md`): status, diff, stage, commit, push and pull, with
   conflicts shown in the editor. It also shows what an agent changed as a diff. TeXLocal runs the system's `git`; a
   token is kept in the Keychain and never written into the remote's URL. A project inside a larger repository lists
   its own files, and a commit from it takes what is staged under its folder and leaves the rest staged.
-- Cloning from a URL (core built; the app's part is in `docs/mac-round.md`). A version is saved before every pull,
+- Cloning from a URL (built). A version is saved before every pull,
   discard and aborted merge, so a bad one can be undone from History.
 - Overleaf as a Git remote. Overleaf's Git integration follows the project owner's plan: a free collaborator can use
   it on a project whose owner pays. It has no branches, tags or LFS, and a rename arrives as a delete and an add.
@@ -161,19 +161,19 @@ TeXLocal offers TinyTeX and installs missing packages when asked.
 
 ## 6. Revising and submitting
 
-- A PDF of what changed since a version of History (core built; the app's part is in `docs/mac-round.md`), made with
+- A PDF of what changed since a version of History (built), made with
   `latexdiff`, installed like any missing package. Journals often ask for a marked-up copy with a revision. The files
   are flattened by `latexdiff`, and the marked-up copy is built as the project is. It struggles with changes inside
   tables, equations and some macros' arguments: when it doesn't compile, TeX's errors come with that likely cause,
   and no PDF is written. Starting from a Git commit waits for the Git panel.
-- Submitting to a journal (core built; the app's part is in `docs/mac-round.md`): a zip with the main file flattened
+- Submitting to a journal (built): a zip with the main file flattened
   and without comments, the last build's `.bbl` beside it, and only the files it uses, the figures keeping their
   paths. What `\import`, `\subimport` and the `import` package's other commands bring in is read in by that
   package's rules, and a graphic or a package that an imported file names from its own folder is named from the
   project's. For an anonymous submission it lists, by file and line, what gives the authors away: names, `\thanks`,
   affiliations and addresses, acknowledgements, the PDF's author field and a home folder's name, the last two also in
   the `.bbl` and in the text files that go as they are.
-- Limits (core built; the app's part is in `docs/mac-round.md`): a word limit and a page limit set per project, each
+- Limits (built): a word limit and a page limit set per project, each
   shown beside its count with what is over. The words are those of the document the main file makes, as a reader sees
   them: headings, captions, footnotes and the abstract count; commands, maths, comments and the bibliography don't.
   The pages are those of the last build.

@@ -46,6 +46,17 @@ final class ProjectModel {
         get { settings?.stopOnFirstError ?? false }
         set { setSettings(SettingsPatch(stopOnFirstError: newValue)) }
     }
+    /// None when there is no limit, which the core keeps as 0.
+    var wordLimit: Int? {
+        get { settings?.wordLimit }
+        set { setSettings(SettingsPatch(wordLimit: Self.limit(newValue))) }
+    }
+    var pageLimit: Int? {
+        get { settings?.pageLimit }
+        set { setSettings(SettingsPatch(pageLimit: Self.limit(newValue))) }
+    }
+    /// What the core takes: 0 for no limit.
+    private static func limit(_ typed: Int?) -> Int { Int(UInt32(clamping: typed ?? 0)) }
     private(set) var files: [TreeNode] = []
     private(set) var initialLoadComplete = false
     var openPath: String? { store.openFile?.path }
@@ -55,6 +66,10 @@ final class ProjectModel {
     private(set) var outlineTree: [OutlineNode] = []
     private(set) var headingStyles = HeadingStyle.standard
     var words: Int? { analysis?.words }
+    var wordsOver: Int { analysis?.wordLimit?.over ?? 0 }
+    var pages: Int? { store.build?.pages }
+    var pagesOver: Int { store.build?.pageLimit?.over ?? 0 }
+    var loadsBooktabs: Bool { store.outline?.packages.contains("booktabs") == true }
     private(set) var cursorLine = 1
     private(set) var cursorColumn = 0
     private(set) var shownColumn = 1
@@ -105,8 +120,8 @@ final class ProjectModel {
     @ObservationIgnored weak var window: WindowModel?
     @ObservationIgnored weak var views: (any ProjectViews)?
     @ObservationIgnored var syncTask: Task<Void, Never>?
-    private var closing: Task<Bool, Never>?
-    var isOpen: Bool { !closed && closing == nil }
+    private var closing = false
+    var isOpen: Bool { !closed && !closing }
     @ObservationIgnored private var liveLogWatch: Task<Void, Never>?
     @ObservationIgnored var trashed: [UndoableTrash] = []
     @ObservationIgnored var exportFolder: URL?
@@ -242,7 +257,7 @@ final class ProjectModel {
             }
         case .build(let now): buildChanged(now, was: build)
         case .shownPdf(let shown):
-            if shown.live, !live, window?.showPDF == false { window?.showPDF = true }
+            if shown.live, !live, window?.showPDF == false { window?.revealPDF() }
         case .live(let state):
             if state.phase != .stopped { livePreviewUsed = true }
         }
@@ -250,7 +265,7 @@ final class ProjectModel {
 
     func open(_ path: String, line: Int? = nil, column: Int? = nil, length: Int? = nil, atTop: Bool = false, focus: Bool = true,
               jump: Bool = false) async {
-        window?.showSource = true
+        window?.revealSource()
         if jump, let from = caretPlace { trail.jumped(from: from) }
         guard let opened = await alerting("Couldn’t Open “\(path.fileName)”", { try await session.call(Open(path: path)) }) ?? nil,
               opened == openPath, editsText else { return }
@@ -341,26 +356,23 @@ final class ProjectModel {
         }
     }
 
-    func close(discarding: Bool = false) -> Task<Bool, Never> {
-        if let closing { return closing }
-        let task = Task { [self] in
-            defer { closing = nil }
-            do {
-                guard try await session.close(discarding: discarding) else { return false }
-            } catch {
-                window?.report(notSavedTitle(), error)
-                return false
-            }
-            let undo = window?.undoManager
-            undo?.removeAllActions(withTarget: self)
-            for item in trashed { undo?.removeAllActions(withTarget: item) }
-            trashed = []
-            removeExport()
-            notices.cancel()
-            return true
+    /// The window joins a close already under way, so this runs once at a time.
+    func close(discarding: Bool = false) async -> Bool {
+        closing = true
+        defer { closing = false }
+        do {
+            guard try await session.close(discarding: discarding) else { return false }
+        } catch {
+            window?.report(notSavedTitle(), error)
+            return false
         }
-        closing = task
-        return task
+        let undo = window?.undoManager
+        undo?.removeAllActions(withTarget: self)
+        for item in trashed { undo?.removeAllActions(withTarget: item) }
+        trashed = []
+        removeExport()
+        notices.cancel()
+        return true
     }
 
     private func setSettings(_ patch: SettingsPatch) {

@@ -214,29 +214,23 @@ final class WorkspaceController: ThinSplitViewController {
     private func showPanes() {
         guard appeared else { return }
         fitColumns()
-        quiet(true)
-        Task.immediate {
-            await NSAnimationContext.runAnimationGroup { context in
-                if !animates { context.duration = 0 }
-                sourceItem.animator().isCollapsed = !window.showSource
-                pdfItem.animator().isCollapsed = !window.showPDF
-            }
-            quiet(false)
+        animate { [self] in
+            sourceItem.animator().isCollapsed = !window.showSource
+            pdfItem.animator().isCollapsed = !window.showPDF
         }
     }
 
     private func setCollapsed(_ item: NSSplitViewItem, _ collapsed: Bool, done: @escaping @MainActor () -> Void = {}) {
         guard item.isCollapsed != collapsed else { return done() }
-        guard animates || item !== panelItem else {
-            item.isCollapsed = collapsed
-            view.layoutSubtreeIfNeeded()
-            return done()
-        }
+        animate({ item.animator().isCollapsed = collapsed }, done: done)
+    }
+
+    private func animate(_ change: @escaping @MainActor () -> Void, done: @escaping @MainActor () -> Void = {}) {
         quiet(true)
         Task.immediate {
             await NSAnimationContext.runAnimationGroup { context in
                 if !animates { context.duration = 0 }
-                item.animator().isCollapsed = collapsed
+                change()
             }
             quiet(false)
             done()
@@ -259,7 +253,8 @@ final class WorkspaceController: ThinSplitViewController {
         let split = area.splitView, panel = panelItem.viewController.view
         if !shown { keepPanelHeight() }
         guard animates else {
-            setCollapsed(panelItem, !shown)
+            panelItem.isCollapsed = !shown
+            view.layoutSubtreeIfNeeded()
             if shown { split.setPosition(split.bounds.height - split.dividerThickness - app.buildPanelHeight, ofDividerAt: 0) }
             return
         }

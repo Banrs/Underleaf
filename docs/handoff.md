@@ -2,6 +2,12 @@
 
 Where the work stands, for the next session to pick up. Delete this file once its list is done.
 
+## State (2026-12-23)
+
+- The app now has the Mac side of import, Word export, references, Git, limits, the journal copy and the PDF of
+  changes. What is still to try with real files, remotes and services is in `docs/mac-round.md`. The app's part of
+  comments, the table grid, tagging, a newer zip, Zotero and the update check is not built.
+
 ## State (2026-12-12)
 
 - Roadmap step 1, AI through MCP, is finished (PR 204).
@@ -35,10 +41,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
 
 ## Not built
 
-- Step 4: the formatting bar (the core has the calls for its two inserts, `InsertTable` and `IncludeGraphics`; the
-  bar itself is the app's), and a gallery for the templates the Home window doesn't draw.
+- Step 4: the formatting bar, and a gallery for the templates the Home window doesn't draw.
 - Step 5: signing in to a remote with a token (Overleaf's above all), a clone's URL that carries one, and a template
-  from a Git URL; Git's state published as a section; a PDF of what changed since a Git commit.
+  from a Git URL; conflicts shown in the editor; Git's state published as a section; a PDF of what changed since a
+  Git commit.
 - Step 7: all of it (the on-device model is the app's; its prompts and checks are worth writing only with it).
 - Step 8: a reviewer's PDF annotations (they are read with PDFKit, which only a Mac runs).
 - The signed, notarized download: signing and notarizing need the author's Apple Developer ID and a Mac, and no

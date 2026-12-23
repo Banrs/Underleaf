@@ -288,7 +288,7 @@ impl SourceDocument {
 
     fn scanned_to(&mut self, at: usize) -> scan::Scanner {
         let mut scanner = self.scans.resume(&self.text, at, at).scanner;
-        scanner.run(&self.text.units[..at], at, &[], &mut ());
+        scanner.run(&self.text.units[..at], at, &mut ());
         scanner
     }
 }

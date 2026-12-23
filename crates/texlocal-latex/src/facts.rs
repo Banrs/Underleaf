@@ -255,8 +255,7 @@ impl Facts {
             heading_line: None,
             comments: Vec::new(),
         };
-        let mut scanner = Scanner::default();
-        scanner.run(&text.units, text.units.len(), &[], &mut reader);
+        let scanner = Scanner::whole(&text.units, &mut reader);
         let Reader {
             mut facts,
             defined,

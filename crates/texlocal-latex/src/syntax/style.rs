@@ -3,8 +3,8 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::scan::{Group, Visit};
-use super::{NAME, SourceDocument, TextEdit, TextRange, ascii, clamp, splice};
+use super::scan::{End, Group, Scanner, Visit, paragraph_end};
+use super::{NAME, NEWLINE, SourceDocument, TextEdit, TextRange, ascii, clamp, splice};
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct TextStyles {
@@ -23,16 +23,11 @@ enum Shape {
 struct Found {
     start: usize,
     end: usize,
-    open: Vec<Vec<Group>>,
     closes: Vec<(usize, usize)>,
     whole: Option<Group>,
 }
 
 impl Visit for Found {
-    fn at(&mut self, groups: Vec<Group>) {
-        self.open.push(groups);
-    }
-
     fn closed(&mut self, group: &Group, close: Range<usize>) {
         let (Some((command, _)), close) = (group.command, close.start) else {
             return;
@@ -46,6 +41,12 @@ impl Visit for Found {
     }
 }
 
+fn outermost_first(scanner: &Scanner) -> Vec<Group> {
+    let mut groups: Vec<Group> = scanner.groups().cloned().collect();
+    groups.reverse();
+    groups
+}
+
 impl SourceDocument {
     pub(crate) fn text_styles(&mut self, selection: TextRange) -> TextStyles {
         let (start, end) = clamp(selection, self.text.len()).bounds();
@@ -53,16 +54,25 @@ impl SourceDocument {
         let mut found = Found {
             start,
             end,
-            open: Vec::new(),
             closes: Vec::new(),
             whole: None,
         };
         let mut scanner = self.scans.resume(&self.text, start, src.len()).scanner;
-        scanner.run(src, src.len(), &[start, end], &mut found);
-        let [at_start, at_end] = [&found.open[0], &found.open[1]];
+        scanner.run(src, start, &mut found);
+        let at_start = outermost_first(&scanner);
+        scanner.run(src, end, &mut found);
+        let at_end = outermost_first(&scanner);
+        // On to where the braces open there close, but not past the paragraph.
+        while scanner.i < src.len() && scanner.groups().any(|g| g.end == End::Brace) {
+            let at = scanner.i;
+            scanner.run(src, at + 1, &mut found);
+            if src[at] == NEWLINE && paragraph_end(src, at) {
+                break;
+            }
+        }
         let mut groups: Vec<&Group> = at_start
             .iter()
-            .zip(at_end)
+            .zip(&at_end)
             .take_while(|(a, b)| a.open == b.open)
             .map(|(a, _)| a)
             .collect();

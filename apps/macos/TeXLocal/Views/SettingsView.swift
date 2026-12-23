@@ -10,8 +10,6 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape", value: .general) { GeneralSettings().settingsPane() }
             Tab("Editor", systemImage: "character.cursor.ibeam", value: .editor) { EditorSettings().settingsPane() }
             Tab("Compiling", systemImage: "hammer", value: .compiling) { CompilingSettings().settingsPane() }
-            Tab("PDF", systemImage: "richtext.page", value: .pdf) { PDFSettings().settingsPane() }
-            Tab("Live Preview", systemImage: "bolt", value: .livePreview) { LivePreviewSettings().settingsPane() }
             Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
                 // Grants can outgrow the window. Keep the grouped form's scrolling.
                 AgentSettings().formStyle(.grouped).frame(idealHeight: 520)
@@ -48,6 +46,14 @@ private struct GeneralSettings: View {
                 Picker(selection: $app.newProjectEngine) {
                     ForEach(Engine.allCases, id: \.self) { Text($0.title).tag($0) }
                 } label: { Text("Engine"); Text("Each project can change its engine in the inspector.") }
+            }
+            Section("PDF") {
+                Picker(selection: $app.paper) {
+                    ForEach(PDFPaper.allCases) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Page Colour")
+                    Text("Dark inverts the pages for reading at night, keeping their colours’ hues. Printing and saving are unaffected.")
+                }
             }
         }
     }
@@ -99,31 +105,10 @@ private struct CompilingSettings: View {
             Section {
                 ProgramFolder(program: .tex)
             }
-        }
-    }
-}
-
-private struct PDFSettings: View {
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        @Bindable var app = app
-        Form {
-            Picker(selection: $app.paper) {
-                ForEach(PDFPaper.allCases) { Text($0.title).tag($0) }
-            } label: {
-                Text("Page Colour")
-                Text("Dark inverts the PDF’s pages for reading at night, keeping their colours’ hues. Printing and saving are unaffected.")
-            }
-        }
-    }
-}
-
-private struct LivePreviewSettings: View {
-    var body: some View {
-        Form {
             Section {
                 ProgramFolder(program: .texpresso)
+            } header: {
+                Text("Live Preview")
             } footer: {
                 Text("Live Preview is experimental. It uses TeXpresso to update the PDF as you type, without compiling.")
             }

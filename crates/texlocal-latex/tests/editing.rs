@@ -420,7 +420,7 @@ fn the_symbol_under_the_caret_is_read_from_its_paragraph_alone() {
         for at in 0..=text.encode_utf16().count() as u32 {
             let read = doc
                 .symbol_in(&whole, 0, at)
-                .map(|(kind, name, _)| json!({ "kind": kind, "name": name }));
+                .map(|found| json!({ "kind": found.kind, "name": found.name }));
             let answer = run(&mut doc, "SymbolAt", json!({ "at": at }));
             assert_eq!(answer, read.unwrap_or_default(), "{text:?} at {at}");
         }

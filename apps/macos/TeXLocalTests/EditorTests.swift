@@ -607,6 +607,34 @@ struct EditorTests {
 
 @MainActor
 struct CitingTests {
+    @Test func anEmptyTableIsInsertedWithTheCaretInItsFirstCell() throws {
+        let (editor, window) = EditorTests.editor("Before.\n")
+        defer { window.close() }
+        let text = editor.textView
+        text.selection = .caret(8)
+        #expect(editor.insert(.table(rows: 2, columns: 2, booktabs: false)))
+        #expect(text.string.contains("\\begin{tabular}") && text.string.components(separatedBy: "&").count == 3)
+        #expect(text.undo.undoActionName == "Insert Table" && text.document.text == text.string)
+        let line = text.source.lineRange(for: text.selection)
+        #expect(text.source.substring(with: line).contains("&") && text.selection.length == 0)
+        #expect(!editor.insert(.table(rows: 0, columns: 2, booktabs: false)))
+        text.undo.undo()
+        #expect(text.string == "Before.\n")
+    }
+
+    @Test func menuCommandsEditTheSelectionUnderTheirOwnNames() throws {
+        let (editor, window) = EditorTests.editor("one\ntwo\n")
+        defer { window.close() }
+        let text = editor.textView
+        text.selection = NSRange(location: 0, length: 3)
+        #expect(editor.perform(.editBold) && text.string == "\\textbf{one}\ntwo\n" && text.undo.undoActionName == "Bold")
+        text.undo.undo()
+        text.selection = .caret(0)
+        #expect(editor.perform(.editMoveLineDown) && text.string == "two\none\n" && text.undo.undoActionName == "Move Line Down")
+        text.undo.undo()
+        #expect(!editor.perform(.editMoveLineUp) && !editor.perform(.compileRun) && text.string == "one\ntwo\n")
+    }
+
     @Test func aCitedKeyKeepsTheKeysAroundItApartInOneUndoStep() {
         let source = "See \\cite{first,old}."
         let (editor, window) = EditorTests.editor(source)
@@ -614,7 +642,7 @@ struct CitingTests {
         let text = editor.textView
         let cite = { (selection: NSRange) in
             text.selection = selection
-            #expect(editor.perform(.cite("new")))
+            #expect(editor.insert(.cite("new")))
             defer { text.undo.undo() }
             #expect(text.undo.undoActionName == "Insert Citation" && text.document.text == text.string)
             return (text.string, text.selection)

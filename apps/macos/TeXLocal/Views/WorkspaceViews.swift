@@ -119,7 +119,7 @@ final class WorkspaceViews: ProjectViews {
     func trashed(_ path: String) { editor.forget(path: path) }
     func beep() { NSSound.beep() }
     func requestAttention() { if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) } }
-    func perform(_ command: EditorCommand) { editor.perform(command) }
+    func perform(_ command: EditorCommand) { editor.insert(command) }
 
     func perform(_ command: MenuCommand) {
         switch command {
@@ -131,13 +131,13 @@ final class WorkspaceViews: ProjectViews {
         case .findUsages:
             if let path = editor.path { project.session.task { [project, caret = editor.caret] in await project.findUsages(in: path, at: caret) } }
         case .editRename: project.window?.prompt = renamable.map(Prompt.rename)
-        case .editPasteTable: if !editor.textView.pasteTable(booktabs: booktabs) { beep() }
-        case .editPasteLaTeX: if !editor.textView.pasteLaTeX(booktabs: booktabs) { beep() }
+        case .editPasteTable: if !editor.textView.pasteTable(booktabs: project.loadsBooktabs) { beep() }
+        case .editPasteLaTeX: if !editor.textView.pasteLaTeX(booktabs: project.loadsBooktabs) { beep() }
         // The PDF view stays in this project's window whichever panes show.
         case .openQuickly: OpenQuickly.show(for: project, over: pdf.view.window)
         case .pdfOpen: if let url = project.buildPDF { NSWorkspace.shared.open(url) }
         case .viewToggleInspector: NSApp.sendAction(#selector(NSSplitViewController.toggleInspector(_:)), to: nil, from: nil)
-        default: break
+        default: editor.perform(command)
         }
     }
 
@@ -174,7 +174,6 @@ final class WorkspaceViews: ProjectViews {
     private var renamable: SymbolName? { _ = changes; return editor.renamable }
     private var pastesTable: Bool { _ = changes; return editor.textView.canPasteTable }
     private var pastesLaTeX: Bool { _ = changes; return editor.textView.canPasteLaTeX }
-    private var booktabs: Bool { project.store.outline?.packages.contains("booktabs") == true }
     func words(in selection: NSRange) -> Int { editor.textView.document.words(in: selection) }
     func focusEditor() { editor.focus() }
 

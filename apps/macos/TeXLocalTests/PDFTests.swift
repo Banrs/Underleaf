@@ -174,7 +174,7 @@ struct PDFTests {
         let document = try #require(views.pdf.view.document)
         #expect(document.pageCount == 2 && document.page(at: 1)?.string?.contains("typed") == true)
         project.handle(.livePage(LivePage(page: 0, pdf: try typedPage())))
-        #expect(await project.close().value)
+        #expect(await project.close())
         try await waitUntil { views.pdf.feed.reading == nil }
         project.handle(.livePage(LivePage(page: 0, pdf: try typedPage())))
         #expect(views.pdf.feed.reading == nil && views.pdf.feed.pages.isEmpty)

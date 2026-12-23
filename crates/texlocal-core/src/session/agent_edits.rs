@@ -4,13 +4,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::is_text;
-use texlocal_latex::logparse::Fix;
 use texlocal_latex::search::Query;
 
 use super::Pending;
@@ -21,8 +19,7 @@ use super::history::Then;
 use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
-use crate::settings::{Engine, SettingsPatch};
-use crate::{CoreError, lf, messages, newline, packages};
+use crate::{CoreError, lf, messages, newline};
 
 /// How long after an agent's last edit its next one goes without a version of its own, unless the person saved or the
 /// disk changed from outside since.
@@ -223,14 +220,6 @@ impl Actor {
 }
 
 #[derive(Serialize, JsonSchema)]
-pub(crate) struct AgentFixed {
-    // What adding a package changed, with the version before it.
-    edits: Option<ProjectEdits>,
-    // The TeX Live package installed.
-    installed: Option<String>,
-}
-
-#[derive(Serialize, JsonSchema)]
 pub(crate) struct AgentImported {
     #[serde(flatten)]
     imported: Imported,
@@ -239,51 +228,6 @@ pub(crate) struct AgentImported {
 }
 
 impl Actor {
-    /// Applies a fix a build offered, but never turns shell escape on.
-    pub fn agent_fix(&mut self, fix: Fix, reply: Pending<AgentFixed>) {
-        match fix {
-            Fix::ShellEscape => {
-                let refused = messages::shell_escape_not_for_agents();
-                reply.send(Err(CoreError::bad_request(refused)));
-            }
-            Fix::AddPackage(name) => {
-                let add = self.add_package(name, true).map(|add| -> Then<AgentFixed> {
-                    Box::new(|actor, snapshot| {
-                        let edits = add(actor, snapshot)?;
-                        Ok(AgentFixed {
-                            edits: Some(edits),
-                            installed: None,
-                        })
-                    })
-                });
-                self.as_agent(add, reply);
-            }
-            Fix::Xelatex => {
-                let patch = SettingsPatch {
-                    engine: Some(Engine::Xelatex),
-                    ..SettingsPatch::default()
-                };
-                let done = AgentFixed {
-                    edits: None,
-                    installed: None,
-                };
-                reply.send(self.set_settings(&patch, false).map(|()| done));
-            }
-            Fix::Install(file) => {
-                let (service, children) = (Arc::clone(&self.core.service), self.core.children);
-                tokio::spawn(async move {
-                    let path = service.tool_paths().0;
-                    let installed =
-                        packages::install_package(&service.processes, children, &file, &path).await;
-                    reply.send(installed.map(|package| AgentFixed {
-                        edits: None,
-                        installed: Some(package),
-                    }));
-                });
-            }
-        }
-    }
-
     /// Copies files from the computer into a folder of the project that an agent may change. A clash is answered with
     /// what clashes, unless `conflict` says what to do; a version is saved before files are replaced.
     pub fn agent_import(

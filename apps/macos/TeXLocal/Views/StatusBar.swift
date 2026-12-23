@@ -230,6 +230,8 @@ private struct WordCount: View {
             Group {
                 if let selectedWords {
                     Text("\(selectedWords) of ^[\(words) word](inflect: true)")
+                } else if project.wordsOver > 0 {
+                    OverLimit(text: "^[\(words) word](inflect: true), \(project.wordsOver) over")
                 } else {
                     Text("^[\(words) word](inflect: true)")
                 }
@@ -246,6 +248,15 @@ private struct WordCount: View {
     }
 }
 
+private struct OverLimit: View {
+    let text: LocalizedStringKey
+
+    var body: some View {
+        Label { Text(text) } icon: { Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
+            .help("Over the limit set in the inspector")
+    }
+}
+
 private struct PagePlace: View {
     @Environment(WindowModel.self) private var window
     @Environment(WorkspaceViews.self) private var views
@@ -256,6 +267,7 @@ private struct PagePlace: View {
 
     var body: some View {
         if Self.shows(project, window) {
+            if detail == .full, project.pagesOver > 0 { OverLimit(text: "^[\(project.pagesOver) page](inflect: true) over").foregroundStyle(.secondary).barText() }
             freshness
             Button { window.perform(.pdfGotoPage, on: project) } label: {
                 let (page, count) = (views.pdf.page, views.pdf.pageCount)

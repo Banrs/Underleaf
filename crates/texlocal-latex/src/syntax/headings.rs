@@ -19,7 +19,7 @@ pub fn document_class(text: &str) -> Option<String> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let (mut scanner, mut first) = (Scanner::default(), First(None));
     while first.0.is_none() && scanner.i < units.len() {
-        scanner.run(&units, scanner.i + SPACING, &[], &mut first);
+        scanner.run(&units, scanner.i + SPACING, &mut first);
     }
     class(&units, first.0?)
 }

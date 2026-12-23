@@ -2,35 +2,56 @@ import Accessibility
 import Foundation
 import Observation
 
+/// A sheet any window can show. A project's own are its `Prompt`s.
+enum WindowSheet: Identifiable {
+    case newProject(NewProjectDraft), clone, pandoc(PandocOffer)
+
+    var id: Int {
+        switch self {
+        case .newProject: 0
+        case .clone: 1
+        case .pandoc: 2
+        }
+    }
+}
+
+/// Offers to download Pandoc for what the person asked for, which then goes on.
+struct PandocOffer {
+    let resume: () async -> Void
+}
+
 @Observable
 final class WindowModel {
     let app: AppModel
     var project: ProjectModel?
     var alert: AppAlert?
-    var newProjectDraft: NewProjectDraft?
+    var sheet: WindowSheet?
     var prompt: Prompt?
     var newEntry: NewEntry?
-    var openingProject = false
-    var addingFiles = false
+    var choosing = false
+    var choice = FileChoice.project
     var exporting: ExportFile?
+    /// What the export under way couldn't carry over, told once it is saved.
+    @ObservationIgnored var leftOut: [String] = []
+    /// What waited for Pandoc, once it is installed and its sheet is gone.
+    @ObservationIgnored var afterPandoc: (() async -> Void)?
     var chosenItem: ItemActions?
     var isMain = false { didSet { if isMain { app.cameForward(self) } } }
     var isKey = false
     @ObservationIgnored weak var controller: (any AppWindow)?
 
-    var showSource: Bool { didSet { keepLayout() } }
-    var showPDF: Bool { didSet { keepLayout() } }
+    var layout: WorkspaceLayout { didSet { keepLayout() } }
+    var showSource: Bool { layout != .pdf }
+    var showPDF: Bool { layout != .source }
     @ObservationIgnored private let layoutKey: String?
 
     init(app: AppModel, project id: String? = nil) {
         self.app = app
         let defaults = app.defaults
         layoutKey = id.map { "Layout \($0)" }
-        showSource = defaults.bool(forKey: DefaultsKey.showSource) || !defaults.bool(forKey: DefaultsKey.showPDF)
-        showPDF = defaults.bool(forKey: DefaultsKey.showPDF)
-        if let kept = layoutKey.flatMap({ defaults.string(forKey: $0) }).flatMap(WorkspaceLayout.init) {
-            (showSource, showPDF) = (kept != .pdf, kept != .source)
-        }
+        layout = !defaults.bool(forKey: DefaultsKey.showPDF) ? .source : defaults.bool(forKey: DefaultsKey.showSource) ? .split : .pdf
+        // Set again rather than at first, which saves it as the last layout used.
+        if let kept = layoutKey.flatMap({ defaults.string(forKey: $0) }).flatMap(WorkspaceLayout.init) { layout = kept }
         app.opened(self)
     }
 
@@ -46,7 +67,7 @@ final class WindowModel {
         guard app.libraryProblem == nil else { return }
         Task {
             let free = try? await app.core.call(FreeProjectName())
-            newProjectDraft = NewProjectDraft(template: template, name: free ?? "Untitled")
+            sheet = .newProject(NewProjectDraft(template: template, name: free ?? "Untitled"))
         }
     }
 
@@ -55,18 +76,14 @@ final class WindowModel {
         Task { await open(info.id) }
     }
 
-    var layout: WorkspaceLayout {
-        get { showSource ? (showPDF ? .split : .source) : .pdf }
-        set { showPanes(source: newValue != .pdf, pdf: newValue != .source) }
-    }
-
-    func toggleSource() { showPanes(source: !showSource, pdf: showPDF || showSource) }
-    func togglePDF() { showPanes(source: showSource || showPDF, pdf: !showPDF) }
-
-    private func showPanes(source: Bool, pdf: Bool) { (showSource, showPDF) = (source, pdf) }
+    /// Hiding the only pane shown shows the other.
+    func toggleSource() { layout = showSource ? .pdf : .split }
+    func togglePDF() { layout = showPDF ? .source : .split }
+    func revealSource() { layout = showPDF ? .split : .source }
+    func revealPDF() { layout = showSource ? .split : .pdf }
 
     func requestPDF(_ action: PDFAction) {
-        showPDF = true
+        revealPDF()
         controller?.performPDF(action)
     }
 
@@ -77,11 +94,8 @@ final class WindowModel {
     }
 
     func open(_ url: URL, alone: Bool = true) async {
-        guard !importing.contains(url) else { return }
-        importing.append(url)
-        let opening = await alerting("Couldn’t Open “\(url.lastPathComponent)”") { try await app.openPath(url) }
-        importing.removeAll { $0 == url }
-        guard let opening, alone else { return }
+        if AppModel.converts(url) { return await withPandoc { [weak self] in await self?.importDocument(url, alone: alone) } }
+        guard let opening = await bringIn(url, { try await app.openPath(url) }), alone else { return }
         let id = opening.project.id
         await open(id)
         if let file = opening.file, let project = app.window(showing: id)?.project { await project.open(file) }
@@ -154,7 +168,7 @@ final class WindowModel {
 
     @ObservationIgnored private var loading: Task<Bool, Never>?
     @ObservationIgnored private var ending: Task<Bool, Never>?
-    private(set) var importing: [URL] = []
+    var importing: [URL] = []
 
     func open(_ id: String) async {
         let window = app.window(showing: id) ?? app.openWindow(id)
@@ -216,11 +230,11 @@ final class WindowModel {
         var discarding = discarding
         if project.isOpen {
             if !discarding {
-                guard let answer = await project.saveBeforeLeaving(), !Task.isCancelled else { return false }
+                guard let answer = await project.saveBeforeLeaving() else { return false }
                 discarding = answer
             }
             project.savePlace()
         }
-        return await project.close(discarding: discarding).value && !Task.isCancelled
+        return await project.close(discarding: discarding)
     }
 }

@@ -10,10 +10,10 @@ struct WindowTests {
     @Test func preferencesAreKeptInTheInjectedStore() {
         let app = defaults.app()
         (app.fontName, app.fontSize, app.lineNumbers, app.autoPair, app.autoComplete) = ("Menlo", 15, false, false, false)
-        (app.spellCheck, app.syncAfterCompile, app.newProjectEngine, app.paper, app.settingsPane) = (false, true, .xelatex, .dark, .pdf)
+        (app.spellCheck, app.syncAfterCompile, app.newProjectEngine, app.paper, app.settingsPane) = (false, true, .xelatex, .dark, .compiling)
         let again = defaults.app()
         #expect((again.fontName, again.fontSize, again.lineNumbers, again.autoPair, again.autoComplete) == ("Menlo", 15, false, false, false))
-        #expect((again.spellCheck, again.syncAfterCompile, again.newProjectEngine, again.paper, again.settingsPane) == (false, true, .xelatex, .dark, .pdf))
+        #expect((again.spellCheck, again.syncAfterCompile, again.newProjectEngine, again.paper, again.settingsPane) == (false, true, .xelatex, .dark, .compiling))
     }
 
     @Test(arguments: [(false, true), (true, false)])
@@ -51,9 +51,9 @@ struct WindowTests {
         let app = windowedApp()
         let home = app.showHome()
         let homeWindow = try #require(window(of: home))
-        home.newProjectDraft = NewProjectDraft(template: .article, name: "Draft")
+        home.sheet = .newProject(NewProjectDraft(template: .article, name: "Draft"))
         try await waitUntil { homeWindow.attachedSheet != nil }
-        home.newProjectDraft = nil
+        home.sheet = nil
         try await waitUntil { homeWindow.attachedSheet == nil }
 
         await home.open(info.id)
@@ -306,7 +306,7 @@ struct WindowTests {
         window.alert = nil
         await project.renameEntry(path, to: "notes.tex")
         #expect(window.alert == nil && project.openPath == "notes.tex" && project.navigator.fileSelection == "notes.tex")
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func openQuicklyReopensWhileTheClosedPanelIsStillRetained() throws {

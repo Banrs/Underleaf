@@ -106,14 +106,13 @@ fn mtime_ms(meta: &fs::Metadata) -> u64 {
 fn newest(project: &Project) -> u64 {
     let root = &project.root;
     let mut newest = fs::metadata(root).map_or(0, |meta| mtime_ms(&meta));
-    let _ = walk(root, &|rel| shown(project, rel), false, &mut |entry| {
+    for entry in walk(root, |rel| shown(project, rel), false).map_while(Result::ok) {
         if (entry.dir || !entry.rel.contains('/'))
             && let Ok(meta) = fs::metadata(&entry.path)
         {
             newest = newest.max(mtime_ms(&meta));
         }
-        Ok(true)
-    });
+    }
     newest
 }
 
@@ -233,11 +232,12 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
         return Ok(Some(top.clone()));
     }
     let mut nested: Option<(bool, usize, String)> = None;
-    walk(root, &listed, false, &mut |entry| {
+    for entry in walk(root, listed, false) {
+        let entry = entry?;
         let (path, rel) = (&entry.path, &entry.rel);
         // The regular files at the top were checked above.
         if entry.dir || (!entry.link && !rel.contains('/')) {
-            return Ok(true);
+            continue;
         }
         let name = rel.rsplit('/').next().unwrap_or(rel);
         if main_candidate(rel) && starts_document(path) {
@@ -250,8 +250,7 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
                 nested = Some(found);
             }
         }
-        Ok(true)
-    })?;
+    }
     let document = nested.map(|(_, _, rel)| rel);
     Ok(document.or_else(|| tex.into_iter().next()))
 }

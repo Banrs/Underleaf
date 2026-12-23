@@ -46,10 +46,9 @@ impl Actor {
         };
         let (project, docs) = (self.core.project.clone(), self.settled_docs());
         let facts = Arc::clone(&self.tree.facts);
-        let mut files: Vec<String> = self.tree.files.iter().cloned().collect();
+        let files: Vec<String> = self.tree.files.iter().cloned().collect();
         let latex = self.builds.latex().map(str::to_owned);
         reply.spawn(move || {
-            files.sort_unstable();
             let text = current_text(&docs, &project.root, &main).unwrap_or_default();
             let read = projects::scan_facts(&project, &facts, &texts(&docs))?;
             let scan = Scan::new(read, files, Arc::default());

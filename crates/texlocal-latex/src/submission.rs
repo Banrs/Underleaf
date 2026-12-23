@@ -97,7 +97,7 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
             only: None,
             body: None,
         };
-        Scanner::default().run(&text.units, text.units.len(), &[], &mut found);
+        Scanner::whole(&text.units, &mut found);
         if reading.len() == 1 {
             self.only = found.only;
         }
@@ -295,7 +295,7 @@ pub fn anonymity(source: &str) -> Vec<Finding> {
         found: Vec::new(),
         comments: Vec::new(),
     };
-    Scanner::default().run(&text.units, text.units.len(), &[], &mut found);
+    Scanner::whole(&text.units, &mut found);
     let mut findings = found.found;
     let comments = found.comments;
     let mut code = text.units;
@@ -397,7 +397,7 @@ pub fn used_files(source: &str, found: impl Fn(&str) -> Option<String>) -> Vec<S
         folders: Vec::new(),
         named: Vec::new(),
     };
-    Scanner::default().run(&text.units, text.units.len(), &[], &mut uses);
+    Scanner::whole(&text.units, &mut uses);
     let mut seen = std::collections::HashSet::new();
     uses.named
         .into_iter()

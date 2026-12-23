@@ -104,7 +104,16 @@ struct InsertMenuItems: View {
         items(templates.insert)
         Menu("List") { items(templates.list) }
         Divider()
+        commands(.insertFigure, .insertTable, .insertCitation)
+        Divider()
         Menu("References and Links") { items(templates.references) }
+    }
+
+    private func commands(_ commands: MenuCommand...) -> some View {
+        ForEach(commands, id: \.self) { command in
+            Button(command.title) { project?.window?.perform(command, on: project) }
+        }
+        .disabled(project?.sourceToolsEnabled != true)
     }
 
     private func items(_ templates: [Template]) -> some View {

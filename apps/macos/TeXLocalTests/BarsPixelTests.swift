@@ -76,6 +76,11 @@ struct BarsPixelTests {
                                                   result: CompileResult(ok: false, stopped: true, durationMs: 900, pdf: nil, badBoxes: []),
                                                   issues: [], lines: [:])))
             try await shot("stopped")
+            project.store.apply(.outline(Analysis(tree: [], words: 1234, wordLimit: Limit(limit: 1000, over: 234), headingStyles: [], packages: [])))
+            project.store.apply(.build(BuildState(compiling: false, auto: false, outdated: false,
+                                                  result: CompileResult(ok: true, stopped: false, durationMs: 900, pdf: "/tmp/main.pdf", badBoxes: []),
+                                                  pages: 9, pageLimit: Limit(limit: 8, over: 1), issues: [], lines: [:])))
+            try await shot("over-limit")
 
             let long = (1...80).map { "Line \($0) of a log long enough to scroll" }.joined(separator: "\n")
             project.store.apply(.buildLog("This is pdfTeX\nOutput written on main.pdf (1 page)."))

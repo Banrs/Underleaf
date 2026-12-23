@@ -56,7 +56,7 @@ impl Scans {
                 run: &mut point.run,
                 names: &mut point.names,
             };
-            point.scanner.run(&text.units, until, &[], &mut keeping);
+            point.scanner.run(&text.units, until, &mut keeping);
             self.0.push(point.clone());
         }
         let k = self

@@ -90,7 +90,7 @@ struct SearchIntegrationTests {
         project.navigator.searchFilter = ""
         await project.replaceAll()
         #expect(views.editor.textView.string == "cat fox")
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test(arguments: [false, true])
@@ -114,7 +114,7 @@ struct SearchIntegrationTests {
         await old.value
         #expect(project.search.query == "beta" && project.search.groups == current && project.search.chosen == chosen)
         #expect(project.navigator.shown == .files && window.alert == nil)
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func replacingAResultFromARemovedLineLeavesEarlierMatchesAlone() async throws {
@@ -132,7 +132,7 @@ struct SearchIntegrationTests {
         try #require(text.apply([TextEdit(NSRange(location: 6, length: 7), "")], named: "Delete"))
         await project.replaceChosen()
         #expect(text.string == "needle" && text.document.text == "needle")
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test(arguments: [
@@ -158,6 +158,6 @@ struct SearchIntegrationTests {
         await project.replaceChosen()
         #expect(project.search.chosen == "\(file):1:\(column)")
         #expect(views.editor.textView.string == replacement + initial.dropFirst(6))
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 }
