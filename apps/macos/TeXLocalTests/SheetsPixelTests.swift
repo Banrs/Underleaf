@@ -6,6 +6,7 @@ import Testing
 /// Renders windows and sheets in light and dark at 2x and 4x. Attach a 2x display.
 /// Attached sheets draw inactive. Standalone dialogs also draw as key, and focus.txt records their focused controls.
 /// Version History dates vary by run. Headless renders omit hover, pressed states and Liquid Glass.
+/// Run it alone: another test quits the app, after which the core starts no process, such as Git.
 /// TEST_RUNNER_TEXLOCAL_PIXELS=<folder> zsh tools/xctest.sh … -only-testing:TeXLocalTests/SheetsPixelTests
 @MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TEXLOCAL_PIXELS"] != nil))
 struct SheetsPixelTests {
@@ -34,7 +35,7 @@ struct SheetsPixelTests {
         try await opened.project.load()
         try await Self.keepVersions(of: opened.project, in: URL(filePath: info.path, directoryHint: .isDirectory))
         focus += try await shootOpened(model, opened, on: screen)
-        #expect(await opened.project.close().value)
+        #expect(await opened.project.close())
         try focus.joined(separator: "\n").write(to: folder.appending(path: "focus.txt"), atomically: true, encoding: .utf8)
     }
 
@@ -74,7 +75,7 @@ struct SheetsPixelTests {
         try await hosted("failure-footer", Form { Section { Text("Name") } footer: { FailureText(text: failure) } }.formStyle(.grouped),
                          NSSize(width: 390, height: 160))
 
-        for pane in [SettingsPane.general, .editor, .compiling, .pdf, .livePreview, .agents] {
+        for pane in [SettingsPane.general, .editor, .compiling, .agents] {
             app.settingsPane = pane
             try await hosted("settings-\(pane.rawValue)", SettingsView(), NSSize(width: 500, height: 520))
         }
@@ -86,7 +87,7 @@ struct SheetsPixelTests {
         try await hosted("inspector-found", InspectorView(project: project), NSSize(width: 280, height: 560))
         for (state, tex) in [("missing", Self.texMissing), ("no-texpresso", Self.texNoTeXpresso)] {
             app.core.library.apply(.tex(tex))
-            for pane in [SettingsPane.compiling, .livePreview] {
+            for pane in [SettingsPane.compiling] {
                 app.settingsPane = pane
                 try await hosted("settings-\(pane.rawValue)-\(state)", SettingsView(), NSSize(width: 500, height: 520))
             }
@@ -104,11 +105,15 @@ struct SheetsPixelTests {
 
         guard !key else { return focus }
         focus.append(try await sheet("new-project", in: window, model, views, suffix: suffix) {
-            model.newProjectDraft = NewProjectDraft(template: .report, name: "Thesis")
-        } dismiss: { model.newProjectDraft = nil })
+            model.sheet = .newProject(NewProjectDraft(template: .report, name: "Thesis"))
+        } dismiss: { model.sheet = nil })
         let prompts: [(String, Prompt)] = [("go-to-page", .gotoPage), ("go-to-line", .gotoLine), ("save-version", .saveVersion),
-                                           ("add-citation", .addCitation), ("rename", .rename(SymbolName(kind: .label, name: "sec:intro"))),
+                                           ("add-citation", .addCitation()), ("rename", .rename(SymbolName(kind: .label, name: "sec:intro"))),
                                            ("version-history-unread", .versionHistory)]
+            + [("insert-table", .insertTable), ("submission", .submission), ("tidy-unread", .tidyBibliography), ("git-unread", .git)]
+        for (name, shown) in [("clone", WindowSheet.clone), ("pandoc", .pandoc(PandocOffer {}))] {
+            focus.append(try await sheet(name, in: window, model, views, suffix: suffix) { model.sheet = shown } dismiss: { model.sheet = nil })
+        }
         for (name, prompt) in prompts {
             focus.append(try await sheet(name, in: window, model, views, suffix: suffix) { model.prompt = prompt } dismiss: { model.prompt = nil })
         }
@@ -125,6 +130,16 @@ struct SheetsPixelTests {
             focus.append(try await sheet("version-history", in: window, model, views, suffix: "\(dark ? "dark" : "light")-inactive") {
                 model.prompt = .versionHistory
             } dismiss: { model.prompt = nil })
+        }
+
+        try await Self.keepRepository(of: views.project)
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for (name, prompt) in [("git", Prompt.git), ("tidy", .tidyBibliography)] {
+                focus.append(try await sheet(name, in: window, model, views, suffix: "\(dark ? "dark" : "light")-inactive") {
+                    model.prompt = prompt
+                } dismiss: { model.prompt = nil })
+            }
         }
 
         window.contentView = NSView()
@@ -211,6 +226,17 @@ struct SheetsPixelTests {
         lines[4] = "Line 3, rewritten."
         lines.insert("A line added near the end.", at: 20)
         try write("main.tex", lines)
+    }
+
+    /// A repository with a staged file and changes left to stage, and a bibliography with something to tidy.
+    private static func keepRepository(of project: ProjectModel) async throws {
+        guard let root = project.root else { return }
+        let entry = "@article{%@, author = {Knuth, Donald}, title = {Literate Programming}, year = {1984}, journal = {The Computer Journal}}\n"
+        try (String(format: entry, "knuth1984") + String(format: entry, "knuth84"))
+            .write(to: root.appending(path: "references.bib"), atomically: true, encoding: .utf8)
+        guard try await !project.session.call(GitStatus()).repository else { return }
+        try await project.session.call(GitInit())
+        try await project.session.call(GitStage(paths: ["main.tex"]))
     }
 
     private static let texFound = TexStatus(available: true, latexmkVersion: "4.86", texDir: "/Library/TeX/texbin", found: "/Library/TeX/texbin",

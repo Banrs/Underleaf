@@ -74,17 +74,13 @@ pub(crate) fn import_files(
         if meta.is_file() {
             files.push((name.to_owned(), abs.clone()));
         } else if meta.is_dir() {
-            walk(
-                abs,
-                &|rel| !rel.split('/').any(is_litter) && !abs.join(rel).is_symlink(),
-                true,
-                &mut |entry| {
-                    if !entry.dir {
-                        files.push((in_folder(name, &entry.rel), entry.path.clone()));
-                    }
-                    Ok(true)
-                },
-            )?;
+            let keep = |rel: &str| !rel.split('/').any(is_litter) && !abs.join(rel).is_symlink();
+            for entry in walk(abs, keep, true) {
+                let entry = entry?;
+                if !entry.dir {
+                    files.push((in_folder(name, &entry.rel), entry.path));
+                }
+            }
         }
     }
     let (rels, taken) = validate(files.iter().map(|(path, _)| path.as_str()))?;
@@ -445,12 +441,12 @@ pub(crate) fn duplicate_project(
     let source = service.project(id)?;
     let root = &source.root;
     let mut files = Vec::new();
-    walk(root, &|rel| !left_out(&source, rel), true, &mut |entry| {
+    for entry in walk(root, |rel| !left_out(&source, rel), true) {
+        let entry = entry?;
         if !entry.dir {
-            files.push((entry.rel.clone(), Source::File(entry.path.clone())));
+            files.push((entry.rel, Source::File(entry.path)));
         }
-        Ok(true)
-    })?;
+    }
     let copy = projects::new_project(service, name, |copy| {
         write_files(copy, &files, None)?;
         match fs::copy(root.join(SETTINGS_FILE), copy.join(SETTINGS_FILE)) {

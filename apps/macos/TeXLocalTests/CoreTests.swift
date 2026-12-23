@@ -48,7 +48,7 @@ struct CoreTests {
         await project.renameEntry("main.tex", to: "thesis.tex")
         await project.renameEntry("untitled.tex", to: "notes.tex")
         #expect(editor.path == "notes.tex" && editor.textView.undo === undo && Array(editor.kept.keys) == ["thesis.tex"])
-        #expect(await project.close().value)
+        #expect(await project.close())
         try await waitUntil { !views.editor.textView.isEditable }
     }
 
@@ -73,7 +73,7 @@ struct CoreTests {
         text.isEditable = true
         #expect(views.apply(edits("main.tex", version), named: "Restore"))
         #expect(text.string.hasPrefix("% theirs\n"))
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func quickHelpRejectsAnEditedSource() async throws {
@@ -97,7 +97,7 @@ struct CoreTests {
         text.insertText("% edited", replacementRange: .caret(text.length))
         for task in pending.values { await task.value }
         #expect(text.helpPopover.contentViewController == nil)
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func anAcceptedEditSurvivesAnExternalReloadWithItsUndoAndAConflict() async throws {
@@ -127,7 +127,7 @@ struct CoreTests {
         #expect(text.string == before)
         try await project.session.call(Resolve(path: "main.tex", answer: .save))
         #expect(try String(contentsOfFile: info.path + "/main.tex", encoding: .utf8) == before)
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func settingsArePlainWritesAndACorruptSettingsFileIsReportedAtOpen() async throws {
@@ -138,7 +138,7 @@ struct CoreTests {
         try await project.load()
         project.engine = .xelatex
         try await waitUntil { project.engine == .xelatex }
-        #expect(await project.close().value)
+        #expect(await project.close())
         #expect(window.alert == nil)
         let settings = info.path + "/.texlocal.json"
         try "{ not json".write(toFile: settings, atomically: true, encoding: .utf8)
@@ -147,7 +147,7 @@ struct CoreTests {
         #expect(window.alert?.title == "Couldn’t Read the Project’s Settings")
         #expect(corrupt.engine == .pdflatex)
         #expect(try String(contentsOfFile: settings, encoding: .utf8) == "{ not json")
-        #expect(await corrupt.close().value)
+        #expect(await corrupt.close())
     }
 
     @Test func theStoreIsFilledBeforeTheOpenReplyAndEachReplyFollowsItsSections() async throws {
@@ -216,9 +216,9 @@ struct CoreTests {
         let window = defaults.window()
         let project = ProjectModel(id: info.id, window: window)
         try await project.load()
-        let zip = try await project.exportZip()
+        let zip = try await project.export("zip") { ExportZip(dest: $0, forArxiv: false) }.url
         #expect(FileManager.default.fileExists(atPath: zip.path(percentEncoded: false)))
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func aSessionTheCoreNeverOpenedClosesAtOnce() async throws {

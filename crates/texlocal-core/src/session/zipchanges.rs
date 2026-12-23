@@ -72,14 +72,7 @@ impl Actor {
             let written = zipchanges::write(&project, others)
                 .inspect_err(|_| zipchanges::put_back(&project, &trashed))?;
             for (path, _) in &trashed {
-                if matches!(&actor.docs.open, Some(open) if within(open, path))
-                    && let Some(main) = actor.tree.main.clone()
-                {
-                    let _ = actor.open_file(&main);
-                }
-                for doc in actor.docs.within(path) {
-                    actor.close_doc(&doc, false);
-                }
+                actor.close_within(path);
             }
             let changed = written
                 .into_iter()

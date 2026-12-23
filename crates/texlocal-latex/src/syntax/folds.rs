@@ -49,7 +49,7 @@ impl SourceDocument {
     pub(crate) fn folds(&self) -> Vec<Fold> {
         let units = &self.text.units;
         let mut found = Found::default();
-        Scanner::default().run(units, units.len(), &[], &mut found);
+        Scanner::whole(units, &mut found);
         let line = |offset: usize| self.line_at(offset as u32);
         let blank = |line: u32| blank_line(self.text.line(line as usize - 1));
         let mut folds = Vec::new();

@@ -18,12 +18,12 @@ use tokio::sync::{mpsc, oneshot, watch as signal};
 use tokio::time::Instant;
 
 use super::agent::{AgentIssues, FileText, HeadingList, Summary};
-use super::agent_edits::{AgentFixed, AgentImported};
+use super::agent_edits::AgentImported;
 use super::bibliography::ImportedReferences;
 use super::build::{Builds, Shown, built_pdf};
 use super::comments::{Commenting, TodoNotes};
 use super::documents::{Docs, Resolution};
-use super::edits::{AddedCitation, Fixed, FoundReference, ProjectEdits};
+use super::edits::{AddedCitation, AgentFixed, Fixed, FoundReference, ProjectEdits};
 use super::live::Live;
 use super::navigate::{BadBoxArea, QuickHelp, QuickOpenItem};
 use super::scans::Usages;
@@ -78,7 +78,7 @@ requests! {
             let rename = actor.rename_symbol(kind, from, to, agent);
             actor.versioned(agent, Some(Reason::Rename), rename, pending);
         },
-        ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, pending),
+        ApplyFix { #[schemars(with = "String")] id: Fix } -> Option<Fixed> => actor.fix(id, false, pending),
         AddCitation { entry: String } -> AddedCitation => actor.add_citation(entry, false, false, pending),
         AddReference { id: String } -> AddedCitation => actor.add_reference(id, agent, pending),
         FindReferences { query: String } -> Vec<FoundReference> => actor.find_references(query, false, pending),
@@ -167,7 +167,7 @@ requests! {
             => actor.agent_comment(path, line, Commenting::Resolve, pending),
         AgentMove { from: RelPath, to: RelPath } -> Option<RenameResult> = actor.agent_move(&from.0, &to.0),
         AgentCreateFolder { path: RelPath } -> String = actor.agent_create_folder(&path.0),
-        AgentApplyFix { #[schemars(with = "String")] id: Fix } -> AgentFixed => actor.agent_fix(id, pending),
+        AgentApplyFix { #[schemars(with = "String")] id: Fix } -> AgentFixed => actor.fix(id, true, pending),
         AgentImportFiles { folder: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> AgentImported
             => actor.agent_import(&folder, paths, conflict, pending),
         AgentLookUp { path: RelPath, line: u32, column: u32 } -> Option<QuickHelp>
@@ -491,7 +491,6 @@ impl Actor {
             Msg::Edited { doc, version, edit } => self.edited(doc, version, &edit),
             Msg::Selected { doc, caret } => {
                 if let Some(path) = docs.path_of(doc) {
-                    self.docs.caret = Some((path.clone(), caret));
                     self.live.caret(cx, path, caret);
                 }
             }

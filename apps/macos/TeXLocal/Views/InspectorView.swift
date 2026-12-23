@@ -34,11 +34,43 @@ struct InspectorView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
+            Section("Limits") {
+                LimitField(title: "Words", count: project.words, over: project.wordsOver, limit: Bindable(project).wordLimit)
+                LimitField(title: "Pages", count: project.pages, over: project.pagesOver, limit: Bindable(project).pageLimit)
+            }
+            .disabled(project.settings == nil)
         }
         .formStyle(.grouped)
     }
 
     private static let livePreviewMissing: LocalizedStringKey = "Live Preview needs TeXpresso. Install it, or choose its folder in Settings."
+}
+
+/// Keeps what is typed until editing ends. The core answers a change a moment later, and a field bound to that answer
+/// has its older value put back over what was typed since.
+struct LimitField: View {
+    let title: LocalizedStringKey
+    let count: Int?
+    let over: Int
+    @Binding var limit: Int?
+    @State private var typed: Int?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(value: $typed, format: .number, prompt: Text("None")) {
+            Text(title)
+            if let count { Text(over > 0 ? "\(count) now, \(over) over" : "\(count) now") }
+        }
+        .focused($focused)
+        .onSubmit(keep)
+        .onChange(of: focused) { if !focused { keep() } }
+        .onChange(of: limit, initial: true) { old, new in if !focused || typed == old { typed = new } }
+    }
+
+    private func keep() {
+        if let number = typed, number <= 0 { typed = nil }
+        if typed != limit { limit = typed }
+    }
 }
 
 struct EnginePicker: View {

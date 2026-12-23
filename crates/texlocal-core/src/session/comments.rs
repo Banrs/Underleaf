@@ -166,8 +166,7 @@ impl Actor {
             return Err(no_thread(path, line, &Text::new(&text)));
         }
         let facts = self.facts()?;
-        let mut files: Vec<String> = self.tree.files.iter().cloned().collect();
-        files.sort_unstable();
+        let files: Vec<String> = self.tree.files.iter().cloned().collect();
         let scan = Scan::new(facts, files, Arc::default());
         let loading = project::loading(&scan, self.tree.main.as_deref(), path, TODONOTES);
         if let (Loading::AddTo(file), true) = (&loading, agent) {

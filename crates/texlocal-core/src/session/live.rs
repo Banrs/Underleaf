@@ -55,7 +55,7 @@ struct Issue {
 /// Shows a live PDF or none, and drops the SyncTeX parsed for the revisions before it.
 fn show(cx: &mut Core, pdf: Option<PathBuf>) {
     cx.pdf.live = pdf;
-    cx.pdf.synctex.forget_live(cx.pdf.live.as_deref());
+    cx.pdf.synctex.forget_live();
 }
 
 pub(crate) fn typeset_lines(typeset: &str, text: &str, line: u32) -> SyncLines {
@@ -87,12 +87,13 @@ pub(crate) struct Live {
     log_shown: bool,
     halted: bool,
     view: Option<(u32, u32)>,
-    wanted: Option<(String, usize)>,
+    /// Where the editor's caret is: a file and a UTF-16 offset in it.
+    pub wanted: Option<(String, usize)>,
+    /// Where TeXpresso's is.
     caret: Option<(String, usize)>,
     disk_paths: BTreeSet<String>,
     generation: u64,
     issues: Vec<Issue>,
-    follow: bool,
     follows: u64,
     run: Option<Arc<dyn LiveRun>>,
 }
@@ -183,7 +184,6 @@ impl Live {
         self.typeset.clear();
         (self.halted, self.caret) = (false, None);
         self.issues.clear();
-        self.follow = false;
     }
 
     fn cancel_work(&mut self, cx: &mut Core) {
@@ -290,7 +290,7 @@ impl Live {
         // TeXpresso moves its caret to the end of each change it reads.
         let end = edit.start as usize + utf16::len(&edit.text);
         self.caret = Some((path.to_owned(), end));
-        self.follow_soon(cx);
+        cx.soon(Timer::Follow);
         if self.sent.get(path).is_some_and(|&sent| version <= sent) {
             return;
         }
@@ -345,19 +345,11 @@ impl Live {
         self.wanted = wanted;
         if self.phase == LivePhase::Running {
             cx.after(Timer::Caret);
-            self.follow_soon(cx);
+            cx.soon(Timer::Follow);
         }
-    }
-
-    fn follow_soon(&mut self, cx: &mut Core) {
-        self.follow = true;
-        cx.soon(Timer::Follow);
     }
 
     pub fn follow(&mut self, cx: &Core, docs: &Docs) {
-        if !std::mem::take(&mut self.follow) {
-            return;
-        }
         let Some((path, offset)) = self.wanted.clone() else {
             return;
         };
@@ -370,7 +362,7 @@ impl Live {
         };
         self.follows += 1;
         let (tx, project) = (cx.tx.clone(), cx.project.clone());
-        let reader = cx.pdf.synctex.reader();
+        let parsed = cx.pdf.synctex.clone();
         let (generation, follows) = (self.generation, self.follows);
         tokio::task::spawn_blocking(move || {
             let line = doc.with(|source| source.line_at(offset as u32));
@@ -378,7 +370,7 @@ impl Live {
             if matches!(lines, SyncLines::Whole(_)) {
                 return;
             }
-            let sync = reader.of(&project, Some(&pdf));
+            let sync = parsed.of(&project, Some(&pdf));
             let Ok(loc) = sync.and_then(|sync| synctex::forward(&sync, &project, &path, &lines))
             else {
                 return;
@@ -467,7 +459,7 @@ impl Live {
                     show(cx, Some(PathBuf::from(&path)));
                     self.typeset.clone_from(&self.sources.read);
                     self.follows += 1;
-                    self.follow_soon(cx);
+                    cx.soon(Timer::Follow);
                     cx.pdf.synctex.warm_live(PathBuf::from(&path));
                     cx.publish_pdf();
                     cx.emit(Event::LiveDocument(LiveDocument { path, changed }));

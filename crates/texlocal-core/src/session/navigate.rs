@@ -1,7 +1,6 @@
 use std::cmp::Reverse;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -67,7 +66,7 @@ pub(crate) struct QuickHelp {
 
 impl Tree {
     pub fn quick_open(&self, query: String, reply: Pending<Vec<QuickOpenItem>>) {
-        let scan = Arc::clone(&self.scan.read().unwrap_or_else(PoisonError::into_inner));
+        let scan = self.latest();
         let (files, main) = (self.files.clone(), self.main.clone());
         reply.spawn(move || {
             let mut items: Vec<QuickOpenItem> = files
@@ -84,7 +83,6 @@ impl Tree {
                 })
                 .collect();
             if query.is_empty() {
-                items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
                 items.truncate(LISTED);
                 return Ok(items);
             }
@@ -148,14 +146,14 @@ impl Actor {
         let (project, docs) = (self.core.project.clone(), self.docs.handles());
         let settings = settings::read_settings(&project.settings);
         let aux = settings.output(&project.build, "aux");
-        let (live, reader) = (self.live.pdf(&self.core), self.core.pdf.synctex.reader());
-        let typeset = matches!(live, Ok(Some(_))).then(|| self.live.typeset().clone());
+        let (live, parsed) = (self.live.pdf(&self.core), self.core.pdf.synctex.clone());
+        let typeset = self.live.typeset().clone();
         reply.spawn(move || {
             let root = &project.root;
             let found = doc.with(|source| {
-                let (kind, name, _) = source.symbol_at(offset)?;
-                let defined = source.defined(kind, &name).into_iter().next();
-                Some((kind, name, defined))
+                let found = source.symbol_at(offset)?;
+                let defined = source.defined(found.kind, &found.name).into_iter().next();
+                Some((found.kind, found.name, defined))
             });
             let Some((kind, name, defined)) = found else {
                 return Ok(None);
@@ -192,11 +190,11 @@ impl Actor {
             let shown = match (kind, &defined, live) {
                 (SymbolKind::Label, Some((file, at)), Ok(live)) => text(file).and_then(|text| {
                     let mut lines = labelled_lines(&text, at.line);
-                    if let Some(typeset) = typeset.as_ref().and_then(|typeset| typeset.get(file)) {
+                    if let Some(typeset) = typeset.get(file) {
                         let typeset = |line| map_line(typeset, &text, line);
                         lines = typeset(*lines.start())..=typeset(*lines.end());
                     }
-                    let sync = reader.of(&project, live.as_deref()).ok()?;
+                    let sync = parsed.of(&project, live.as_deref()).ok()?;
                     let areas = synctex::areas(sync, &project);
                     areas(file, lines, false)
                         .into_iter()
@@ -222,11 +220,10 @@ impl Actor {
         }
         let (live, project) = (self.live.pdf(&self.core), self.core.project.clone());
         let doc = self.docs.get(&file).map(|doc| doc.doc.clone());
-        let typeset = matches!(live, Ok(Some(_))).then(|| self.live.typeset().get(&file).cloned());
-        let reader = self.core.pdf.synctex.reader();
+        let typeset = self.live.typeset().get(&file).cloned();
+        let parsed = self.core.pdf.synctex.clone();
         reply.spawn(move || {
             let live = live?;
-            let typeset = typeset.flatten();
             let lines = match doc {
                 Some(doc) => document_lines(&doc, typeset.as_deref(), line),
                 None => {
@@ -237,7 +234,7 @@ impl Actor {
                     }
                 }
             };
-            let sync = reader.of(&project, live.as_deref())?;
+            let sync = parsed.of(&project, live.as_deref())?;
             synctex::forward(&sync, &project, &file, &lines)
         });
     }
@@ -251,16 +248,15 @@ impl Actor {
         reply: Pending<InverseLoc>,
     ) {
         let (live, project) = (self.live.pdf(&self.core), self.core.project.clone());
-        let sources = self.live.typeset().clone();
-        let (docs, reader) = (self.docs.handles(), self.core.pdf.synctex.reader());
+        let typeset = self.live.typeset().clone();
+        let (docs, parsed) = (self.docs.handles(), self.core.pdf.synctex.clone());
         reply.spawn(move || {
             let live = live?;
-            let typeset = |rel: &str| live.as_ref().and_then(|_| sources.get(rel));
-            let text = |rel: &str| typeset(rel).map(ToString::to_string);
-            let sync = reader.of(&project, live.as_deref())?;
+            let text = |rel: &str| typeset.get(rel).map(ToString::to_string);
+            let sync = parsed.of(&project, live.as_deref())?;
             let mut loc = synctex::inverse(&sync, &project, page, x, y, click, &text)?;
             // SyncTeX answers in the typeset text's lines, which edits since may have moved.
-            if let Some(typeset) = typeset(&loc.file)
+            if let Some(typeset) = typeset.get(&loc.file)
                 && let Some(text) = current_text(&docs, &project.root, &loc.file)
             {
                 loc.line = map_line(&text, typeset, loc.line);
@@ -271,9 +267,9 @@ impl Actor {
 
     pub fn page_lines(&self, page: u32, reply: Pending<Vec<PageSpan>>) {
         let (live, project) = (self.live.pdf(&self.core), self.core.project.clone());
-        let reader = self.core.pdf.synctex.reader();
+        let parsed = self.core.pdf.synctex.clone();
         reply.spawn(move || {
-            let sync = reader.of(&project, live?.as_deref())?;
+            let sync = parsed.of(&project, live?.as_deref())?;
             synctex::page_lines(&sync, &project, page)
         });
     }
@@ -286,9 +282,9 @@ impl Actor {
             return reply.send(Ok(Vec::new()));
         }
         let (boxes, project) = (self.builds.bad_boxes().to_vec(), self.core.project.clone());
-        let reader = self.core.pdf.synctex.reader();
+        let parsed = self.core.pdf.synctex.clone();
         reply.spawn(move || {
-            let Ok(sync) = reader.of(&project, None) else {
+            let Ok(sync) = parsed.of(&project, None) else {
                 return Ok(Vec::new());
             };
             let areas = synctex::areas(sync, &project);

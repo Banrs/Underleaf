@@ -334,10 +334,10 @@ impl SourceDocument {
         let units = &self.text.units;
         let until = until.min(units.len());
         let mut partner = Partner { at, found: None };
-        scanner.run(units, at + 1, &[], &mut partner);
+        scanner.run(units, at + 1, &mut partner);
         while partner.found.is_none() && scanner.i < until && scanner.groups().any(|g| g.open == at)
         {
-            scanner.run(units, (scanner.i + 1024).min(until), &[], &mut partner);
+            scanner.run(units, (scanner.i + 1024).min(until), &mut partner);
         }
         partner.found
     }

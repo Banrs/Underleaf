@@ -96,14 +96,14 @@ extension ProjectModel {
         if conflict == nil, !clashes.isEmpty { importClash = ImportClash(urls: urls, dir: dir, names: clashes) }
     }
 
-    func exportZip(forArxiv: Bool = false) async throws -> URL {
+    /// Has the core write an export to a temporary file, which the save panel then puts where the person chose.
+    func export<R: SessionRequest>(_ type: String, _ request: (String) -> R) async throws -> (url: URL, answer: R.Reply) {
         removeExport()
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         exportFolder = folder
-        let url = folder.appending(path: "\(name).zip")
-        try await session.call(ExportZip(dest: url.path(percentEncoded: false), forArxiv: forArxiv))
-        return url
+        let url = folder.appending(path: "\(name).\(type)")
+        return (url, try await session.call(request(url.path(percentEncoded: false))))
     }
 
     func removeExport() {

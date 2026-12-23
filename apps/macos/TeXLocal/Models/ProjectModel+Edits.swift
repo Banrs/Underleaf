@@ -68,6 +68,39 @@ extension ProjectModel {
                      : String(localized: "Added “\(added.key)” to “\(added.file)”"))
     }
 
+    /// Adds what another reference manager exported. A paper's PDF is looked up instead, from what it says it is.
+    func importReferences(from url: URL) async {
+        let path = url.path(percentEncoded: false), name = url.lastPathComponent
+        guard url.pathExtension.lowercased() != "pdf" else {
+            guard let paper = await alerting("Couldn’t Read “\(name)”", { try await session.call(ReferenceInPdf(path: path)) }) else { return }
+            guard let reference = paper.id ?? paper.title else {
+                window?.report("No Reference Found in “\(name)”", String(localized: "It gives no DOI, arXiv ID or title. Search for it with Add Citation."))
+                return
+            }
+            window?.prompt = .addCitation(reference)
+            return
+        }
+        guard let imported = await alerting("Couldn’t Import “\(name)”", {
+            let imported = try await session.call(ImportReferences(path: path))
+            if let edits = imported.edits { try await applying(edits, named: String(localized: "Import References")) }
+            return imported
+        }) else { return }
+        notices.note(imported.summary)
+    }
+
+    func tidy(_ fix: TidyFix) async throws {
+        try await editProject(ApplyTidyFix(fix: fix), named: String(localized: "Tidy Bibliography"))
+    }
+
+    func pull() async {
+        guard let git = await alerting("Couldn’t Pull", { try await session.call(GitPull()) }) else { return }
+        if git.merging { window?.prompt = .git } else { notices.note(String(localized: "Pulled")) }
+    }
+
+    func push() async {
+        if await alerting("Couldn’t Push", { try await session.call(GitPush()) }) != nil { notices.note(String(localized: "Pushed")) }
+    }
+
     func saveVersion(named name: String) async throws {
         if let saved = try await session.call(SaveVersion(name: name)) { notices.note(String(localized: "Saved Version “\(saved.title)”")) }
     }
@@ -103,18 +136,29 @@ extension ProjectModel {
     }
 
     func run(_ fix: Fix) async {
+        if await alerting("Couldn’t \(fix.title.text)", { try await apply(fix) }) == true { await compile() }
+    }
+
+    /// False when the person cancelled an install.
+    func apply(_ fix: Fix) async throws -> Bool {
         fixing = fix
         defer { fixing = nil }
-        guard await alerting("Couldn’t \(fix.title.text)", {
-            guard let fixed = try await session.call(ApplyFix(id: fix.id)) else { return false }
-            guard apply(fixed.edits, named: fix.title.text) else { throw Self.unchanged }
-            return true
-        }) == true else { return }
-        await compile()
+        guard let fixed = try await session.call(ApplyFix(id: fix.id)) else { return false }
+        guard apply(fixed.edits, named: fix.title.text) else { throw Self.unchanged }
+        return true
     }
 
     func insert(_ template: Template) {
         views?.perform(template.inline ? .inline(template: template.body, title: template.title)
                                        : .block(id: template.body, title: template.title))
+    }
+}
+
+private extension ImportedReferences {
+    var summary: String {
+        if added.isEmpty { return String(localized: "“\(file)” already has every reference") }
+        let count = AttributedString(localized: "^[\(added.count) reference](inflect: true)")
+        let new = String(localized: "Added \(String(count.characters)) to “\(file)”")
+        return skipped.isEmpty ? new : new + String(localized: ", \(skipped.count) already there")
     }
 }

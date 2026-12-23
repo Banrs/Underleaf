@@ -30,7 +30,7 @@ fn spaces_end(src: &[u16], from: usize) -> usize {
     from + src[from..].iter().take_while(|&&u| tex_space(u)).count()
 }
 
-fn paragraph_end(src: &[u16], at: usize) -> bool {
+pub(super) fn paragraph_end(src: &[u16], at: usize) -> bool {
     src.get(spaces_end(src, at + 1)) == Some(&NEWLINE)
 }
 
@@ -187,7 +187,6 @@ pub(crate) trait Visit {
     fn command(&mut self, _name: &str, _start: usize, _name_end: usize) {}
     fn math_command(&mut self, _name: &str, _start: usize, _name_end: usize) {}
     fn comment(&mut self, _from: usize, _to: usize) {}
-    fn at(&mut self, _groups: Vec<Group>) {}
     fn closed(&mut self, _group: &Group, _close: Range<usize>) {}
     fn literal(&mut self, _open: usize, _close: Range<usize>) {}
     fn brace(&mut self, _at: usize, _open: bool) {}
@@ -222,24 +221,16 @@ impl Scanner {
         self.reach = self.reach.max(self.i + 1);
     }
 
-    pub(crate) fn run(
-        &mut self,
-        src: &[u16],
-        until: usize,
-        probes: &[usize],
-        visit: &mut impl Visit,
-    ) {
-        let (mut probe, mut paragraph_ended) = (0, false);
+    /// A scanner that has read all of `src`.
+    pub(crate) fn whole(src: &[u16], visit: &mut impl Visit) -> Self {
+        let mut scanner = Self::default();
+        scanner.run(src, src.len(), visit);
+        scanner
+    }
+
+    pub(crate) fn run(&mut self, src: &[u16], until: usize, visit: &mut impl Visit) {
         while self.i < src.len().min(until) {
             let start = self.i;
-            while probe < probes.len() && probes[probe] <= start {
-                visit.at(self.outermost_first());
-                probe += 1;
-            }
-            let answered = !probes.is_empty() && probe == probes.len();
-            if answered && (paragraph_ended || !self.groups().any(|g| g.end == End::Brace)) {
-                break;
-            }
             let pending = self.last_command.take();
             self.i += 1;
             let (mut code, mut read) = (false, self.i + 1);
@@ -249,7 +240,7 @@ impl Scanner {
                     continue;
                 }
                 '\n' => {
-                    paragraph_ended |= self.line_feed(src, start, pending, visit) && answered;
+                    self.line_feed(src, start, pending, visit);
                     continue;
                 }
                 '$' => self.dollar(src, start, visit),
@@ -282,15 +273,6 @@ impl Scanner {
             self.math_run = next_math;
             self.reach = self.reach.max(read).max(self.i + 1);
         }
-        for _ in &probes[probe..] {
-            visit.at(self.outermost_first());
-        }
-    }
-
-    fn outermost_first(&self) -> Vec<Group> {
-        let mut groups: Vec<Group> = self.groups().cloned().collect();
-        groups.reverse();
-        groups
     }
 
     fn in_address(&self, src: &[u16]) -> bool {
@@ -321,11 +303,10 @@ impl Scanner {
         start: usize,
         pending: Option<(usize, usize)>,
         visit: &mut impl Visit,
-    ) -> bool {
+    ) {
         let next = spaces_end(src, self.i);
         self.reach = self.reach.max(next + 1);
-        let ends = src.get(next) == Some(&NEWLINE);
-        if ends {
+        if src.get(next) == Some(&NEWLINE) {
             let delimited = |group: &Group| group.delimiter().is_some();
             self.stack
                 .pop_to(true, delimited, |group| visit.unclosed(group));
@@ -337,7 +318,6 @@ impl Scanner {
             visit.range(start, self.i);
         }
         self.math_run = self.in_math();
-        ends
     }
 
     fn dollar(&mut self, src: &[u16], start: usize, visit: &mut impl Visit) {

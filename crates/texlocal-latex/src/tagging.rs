@@ -308,7 +308,7 @@ impl Metadata {
 fn preamble(text: &Text) -> Result<(Option<Metadata>, Option<usize>), Message> {
     let units = &text.units;
     let mut preamble = Preamble::default();
-    Scanner::default().run(units, units.len(), &[], &mut preamble);
+    Scanner::whole(units, &mut preamble);
     let metadata = preamble.metadata.map(|(start, name_end)| {
         let (_, keys) = scan::braced(units, name_end)
             .0

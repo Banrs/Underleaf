@@ -368,7 +368,8 @@ struct SwitchTests {
         }
         _ = shown("A", .pdf)
         _ = shown("B", .source)
-        #expect(shown("A") == .pdf && shown("B") == .source && shown("C") == .source)
+        #expect(shown("A") == .pdf && shown("C") == .pdf)
+        #expect(shown("B") == .source && shown("D") == .source)
     }
 
     @Test func theMenusKeepActingOnTheProjectWindowWhileAPanelSuchAsTheSymbolLibraryIsKey() throws {
@@ -481,9 +482,99 @@ struct ViewsTests {
         window.perform(.editBold, on: project)
         window.perform(.pdfFind, on: project)
         window.perform(.editPasteLaTeX, on: project)
-        #expect(views.edits == [.bold])
+        window.perform(.insertTable, on: project)
+        #expect(window.prompt == .insertTable && views.edits.isEmpty)
         #expect(host.pdfActions.count == 1)
-        #expect(views.commands == [.editPasteLaTeX])
+        #expect(views.commands == [.editBold, .editPasteLaTeX])
+    }
+
+    @Test func limitsAreKeptInTheProjectAndShowWhatIsOver() async throws {
+        let info = try await newProject()
+        let project = ProjectModel(id: info.id, window: defaults.window())
+        try await project.load()
+        try await waitUntil { project.words != nil }
+        let words = try #require(project.words)
+        #expect(words > 1 && project.wordLimit == nil && project.wordsOver == 0)
+        (project.wordLimit, project.pageLimit) = (1, 3)
+        try await waitUntil { project.wordsOver == words - 1 && project.pageLimit == 3 }
+        project.wordLimit = nil
+        try await waitUntil { project.wordLimit == nil && project.wordsOver == 0 }
+        #expect(await project.close())
+    }
+
+    @Test func aLimitIsKeptAsTypedThoughTheCoreAnswersLate() async throws {
+        let core = LateLimit(), window = pixelWindow(NSSize(width: 280, height: 160), dark: false, key: true)
+        window.contentView = NSHostingView(rootView: Form {
+            LimitField(title: "Words", count: 13, over: 0, limit: Bindable(core).limit)
+        }.formStyle(.grouped))
+        showPixelWindow(window, on: nil)
+        defer { window.close() }
+        try await settlePixelLayout()
+        let field = try #require(window.contentView?.descendants(of: NSTextField.self).first { $0.isEditable })
+        for (text, kept) in [("250", 250), ("", nil), ("12", 12), ("-3", nil)] as [(String, Int?)] {
+            #expect(window.makeFirstResponder(field))
+            try await settlePixelLayout(passes: 2)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText("", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            for key in text {
+                editor.insertText(String(key), replacementRange: editor.selectedRange())
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await settlePixelLayout(passes: 2)
+            window.makeFirstResponder(nil)
+            try await settlePixelLayout(passes: 4)
+            #expect(core.answered == kept)
+            #expect(field.stringValue == kept.map(String.init) ?? "")
+        }
+        #expect(core.asked == [250, nil, 12, nil])
+    }
+
+    @Test func aReferenceLibraryIsAddedToTheBibliographyOnce() async throws {
+        let info = try await newProject()
+        let window = defaults.window(), project = ProjectModel(id: info.id, window: window)
+        window.project = project
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = folder.appending(path: "library.bib")
+        try "@article{turing1937, author = {Turing, Alan}, title = {On Computable Numbers}, year = {1937}, journal = {Proc. LMS}}\n"
+            .write(to: library, atomically: true, encoding: .utf8)
+        try await project.load()
+        await project.importReferences(from: library)
+        let added = try #require(project.notices.current)
+        #expect(window.alert == nil)
+        #expect(added == "Added 1 reference to “references.bib”")
+        await project.importReferences(from: library)
+        #expect(window.alert == nil && project.notices.current == "“references.bib” already has every reference")
+        #expect(await project.close())
+    }
+
+    @Test func aDocumentToConvertWaitsForPandocWhileLaTeXOpensAsItIs() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func file(_ name: String) throws -> URL {
+            let url = folder.appending(path: name)
+            try Data().write(to: url)
+            return url
+        }
+        for name in ["a.docx", "a.odt", "a.md", "a.html"] { #expect(try AppModel.converts(file(name)) && AppModel.canOpen(file(name)), "\(name)") }
+        for name in ["a.tex", "a.zip"] { #expect(try !AppModel.converts(file(name)) && AppModel.canOpen(file(name)), "\(name)") }
+        #expect(!AppModel.converts(folder) && AppModel.canOpen(folder))
+        #expect(try !AppModel.canOpen(file("a.mp3")))
+
+        let window = defaults.window()
+        var ran: [String] = []
+        await window.withPandoc { ran.append("first") }
+        await window.withPandoc { ran.append("second") }
+        // Where Pandoc is installed both have run. Otherwise one sheet offers it for both.
+        guard case .pandoc(let offer) = window.sheet else {
+            #expect(ran == ["first", "second"])
+            return
+        }
+        #expect(ran.isEmpty)
+        await offer.resume()
+        #expect(ran == ["first", "second"])
     }
 
     @Test func aProjectOnItsCoreTellsItsViewsWhatTheStoreShows() async throws {
@@ -503,7 +594,7 @@ struct ViewsTests {
         #expect(project.navigator.recentFiles == ["notes.tex", "main.tex"])
         #expect(views.revealed == ["main.tex:3", "untitled.tex"])
         #expect(views.moved == ["untitled.tex", "notes.tex"])
-        #expect(await project.close().value)
+        #expect(await project.close())
         #expect(await project.createEntry(in: "", directory: false) == nil)
         #expect(await project.save())
         project.engine = .xelatex
@@ -528,7 +619,7 @@ struct ViewsTests {
         #expect(project.expandedFolders == ["chapters"])
         #expect(project.foldedHeadings == ["\(moved)\tIntro"])
         #expect(project.trail.back == [Place(path: moved, line: 2)])
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func aFolderOpenedOrAHeadingFoldedWhileARenameOrItsUndoIsPendingStaysThatWayAndIsSaved() async throws {
@@ -540,7 +631,7 @@ struct ViewsTests {
         let reopened = { () async throws -> (Set<String>, Set<String>) in
             let project = ProjectModel(id: info.id, window: window)
             try await project.load()
-            defer { _ = project.close() }
+            defer { Task { await project.close() } }
             return (project.expandedFolders, project.foldedHeadings)
         }
         let project = ProjectModel(id: info.id, window: window)
@@ -564,7 +655,7 @@ struct ViewsTests {
         let expanded: Set = [folder, "other", "more"]
         let folded: Set = ["\(folder)/a.tex\tIntro", "main.tex\tIntro", "main.tex\tMethod"]
         #expect(project.expandedFolders == expanded && project.foldedHeadings == folded)
-        #expect(await project.close().value)
+        #expect(await project.close())
         let saved = try await reopened()
         #expect(saved.0 == expanded && saved.1 == folded)
     }
@@ -613,7 +704,7 @@ struct ViewsTests {
         undo.undo()
         try await waitUntil { shown() }
         #expect(window.alert == nil)
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func aRestoreOrAFixTheEditorRefusesSaysSoAndTheFixDoesntCompile() async throws {
@@ -643,7 +734,7 @@ struct ViewsTests {
         #expect(window.alert?.message == "The file shown changed meanwhile, so nothing was changed. Try again.")
         #expect(views.refused == ["main.tex", "main.tex"])
         #expect(!project.compiling && project.result == nil)
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func rollbackRestoresAFileOpenedBeforeCompensation() async throws {
@@ -682,7 +773,7 @@ struct ViewsTests {
                 #expect(error?.localizedDescription == "The file shown changed meanwhile, so nothing was changed. Try again.")
                 #expect(text.undo.undoActionName == "Restore")
             }
-            #expect(await project.close().value)
+            #expect(await project.close())
         }
     }
 
@@ -787,7 +878,7 @@ struct ViewsTests {
                 #expect(window.alert == nil)
             }
         }
-        #expect(await project.close().value)
+        #expect(await project.close())
     }
 
     @Test func theLivePDFShowsWhileLivePreviewRunsUntilTheProjectCloses() async {
@@ -802,7 +893,7 @@ struct ViewsTests {
         live(.stopped)
         #expect(!project.showsLive)
         live(.running)
-        #expect(await project.close().value && !project.showsLive)
+        #expect(await project.close() && !project.showsLive)
     }
 
     @Test func clickingAnIssueInTheTextChoosesItOrShowsTheLivePreviewLog() {
@@ -907,5 +998,21 @@ struct FilterKindTests {
         #expect(navigator.hiddenIssueKinds == [.error])
         navigator.hiddenIssueKinds = []
         #expect(navigator.rows(of: [error, reference]).map(\.element) == [error, reference])
+    }
+}
+
+/// Answers a change a moment after it is asked for.
+@MainActor @Observable private final class LateLimit {
+    private(set) var answered: Int?
+    @ObservationIgnored private(set) var asked: [Int?] = []
+    var limit: Int? {
+        get { answered }
+        set {
+            asked.append(newValue)
+            Task {
+                try await Task.sleep(for: .milliseconds(30))
+                answered = newValue
+            }
+        }
     }
 }

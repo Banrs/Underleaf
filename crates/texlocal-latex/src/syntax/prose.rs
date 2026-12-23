@@ -19,9 +19,7 @@ impl SourceDocument {
         reading.ranges.extend(run);
         let others = |range| reading.others.push(range);
         reading.names.resume(text, end, others);
-        point
-            .scanner
-            .run(&text.units[..end], end, &[], &mut reading);
+        point.scanner.run(&text.units[..end], end, &mut reading);
         let mut ranges = reading.ranges;
         ranges.extend(reading.others);
         let (start, end) = (start as u32, end as u32);

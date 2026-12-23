@@ -48,8 +48,8 @@ struct HomeView: View {
         .navigationTitle("Projects")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button("Open", systemImage: "folder") { window.openingProject = true }
-                    .help("Open a folder, .tex file or .zip as a project")
+                Button("Open", systemImage: "folder") { window.choose(.project) }
+                    .help("Open a folder, .tex file, .zip or Word document as a project")
                     .disabled(app.libraryProblem != nil)
                 Button("New Project", systemImage: "plus") { window.newProject() }
                     .help("Name a project and choose its template")
@@ -171,9 +171,9 @@ struct HomeView: View {
             ContentUnavailableView {
                 Label("No Projects Yet", systemImage: "text.document")
             } description: {
-                Text("Choose a template above, or open or drop a folder, .tex file or .zip.")
+                Text("Choose a template above, or open or drop a folder, .tex file, .zip or Word document.")
             } actions: {
-                Button("Open…") { window.openingProject = true }
+                Button("Open…") { window.choose(.project) }
             }
         }
     }
@@ -313,6 +313,22 @@ struct NewProjectSheet: View {
         } fields: {
             DialogField(label: "Name", text: $draft.name, prompt: "Required")
             Picker("Template", selection: $draft.template) { ForEach(ProjectTemplate.allCases) { Text($0.title).tag($0) } }
+        }
+    }
+}
+
+struct CloneSheet: View {
+    @Environment(WindowModel.self) private var window
+    @State private var url = ""
+
+    var body: some View {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        DialogSheet(title: "Clone Repository",
+                    message: "Copies a Git repository into \(Core.libraryPath), from GitHub or Overleaf for example. Git signs in as it does in Terminal.",
+                    action: "Clone", enabled: !trimmed.isEmpty, working: "Cloning…") {
+            try await window.clone(trimmed)
+        } fields: {
+            DialogField(label: "URL", text: $url, prompt: "https://github.com/name/paper.git")
         }
     }
 }

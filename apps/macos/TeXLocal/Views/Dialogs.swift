@@ -5,6 +5,10 @@ struct DialogSheet<Fields: View>: View {
     var message: String?
     let action: String
     let enabled: Bool
+    /// What it says it is doing while it works, for work that takes more than a moment.
+    var working: LocalizedStringKey?
+    /// Whether it closes once its work is done.
+    var closes = true
     let submit: () async throws -> Void
     @ViewBuilder var fields: Fields
     @Environment(\.dismiss) private var dismiss
@@ -29,7 +33,11 @@ struct DialogSheet<Fields: View>: View {
                 Section {
                     fields
                 } footer: {
-                    if let failure { FailureText(text: failure) }
+                    if let failure {
+                        FailureText(text: failure)
+                    } else if submitting, let working {
+                        HStack { ProgressView().controlSize(.small); Text(working) }
+                    }
                 }
             }
                 .formStyle(.grouped)
@@ -44,7 +52,7 @@ struct DialogSheet<Fields: View>: View {
                 Button(action) {
                     (submitting, failure) = (true, nil)
                     Task {
-                        do { try await submit(); dismiss() } catch { failure = error.localizedDescription }
+                        do { try await submit(); if closes { dismiss() } } catch { failure = error.localizedDescription }
                         submitting = false
                     }
                 }
@@ -79,5 +87,12 @@ struct FailureText: View {
             Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
         }
         .onChange(of: text, initial: true) { AccessibilityNotification.Announcement(text).post() }
+    }
+}
+
+extension Binding {
+    /// Whether there is a value. Setting it false takes the value away.
+    func isPresent<Wrapped: Sendable>() -> Binding<Bool> where Value == Wrapped? {
+        Binding<Bool>(get: { wrappedValue != nil }, set: { if !$0 { wrappedValue = nil } })
     }
 }

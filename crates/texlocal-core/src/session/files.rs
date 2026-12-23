@@ -28,6 +28,14 @@ impl Actor {
             return Err(CoreError::conflict(messages::main_file_trash()));
         }
         let trashed = sys::trash(&paths::safe_path(&self.core.project.root, path)?)?;
+        self.close_within(path);
+        self.core.wrote(vec![path.to_owned()]);
+        self.reload_tree();
+        Ok(Some(trashed))
+    }
+
+    /// Closes the documents at or under `path`, which went to the Trash, showing the main file if one was shown.
+    pub fn close_within(&mut self, path: &str) {
         if matches!(&self.docs.open, Some(open) if within(open, path))
             && let Some(main) = self.tree.main.clone()
         {
@@ -36,9 +44,6 @@ impl Actor {
         for doc in self.docs.within(path) {
             self.close_doc(&doc, false);
         }
-        self.core.wrote(vec![path.to_owned()]);
-        self.reload_tree();
-        Ok(Some(trashed))
     }
 
     /// Puts `path` back from the Trash: for an agent only what is in the Trash, and only where it may write.

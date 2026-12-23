@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex};
 
 use texlocal_latex::project::Scan;
 use texlocal_latex::syntax::{SourceDocument, Symbols, TextEdit, TextRange};
@@ -20,7 +20,7 @@ struct Cell {
     id: u64,
     text: Mutex<Text>,
     tx: mpsc::UnboundedSender<Msg>,
-    scan: Arc<RwLock<Arc<Scan>>>,
+    scan: Arc<Mutex<Arc<Scan>>>,
 }
 
 #[derive(Clone)]
@@ -32,7 +32,7 @@ impl Document {
         path: &str,
         text: &str,
         tx: mpsc::UnboundedSender<Msg>,
-        scan: Arc<RwLock<Arc<Scan>>>,
+        scan: Arc<Mutex<Arc<Scan>>>,
     ) -> Self {
         let source = SourceDocument::named(text, path);
         let text = Mutex::new(Text {
@@ -133,8 +133,7 @@ impl Document {
     }
 
     pub(crate) fn symbols(&self) -> Arc<Symbols> {
-        let scan = self.0.scan.read();
-        Arc::clone(&scan.unwrap_or_else(PoisonError::into_inner).symbols)
+        Arc::clone(&lock(&self.0.scan).symbols)
     }
 
     pub(crate) fn id(&self) -> u64 {

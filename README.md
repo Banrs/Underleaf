@@ -6,8 +6,8 @@ TeXLocal is a LaTeX editor for the Mac that works offline, and Underleaf is its 
 
 ## Features
 
-- Start from a template (blank, article, report or Beamer), or open a folder, a `.tex` file or a
-  `.zip`. File ▸ New Project… has more templates in its Template menu: a thesis, a CV, a letter, a
+- Start from a template (blank, article, report or Beamer), or open a folder, a `.tex` file, a
+  `.zip` or a Word document, which is converted. File ▸ New Project… has more templates in its Template menu: a thesis, a CV, a letter, a
   poster, three more Beamer themes, papers in the IEEE, ACM, Springer LNCS, Elsevier and APA
   classes, and a first-project tour that teaches LaTeX by being edited. A folder opens where it
   is, and TeXLocal keeps its own settings and build files elsewhere, so a git repository is left
@@ -29,10 +29,15 @@ TeXLocal is a LaTeX editor for the Mac that works offline, and Underleaf is its 
 - Search and replace across the project, find every use of a label, citation or command, rename a
   label or citation everywhere, open any file or section by typing part of its name, and see an
   outline with word counts.
-- Export to a ZIP, or to a ZIP ready for arXiv.
+- Add a reference by its DOI or arXiv ID, or search for it by title or author. Import references
+  from another reference manager or from a paper's PDF, and tidy the bibliography.
+- Commit, pull and push with Git, and clone a repository as a new project.
+- Export to Word, to a ZIP, to a ZIP ready for arXiv, or to a copy for a journal, which can list
+  what would give the authors away.
+- Set a word or page limit for a project and see how far over it is.
 - Version history, kept on your Mac. TeXLocal saves a version as you work and before a change that
   spans files, and keeps every version from the last day, one an hour for a week and one a day for
-  90 days. Versions you name are kept for good.
+  90 days. Versions you name are kept for good. A PDF can mark what changed since any version.
 - Live Preview (experimental) updates the PDF as you type, using
   [TeXpresso](https://github.com/let-def/texpresso). Turn it on from the Compile menu or the
   project's inspector.
@@ -48,6 +53,10 @@ For the full distribution, install [MacTeX](https://tug.org/mactex/) or run
 TeXLocal looks for TeX on your `PATH` and in the usual places: `/Library/TeX/texbin`, Homebrew,
 `/usr/local/texlive/<year>` and TinyTeX's folder. If yours is somewhere else, choose its folder in
 Settings ▸ Compiling.
+
+Opening a Word document, exporting to Word and importing some reference libraries need
+[Pandoc](https://pandoc.org). If TeXLocal finds none, it offers to download it, about 36 MB, for its own use.
+Git features use the `git` that comes with Xcode's command line tools.
 
 ## Installing
 
@@ -66,7 +75,7 @@ zsh tools/install-mac.sh
 The first builds TeXpresso with Underleaf's patch, for Live Preview. The second builds TeXLocal with that
 TeXpresso inside, copies it to `/Applications` and opens it. To update, pull and run both again. You can also
 open `apps/macos/TeXLocal.xcodeproj` in Xcode and press Run. To use another TeXpresso for Live Preview, choose
-its folder in Settings ▸ Live Preview.
+its folder in Settings ▸ Compiling.
 
 ### Upgrading from a pre-release build
 

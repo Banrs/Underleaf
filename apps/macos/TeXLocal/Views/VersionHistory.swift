@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SaveVersionSheet: View {
     let project: ProjectModel
@@ -18,22 +19,21 @@ struct SaveVersionSheet: View {
 struct VersionHistorySheet: View {
     let project: ProjectModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(AppModel.self) private var app
     @State private var snapshots: [Snapshot]?
     @State private var selected = Selection()
-    @State private var compared: (selection: Selection, result: Shown)?
+    @State private var differs = false
     @State private var restoring = false
+    @State private var exporting = false
     @State private var confirmingRestoreAll: Snapshot?
     @State private var listFailure: String?
-    @State private var restoreFailure: String?
+    @State private var failure: String?
+    @State private var unmade: LogItem?
+    @State private var changes: ExportFile?
 
-    private struct Selection: Equatable {
+    private struct Selection: Hashable {
         var version: Snapshot.ID?
         var file: String?
     }
-
-    private enum Shown { case diff([DiffLine]), same, failed(String) }
 
     private static let listDates = {
         let formatter = DateFormatter()
@@ -45,11 +45,8 @@ struct VersionHistorySheet: View {
 
     private var snapshot: Snapshot? { snapshots?.first { $0.id == selected.version } }
     private var file: String? { selected.file }
-    private var shown: Shown? { compared?.selection == selected ? compared?.result : nil }
-    private var restorable: Bool {
-        guard case .diff = shown else { return false }
-        return snapshot?.changed.contains { $0.path == file && $0.change != .deleted } == true
-    }
+    private var busy: Bool { restoring || exporting }
+    private var restorable: Bool { differs && snapshot?.changed.contains { $0.path == file && $0.change != .deleted } == true }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,10 +62,17 @@ struct VersionHistorySheet: View {
             Divider()
             HStack {
                 Button("Restore File") { if let snapshot, let file { restore(snapshot, paths: [file]) } }
-                    .disabled(!restorable || restoring)
+                    .disabled(!restorable || busy)
                 Button("Restore All") { confirmingRestoreAll = snapshot }
-                    .disabled(snapshot == nil || restoring)
-                if let restoreFailure { FailureText(text: restoreFailure) }
+                    .disabled(snapshot == nil || busy)
+                Button("Export Changes as PDF…") { if let snapshot { exportChanges(since: snapshot) } }
+                    .disabled(snapshot == nil || busy)
+                    .help("Typeset the project with what was added and deleted since this version marked")
+                if exporting {
+                    ProgressView().controlSize(.small).accessibilityLabel("Typesetting the Changes")
+                } else if let failure {
+                    FailureText(text: failure)
+                }
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
@@ -77,7 +81,6 @@ struct VersionHistorySheet: View {
         }
         .frame(minWidth: 760, idealWidth: 920, minHeight: 440, idealHeight: 600)
         .task { await list() }
-        .task(id: selected) { [selected] in await compare(selected) }
         .alert("Restore All Files to “\(confirmingRestoreAll?.title ?? "")”?", item: $confirmingRestoreAll) { snapshot in
             Button("Restore All") { restore(snapshot, paths: nil) }
             Button("Cancel", role: .cancel) {}
@@ -85,6 +88,20 @@ struct VersionHistorySheet: View {
             let time = snapshot.date.formatted(date: .long, time: .shortened)
             Text("Every file goes back to how it was on \(time). Files added since stay as they are, and the version history keeps the project as it is now.")
         }
+        .alert("Couldn’t Typeset the Changes", isPresented: $unmade.isPresent(), presenting: unmade) { issue in
+            // A fix that asks first is left to the build that offers it.
+            if let fix = issue.fix, fix.confirm == nil, let snapshot {
+                Button(fix.title.text) { exportChanges(since: snapshot, after: fix) }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: { issue in
+            Text(issue.message.text)
+        }
+        .fileExporter(isPresented: $changes.isPresent(), item: changes, contentTypes: [.pdf], defaultFilename: changes?.name) { result in
+            if case .failure(let error) = result { failure = error.localizedDescription }
+        }
+        .fileExporterFilenameLabel("Export As:")
+        .fileDialogConfirmationLabel("Export")
     }
 
     private var snapshotList: some View {
@@ -111,50 +128,27 @@ struct VersionHistorySheet: View {
 
     private var fileList: some View {
         List(snapshot?.changed ?? [], id: \.path, selection: $selected.file) { change in
-            HStack {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(change.path.fileName)
-                        if !change.path.parentFolder.isEmpty {
-                            Text(change.path.parentFolder).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                } icon: {
-                    Image(systemName: "document")
-                }
-                Spacer()
-                let (letter, spoken): (String, LocalizedStringKey) = switch change.change {
-                case .added: ("A", "Added")
-                case .deleted: ("D", "Deleted")
-                case .changed: ("M", "Changed")
-                }
-                Text(verbatim: letter)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(spoken)
+            let (letter, spoken): (String, LocalizedStringKey) = switch change.change {
+            case .added: ("A", "Added")
+            case .deleted: ("D", "Deleted")
+            case .changed: ("M", "Changed")
             }
-            .help(change.path)
+            ChangedFileLabel(path: change.path, letter: letter, spoken: spoken)
         }
         .listStyle(.sidebar)
         .accessibilityLabel("Changed Files")
     }
 
     @ViewBuilder private var comparison: some View {
-        let name = file?.fileName ?? ""
-        switch shown {
-        case .diff(let rows):
-            DiffView(rows: rows, font: Font(SourceTextView.font(named: app.fontName, size: CGFloat(app.fontSize), dark: colorScheme == .dark)))
-        case .same:
-            ContentUnavailableView("No Differences", systemImage: "equal",
-                                   description: Text("“\(name)” is the same now as in this version."))
-        case .failed(let message):
-            ContentUnavailableView("Can’t Compare “\(name)”", systemImage: "exclamationmark.triangle", description: Text(message))
-        case nil:
-            if snapshot != nil, file == nil {
-                ContentUnavailableView("No Changes", systemImage: "equal",
-                                       description: Text("The files are as in the version before this one."))
-            } else {
-                Color.clear
+        if let version = selected.version, let file {
+            DiffPane(name: file.fileName, same: "“\(file.fileName)” is the same now as in this version.", differs: $differs) {
+                try await project.session.call(CompareVersion(id: version, path: file))
             }
+            .id(selected)
+        } else if snapshot != nil {
+            ContentUnavailableView("No Changes", systemImage: "equal", description: Text("The files are as in the version before this one."))
+        } else {
+            Color.clear
         }
     }
 
@@ -174,72 +168,35 @@ struct VersionHistorySheet: View {
         selected = Selection(version: version, file: file)
     }
 
-    private func compare(_ selection: Selection) async {
-        guard !Task.isCancelled, selection == selected else { return }
-        compared = nil
-        guard let version = selection.version, let file = selection.file else { return }
-        let result: Shown
-        do {
-            let rows = try await project.session.call(CompareVersion(id: version, path: file))
-            result = rows.isEmpty ? .same : .diff(rows)
-        } catch {
-            result = .failed(error.localizedDescription)
-        }
-        guard !Task.isCancelled, selection == selected else { return }
-        compared = (selection, result)
-    }
-
     private func restore(_ snapshot: Snapshot, paths: [String]?) {
-        (restoring, restoreFailure) = (true, nil)
+        (restoring, failure) = (true, nil)
         Task {
             do {
                 try await project.restoreVersion(snapshot, paths: paths)
                 dismiss()
             } catch {
-                restoreFailure = error.localizedDescription
+                failure = error.localizedDescription
             }
             restoring = false
         }
     }
-}
 
-private struct DiffView: View {
-    let rows: [DiffLine]
-    let font: Font
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(rows.indices, id: \.self) { row(rows[$0]) }
+    /// Typesets the changes before asking where to save them, since that can fail.
+    private func exportChanges(since snapshot: Snapshot, after fix: Fix? = nil) {
+        (exporting, failure) = (true, nil)
+        Task {
+            defer { exporting = false }
+            do {
+                if let fix, try await !project.apply(fix) { return }
+                let (url, made) = try await project.export("pdf") { ChangesPdf(from: snapshot.id, to: $0) }
+                if made.written {
+                    changes = ExportFile(name: "\(project.name) Changes.pdf", type: .pdf) { url }
+                } else {
+                    unmade = made.issues.first
+                }
+            } catch {
+                failure = error.localizedDescription
             }
-            .font(font)
-            .textSelection(.enabled)
-            .padding(.vertical, 6)
         }
-    }
-
-    @ViewBuilder private func row(_ row: DiffLine) -> some View {
-        switch row {
-        case .removed(let text): line("−", text, tint: .red).accessibilityLabel("Removed: \(text)")
-        case .added(let text): line("+", text, tint: .green).accessibilityLabel("Added: \(text)")
-        case .skipped(let count):
-            Text("^[\(count) unchanged line](inflect: true)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 2)
-                .background(.quinary)
-        case .same(let text): line(" ", text, tint: .clear)
-        }
-    }
-
-    private func line(_ marker: String, _ text: String, tint: Color) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(verbatim: marker).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(verbatim: text.isEmpty ? " " : text)
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.15))
     }
 }

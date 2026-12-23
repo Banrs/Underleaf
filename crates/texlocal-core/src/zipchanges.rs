@@ -189,12 +189,12 @@ impl Beside {
         check_unzipped(&mut zip, zipped.iter().map(|&(_, i)| i))?;
         validate(zipped.iter().map(|(path, _)| path.as_str()))?;
         let mut files = BTreeMap::new();
-        walk(&project.root, &included, false, &mut |entry| {
+        for entry in walk(&project.root, included, false) {
+            let entry = entry?;
             if !entry.dir {
-                files.insert(entry.rel.clone(), entry.path.clone());
+                files.insert(entry.rel, entry.path);
             }
-            Ok(true)
-        })?;
+        }
         // Where names fold together, a zip's file takes the place of the project's file spelt another way.
         let spelt: HashMap<String, &String> = (files.keys().rev())
             .map(|path| (fold_case(path), path))

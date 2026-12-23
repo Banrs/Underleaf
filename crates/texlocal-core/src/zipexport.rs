@@ -40,27 +40,23 @@ pub(crate) fn export_zip(
         .file_name()
         .and_then(|name| relative(&project.root, &real_path(folder).join(name)));
     let mut writer = ZipWriter::new(file);
-    walk(
-        &project.root,
-        &|rel| !left_out(project, rel) && !replaced(rel) && own.as_deref() != Some(rel),
-        true,
-        &mut |entry| {
-            let target = (for_arxiv && entry.link)
-                .then(|| publication_source(project, &entry.rel))
-                .transpose()?;
-            let path = target.as_ref().unwrap_or(&entry.path);
-            if entry.dir {
-                let modified = fs::metadata(path).and_then(|meta| meta.modified());
-                writer.add_directory(format!("{}/", entry.rel), options(modified))?;
-            } else {
-                match add_file(&mut writer, &entry.rel, path, for_arxiv) {
-                    Err(err) if !for_arxiv && err.kind == crate::ErrorKind::NotFound => {}
-                    added => added?,
-                }
+    let keep = |rel: &str| !left_out(project, rel) && !replaced(rel) && own.as_deref() != Some(rel);
+    for entry in walk(&project.root, keep, true) {
+        let entry = entry?;
+        let target = (for_arxiv && entry.link)
+            .then(|| publication_source(project, &entry.rel))
+            .transpose()?;
+        let path = target.as_ref().unwrap_or(&entry.path);
+        if entry.dir {
+            let modified = fs::metadata(path).and_then(|meta| meta.modified());
+            writer.add_directory(format!("{}/", entry.rel), options(modified))?;
+        } else {
+            match add_file(&mut writer, &entry.rel, path, for_arxiv) {
+                Err(err) if !for_arxiv && err.kind == crate::ErrorKind::NotFound => {}
+                added => added?,
             }
-            Ok(true)
-        },
-    )?;
+        }
+    }
     for (rel, bytes) in &added {
         writer.start_file(rel, options(Ok(SystemTime::now())))?;
         writer.write_all(bytes)?;
@@ -92,20 +88,15 @@ pub(crate) fn export_submission(
     let settings = read_settings(&project.settings);
     let main = publication_main(project, &settings)?;
     let mut spelt = HashMap::new();
-    walk(
-        &project.root,
-        &|rel| !left_out(project, rel),
-        true,
-        &mut |entry| {
-            if entry.link && entry.dir {
-                publication_source(project, &entry.rel)?;
-            }
-            if !entry.dir {
-                spelt.insert(fold_case(&entry.rel), entry.rel.clone());
-            }
-            Ok(true)
-        },
-    )?;
+    for entry in walk(&project.root, |rel| !left_out(project, rel), true) {
+        let entry = entry?;
+        if entry.link && entry.dir {
+            publication_source(project, &entry.rel)?;
+        }
+        if !entry.dir {
+            spelt.insert(fold_case(&entry.rel), entry.rel);
+        }
+    }
     let found = |rel: &str| spelt.get(&fold_case(&rel_key(rel).ok()?)).cloned();
     // A missing input is left in the source with a warning. An unreadable one must never be
     // flattened with replacement characters or silently skipped in an anonymous submission.

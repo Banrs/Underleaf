@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind::{NotFound, PermissionDenied};
+use std::iter::{self, Peekable};
 use std::path::{Path, PathBuf};
+use std::vec::IntoIter;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -46,12 +48,12 @@ fn entries(
     folder: Option<&Entry>,
     keep: &dyn Fn(&str) -> bool,
     whole: bool,
-) -> Result<Vec<Entry>, CoreError> {
+) -> Result<IntoIter<Entry>, CoreError> {
     let (dir, linked) = folder.map_or((root, false), |f| (&*f.path, f.link));
     let read = match fs::read_dir(dir) {
         Err(err) if dir == root => return Err(err.into()),
         Err(err) if err.kind() == NotFound || !whole && err.kind() == PermissionDenied => {
-            return Ok(Vec::new());
+            return Ok(Vec::new().into_iter());
         }
         read => read.map_err(CoreError::at(dir))?,
     };
@@ -84,93 +86,66 @@ fn entries(
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    Ok(out.into_iter())
 }
 
-/// A linked folder is walked only the first time it's met, so a link to itself or to a folder
-/// above it doesn't loop.
-fn walked_again(walked: &mut HashSet<(u64, u64)>, entry: &Entry) -> bool {
-    let first = entry.dir && identity(&entry.path).is_some_and(|id| walked.insert(id));
-    entry.dir && entry.link && !first
-}
-
-fn walked_from(root: &Path) -> HashSet<(u64, u64)> {
-    identity(root).into_iter().collect()
-}
-
+/// What `root` holds, each folder before its own contents. A linked folder is walked only the first time it's met,
+/// so a link to itself or to a folder above it doesn't loop. Stop at the first error.
 pub(crate) fn walk(
     root: &Path,
-    keep: &dyn Fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
     whole: bool,
-    visit: &mut dyn FnMut(&Entry) -> Result<bool, CoreError>,
-) -> Result<(), CoreError> {
-    fn walk_in(
-        root: &Path,
-        folder: Option<&Entry>,
-        walked: &mut HashSet<(u64, u64)>,
-        keep: &dyn Fn(&str) -> bool,
-        whole: bool,
-        visit: &mut dyn FnMut(&Entry) -> Result<bool, CoreError>,
-    ) -> Result<bool, CoreError> {
-        for entry in entries(root, folder, keep, whole)? {
-            if walked_again(walked, &entry) {
+) -> impl Iterator<Item = Result<Entry, CoreError>> {
+    let mut walked: HashSet<_> = identity(root).into_iter().collect();
+    // A folder that can't be read waits here as its error, so the folder itself is given first.
+    let mut folders = vec![entries(root, None, &keep, whole)];
+    iter::from_fn(move || {
+        loop {
+            let mut folder = match folders.pop()? {
+                Ok(folder) => folder,
+                Err(err) => return Some(Err(err)),
+            };
+            let Some(entry) = folder.next() else {
                 continue;
+            };
+            folders.push(Ok(folder));
+            if entry.dir {
+                let first = identity(&entry.path).is_some_and(|id| walked.insert(id));
+                if entry.link && !first {
+                    continue;
+                }
+                folders.push(entries(root, Some(&entry), &keep, whole));
             }
-            if !visit(&entry)?
-                || entry.dir && !walk_in(root, Some(&entry), walked, keep, whole, visit)?
-            {
-                return Ok(false);
-            }
+            return Some(Ok(entry));
         }
-        Ok(true)
-    }
-    walk_in(root, None, &mut walked_from(root), keep, whole, visit).map(drop)
-}
-
-pub(super) fn visit_files(
-    project: &Project,
-    visit: &mut dyn FnMut(&Path, &str) -> Result<bool, CoreError>,
-) -> Result<(), CoreError> {
-    let shown = |rel: &str| shown(project, rel);
-    walk(&project.root, &shown, false, &mut |entry| {
-        if entry.dir {
-            return Ok(true);
-        }
-        visit(&entry.path, &entry.rel)
     })
 }
 
+pub(super) fn shown_files(project: &Project) -> impl Iterator<Item = Result<Entry, CoreError>> {
+    walk(&project.root, |rel| shown(project, rel), false)
+        .filter(|entry| !matches!(entry, Ok(entry) if entry.dir))
+}
+
 pub fn file_tree(project: &Project) -> Result<Vec<TreeNode>, CoreError> {
-    fn nodes(
-        project: &Project,
-        folder: Option<&Entry>,
-        walked: &mut HashSet<(u64, u64)>,
-        main: &str,
-    ) -> Result<Vec<TreeNode>, CoreError> {
+    /// The nodes whose paths start with `folder`, which ends in a slash unless it's the root's.
+    fn nodes(entries: &mut Peekable<IntoIter<Entry>>, folder: &str, main: &str) -> Vec<TreeNode> {
         let mut found = Vec::new();
-        let shown = |rel: &str| shown(project, rel);
-        for entry in entries(&project.root, folder, &shown, false)? {
-            if walked_again(walked, &entry) {
-                continue;
-            }
-            let children = if entry.dir {
-                Some(nodes(project, Some(&entry), walked, main)?)
-            } else {
-                None
-            };
+        while let Some(entry) = entries.next_if(|entry| entry.rel.starts_with(folder)) {
+            let inside = format!("{}/", entry.rel);
             found.push(TreeNode {
                 main: !entry.dir && same_folded(&entry.rel, main),
                 path: entry.rel,
                 kind: (!entry.dir).then(|| file_kind(&entry.name)),
                 name: entry.name,
-                children,
+                children: entry.dir.then(|| nodes(entries, &inside, main)),
             });
         }
-        Ok(found)
+        found
     }
     let main = read_settings(&project.settings).main_file;
-    let walked = &mut walked_from(&project.root);
-    nodes(project, None, walked, &main)
+    let entries = walk(&project.root, |rel| shown(project, rel), false);
+    let entries: Vec<_> = entries.collect::<Result<_, _>>()?;
+    Ok(nodes(&mut entries.into_iter().peekable(), "", &main))
 }
 
 #[cfg(test)]
@@ -178,12 +153,9 @@ mod tests {
     use super::*;
 
     fn rels(root: &Path, whole: bool) -> Result<Vec<String>, CoreError> {
-        let mut rels = Vec::new();
-        walk(root, &listed, whole, &mut |entry| {
-            rels.push(entry.rel.clone());
-            Ok(true)
-        })?;
-        Ok(rels)
+        walk(root, listed, whole)
+            .map(|entry| Ok(entry?.rel))
+            .collect()
     }
 
     #[test]

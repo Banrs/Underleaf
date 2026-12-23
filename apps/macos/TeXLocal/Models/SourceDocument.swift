@@ -130,6 +130,10 @@ final class SourceDocument {
         call(PasteTable(selection: TextRange(selection), cells: cells, booktabs: booktabs)) ?? nil
     }
 
+    func insertTable(rows: Int, columns: Int, at selection: NSRange, booktabs: Bool) -> Change? {
+        call(InsertTable(selection: TextRange(selection), rows: rows, columns: columns, booktabs: booktabs)) ?? nil
+    }
+
     func pasteRich(_ html: String, at selection: NSRange, booktabs: Bool) -> Change? {
         call(PasteRich(selection: TextRange(selection), html: html, booktabs: booktabs)) ?? nil
     }

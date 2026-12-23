@@ -138,8 +138,15 @@ pub(crate) struct Definition {
     places: Vec<FilePlace>,
 }
 
-/// A symbol found at an offset: its kind and name, the file it names if it names one, and where it is written.
-type Found = (SymbolKind, String, Option<String>, TextRange);
+/// A symbol found at an offset.
+pub struct Found {
+    pub kind: SymbolKind,
+    pub name: String,
+    /// The project file it names.
+    pub file: Option<String>,
+    /// Where it is written.
+    range: TextRange,
+}
 
 pub(super) static ARGUMENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\([0-9A-Za-z_]+)\*?(?:\[[^\]]*\])*\{[^{}\\]*$").unwrap());
@@ -266,17 +273,17 @@ impl SourceDocument {
     }
 
     pub(crate) fn definition(&mut self, at: u32) -> Option<Definition> {
-        let (kind, name, file) = self.symbol_at(at)?;
-        let places = match kind {
+        let found = self.symbol_at(at)?;
+        let places = match found.kind {
             SymbolKind::File => {
                 let start = Place {
                     line: 1,
                     column: 0,
                     length: 0,
                 };
-                file.map(|file| (file, start)).into_iter().collect()
+                (found.file.into_iter()).map(|file| (file, start)).collect()
             }
-            kind => self.defined(kind, &name),
+            kind => self.defined(kind, &found.name),
         };
         let places: Vec<FilePlace> = places
             .into_iter()
@@ -286,27 +293,22 @@ impl SourceDocument {
     }
 
     pub(crate) fn symbol(&mut self, at: u32) -> Option<SymbolName> {
-        let (kind, name, _) = self.symbol_at(at)?;
+        let Found { kind, name, .. } = self.symbol_at(at)?;
         Some(SymbolName { kind, name })
     }
 
     /// The label or citation key at an offset, whose Quick Help shows while the pointer rests on it.
     pub(crate) fn reference(&mut self, at: u32) -> Option<TextRange> {
-        let (kind, _, _, range) = self.found_at(at)?;
+        let Found { kind, range, .. } = self.symbol_at(at)?;
         matches!(kind, SymbolKind::Label | SymbolKind::Citation).then_some(range)
     }
 
-    pub fn symbol_at(&mut self, at: u32) -> Option<(SymbolKind, String, Option<String>)> {
-        let (kind, name, file, _) = self.found_at(at)?;
-        Some((kind, name, file))
-    }
-
-    fn found_at(&mut self, at: u32) -> Option<Found> {
+    pub fn symbol_at(&mut self, at: u32) -> Option<Found> {
         let kind = file_kind(&self.path);
         if kind == FileKind::Bib {
             // A BibTeX entry can contain blank lines, so a paragraph may omit its header.
             let own = Facts::read(&self.text(), kind);
-            return self.found_in(&own, 0, at);
+            return self.symbol_in(&own, 0, at);
         }
         let text = &self.text;
         let line = text.line_index(at.min(text.len()));
@@ -318,7 +320,7 @@ impl SourceDocument {
             .map_or(first, |blank| blank + 1);
         let start = text.lines[first] as usize;
         let mut scanner = self.scans.resume(text, start, start).scanner;
-        scanner.run(&text.units, start, &[], &mut ());
+        scanner.run(&text.units, start, &mut ());
         let first = if scanner.i > start {
             text.line_index(scanner.i as u32)
         } else {
@@ -334,20 +336,12 @@ impl SourceDocument {
         let from = start.max(scanner.i);
         let paragraph = " ".repeat(from - start) + &utf16::lossy(&text.units[from..end]);
         let own = Facts::read(&paragraph, kind);
-        self.found_in(&own, first, at)
+        self.symbol_in(&own, first, at)
     }
 
-    pub fn symbol_in(
-        &self,
-        own: &Facts,
-        first: usize,
-        at: u32,
-    ) -> Option<(SymbolKind, String, Option<String>)> {
-        let (kind, name, file, _) = self.found_in(own, first, at)?;
-        Some((kind, name, file))
-    }
-
-    fn found_in(&self, own: &Facts, first: usize, at: u32) -> Option<Found> {
+    /// The symbol at an offset from the facts of the lines after the `first`; public for a test that compares
+    /// `symbol_at`, which reads one paragraph, with the whole document's.
+    pub fn symbol_in(&self, own: &Facts, first: usize, at: u32) -> Option<Found> {
         let (text, at) = (&self.text, at.min(self.text.len()));
         let line = text.line_index(at);
         let column = at - text.lines[line];
@@ -359,8 +353,12 @@ impl SourceDocument {
         let range = |place: &Place| range(text.lines[line] + place.column, place.length);
         if let Some(input) = own.inputs.iter().find(|input| holds(&input.place)) {
             let file = input_file(input, &self.path, found);
-            let at = range(&input.place);
-            return Some((SymbolKind::File, input.name.clone(), file, at));
+            return Some(Found {
+                kind: SymbolKind::File,
+                name: input.name.clone(),
+                file,
+                range: range(&input.place),
+            });
         }
         let uses = own.uses.iter().rev();
         let mut names = uses
@@ -370,7 +368,12 @@ impl SourceDocument {
         let file = (named.kind == SymbolKind::File)
             .then(|| graphic(&named.name, found))
             .flatten();
-        Some((named.kind, named.name.clone(), file, range(&named.place)))
+        Some(Found {
+            kind: named.kind,
+            name: named.name.clone(),
+            file,
+            range: range(&named.place),
+        })
     }
 
     pub fn defined(&self, kind: SymbolKind, name: &str) -> Vec<(String, Place)> {

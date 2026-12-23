@@ -48,6 +48,21 @@ pub(crate) struct Fixed {
     edits: Option<DocumentEdits>,
 }
 
+#[derive(Default, Serialize, JsonSchema)]
+pub(crate) struct AgentFixed {
+    // What adding a package changed, with the version before it.
+    edits: Option<ProjectEdits>,
+    // The TeX Live package installed.
+    installed: Option<String>,
+}
+
+impl From<AgentFixed> for Option<Fixed> {
+    fn from(fixed: AgentFixed) -> Self {
+        let edits = fixed.edits.and_then(|added| added.edits);
+        Some(Fixed { edits })
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AddedCitation {
     pub key: String,
@@ -110,7 +125,11 @@ impl Actor {
         self.edit_project(agent, texlocal_latex::is_source, found, to)
     }
 
-    pub fn fix(&mut self, fix: Fix, reply: Pending<Option<Fixed>>) {
+    /// Applies a fix a build offered, but never turns shell escape on for an agent.
+    pub fn fix<T>(&mut self, fix: Fix, agent: bool, reply: Pending<T>)
+    where
+        T: Default + From<AgentFixed> + Serialize + 'static,
+    {
         let patch = match fix {
             Fix::Install(file) => {
                 let (service, children) = (Arc::clone(&self.core.service), self.core.children);
@@ -119,21 +138,35 @@ impl Actor {
                     let installed =
                         packages::install_package(&service.processes, children, &file, &path).await;
                     reply.send(match installed {
-                        Err(err) if err.kind == crate::ErrorKind::Denied => Ok(None),
-                        installed => installed.map(|_| Some(Fixed { edits: None })),
+                        // The person closed the password prompt, which needs no message.
+                        Err(err) if !agent && err.kind == crate::ErrorKind::Denied => {
+                            Ok(T::default())
+                        }
+                        installed => installed.map(|package| {
+                            T::from(AgentFixed {
+                                installed: Some(package),
+                                ..AgentFixed::default()
+                            })
+                        }),
                     });
                 });
                 return;
             }
             Fix::AddPackage(name) => {
-                let added = self
-                    .add_package(name, false)
-                    .map(|add| -> Then<Option<Fixed>> {
-                        Box::new(|actor, snapshot| {
-                            add(actor, snapshot).map(|added| Some(Fixed { edits: added.edits }))
-                        })
-                    });
-                return self.before(Some(Reason::AddPackage), added, reply);
+                let added = self.add_package(name, agent).map(|add| -> Then<T> {
+                    Box::new(|actor, snapshot| {
+                        let edits = Some(add(actor, snapshot)?);
+                        Ok(T::from(AgentFixed {
+                            edits,
+                            ..AgentFixed::default()
+                        }))
+                    })
+                });
+                return self.versioned(agent, Some(Reason::AddPackage), added, reply);
+            }
+            Fix::ShellEscape if agent => {
+                let refused = messages::shell_escape_not_for_agents();
+                return reply.send(Err(CoreError::bad_request(refused)));
             }
             Fix::Xelatex => SettingsPatch {
                 engine: Some(Engine::Xelatex),
@@ -144,10 +177,8 @@ impl Actor {
                 ..SettingsPatch::default()
             },
         };
-        reply.send(
-            self.set_settings(&patch, false)
-                .map(|()| Some(Fixed { edits: None })),
-        );
+        let set = self.set_settings(&patch, false);
+        reply.send(set.map(|()| T::from(AgentFixed::default())));
     }
 
     pub(super) fn add_package(

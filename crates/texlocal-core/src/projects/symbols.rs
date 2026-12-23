@@ -6,7 +6,7 @@ use texlocal_latex::facts::Facts;
 use texlocal_latex::{file_kind, is_source};
 
 use super::skip_unreadable;
-use super::tree::visit_files;
+use super::tree::{Entry, shown_files};
 use crate::error::CoreError;
 use crate::paths::Project;
 use crate::stamp::Kept;
@@ -17,21 +17,21 @@ pub fn scan_facts(
     open: &HashMap<String, String>,
 ) -> Result<BTreeMap<String, Arc<Facts>>, CoreError> {
     let mut files = BTreeMap::new();
-    visit_files(project, &mut |abs, rel| {
-        if !is_source(rel) {
-            return Ok(true);
+    for entry in shown_files(project) {
+        let Entry { path, rel, .. } = entry?;
+        if !is_source(&rel) {
+            continue;
         }
-        let kind = file_kind(rel);
-        let found = match open.get(rel) {
+        let kind = file_kind(&rel);
+        let found = match open.get(&rel) {
             Some(text) => Some(Arc::new(Facts::read(text, kind))),
-            None => skip_unreadable(facts.0.get(abs, |abs| {
+            None => skip_unreadable(facts.0.get(&path, |abs| {
                 let text = crate::lf(crate::lossy_string(fs::read(abs)?));
                 Ok::<_, std::io::Error>(Facts::read(&text, kind))
             }))?,
         };
-        files.extend(found.map(|found| (rel.to_owned(), found)));
-        Ok(true)
-    })?;
+        files.extend(found.map(|found| (rel, found)));
+    }
     Ok(files)
 }
 

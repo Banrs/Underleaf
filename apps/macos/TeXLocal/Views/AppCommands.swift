@@ -22,7 +22,7 @@ struct AppCommands: Commands {
             }
             items(.openQuickly)
             Divider()
-            items(.fileUpload)
+            items(.fileUpload, .importReferences)
         }
         CommandGroup(after: .saveItem) {
             items(.fileSave, .fileSaveVersion)
@@ -34,7 +34,8 @@ struct AppCommands: Commands {
                 .labelStyle(.titleAndIcon)
         }
         CommandGroup(replacing: .importExport) {
-            items(.pdfSave, .pdfOpen, .projectExport, .projectExportArxiv)
+            Menu("Export To") { items(.pdfSave, .projectExportWord, .projectExport, .projectExportArxiv, .projectSubmit) }
+            items(.pdfOpen)
             Divider()
             if let project, let url = project.buildPDF {
                 ShareLink(item: url)
@@ -51,7 +52,7 @@ struct AppCommands: Commands {
             items(.editComment, .editShiftRight, .editShiftLeft, .editMoveLineUp, .editMoveLineDown, .editDuplicateLine, .editDeleteLine)
             Menu("Code Folding") { items(.editFold, .editUnfold, .editFoldAll, .editUnfoldAll) }
             Divider()
-            items(.editRename)
+            items(.editRename, .tidyBibliography)
         }
         CommandGroup(replacing: .textFormatting) {
             Menu("Font") { items(.editBold, .editItalic, .editUnderline) }
@@ -89,13 +90,17 @@ struct AppCommands: Commands {
                 items(.symbolLibrary)
             }
             InsertMenuItems(project: project)
-            items(.insertCitation)
         }
         CommandMenu("Compile") {
             items(.compileRun, .compileStop, .compileClean)
             Divider()
             Toggle("Compile Automatically", isOn: Bindable(app).autoCompile)
             CompileOptions(app: app)
+        }
+        CommandMenu("Git") {
+            items(.gitCommit, .gitPull, .gitPush)
+            Divider()
+            items(.gitClone)
         }
         CommandGroup(replacing: .singleWindowList) {
             Button("Projects") { app.showHome() }

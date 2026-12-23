@@ -59,99 +59,72 @@ pub(crate) fn synctex_file(pdf: &Path) -> Option<PathBuf> {
 
 /// A session's parsed SyncTeX: its build's and its live revision's, each kept apart so that forgetting one leaves the
 /// other, and both gone with the session. A 400-page book's is 62 MB.
+///
+/// A job on another thread reads through a clone the session makes on its own thread before the job starts. Forgetting
+/// puts an empty cache in place of the old one, so what a job from before then reads goes when the job ends.
+#[derive(Clone)]
 pub(crate) struct Parsed {
     built: Arc<Kept<SyncTex>>,
     live: Arc<Kept<SyncTex>>,
 }
 
-/// One of a session's two, with how many times it had forgotten when a job was made.
-struct Noted {
-    kept: Arc<Kept<SyncTex>>,
-    forgets: u64,
-}
-
-/// What a job on another thread reads a session's SyncTeX through. The session makes it on its own thread before the
-/// job starts, so a job that was waiting or reading when the session forgot a PDF doesn't keep what it read after.
-pub(crate) struct Reader {
-    built: Noted,
-    live: Noted,
-}
-
 impl Default for Parsed {
     fn default() -> Self {
-        let one = || Arc::new(Kept::holding(1));
         Self {
-            built: one(),
-            live: one(),
+            built: empty(),
+            live: empty(),
         }
     }
 }
 
 impl Parsed {
-    pub fn reader(&self) -> Reader {
-        Reader {
-            built: Noted::now(&self.built),
-            live: Noted::now(&self.live),
-        }
-    }
-
     pub fn warm_built(&self, pdf: PathBuf) -> JoinHandle<()> {
-        Noted::now(&self.built).warm(pdf)
+        warm(&self.built, pdf)
     }
 
     pub fn warm_live(&self, pdf: PathBuf) -> JoinHandle<()> {
-        Noted::now(&self.live).warm(pdf)
+        warm(&self.live, pdf)
     }
 
     /// Drops what was parsed for a build that was cleaned.
-    pub fn forget_built(&self) {
-        self.built.forget(|_| true);
+    pub fn forget_built(&mut self) {
+        self.built = empty();
     }
 
-    /// Drops what was parsed for the live revisions but the one shown, which nothing asks for again.
-    pub fn forget_live(&self, shown: Option<&Path>) {
-        let kept = shown.map(|pdf| ["synctex", "synctex.gz"].map(|ext| pdf.with_extension(ext)));
-        let kept = kept.as_ref().map_or(&[][..], |kept| kept);
-        self.live
-            .forget(|file| !kept.iter().any(|kept| kept == file));
-    }
-}
-
-impl Noted {
-    fn now(kept: &Arc<Kept<SyncTex>>) -> Self {
-        Self {
-            forgets: kept.forgets(),
-            kept: Arc::clone(kept),
-        }
+    /// Drops what was parsed for the live revisions so far, which nothing asks for again.
+    pub fn forget_live(&mut self) {
+        self.live = empty();
     }
 
-    fn warm(self, pdf: PathBuf) -> JoinHandle<()> {
-        tokio::task::spawn_blocking(move || drop(self.beside(&pdf)))
-    }
-
-    fn beside(&self, pdf: &Path) -> std::io::Result<Arc<SyncTex>> {
-        let file = synctex_file(pdf).ok_or(ErrorKind::NotFound)?;
-        self.kept.get_since(Some(self.forgets), &file, |file| {
-            let bytes = std::fs::read(file)?;
-            SyncTex::read(bytes)
-                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "not a SyncTeX file"))
-        })
-    }
-}
-
-impl Reader {
     /// The SyncTeX of the live PDF given, else of the project's built one.
     pub fn of(&self, project: &Project, live: Option<&Path>) -> Result<Arc<SyncTex>, CoreError> {
         let parsed = match live {
-            Some(live) => self.live.beside(live),
+            Some(live) => beside(&self.live, live),
             None => {
                 let built = project.built_pdf();
                 let built = built.ok_or_else(|| CoreError::not_found(messages::no_pdf_yet()))?;
-                self.built.beside(&built)
+                beside(&self.built, &built)
             }
         };
         parsed.map_err(|_| CoreError::not_found(messages::no_synctex()))
     }
+}
+
+fn empty() -> Arc<Kept<SyncTex>> {
+    Arc::new(Kept::holding(1))
+}
+
+fn warm(kept: &Arc<Kept<SyncTex>>, pdf: PathBuf) -> JoinHandle<()> {
+    let kept = Arc::clone(kept);
+    tokio::task::spawn_blocking(move || drop(beside(&kept, &pdf)))
+}
+
+fn beside(kept: &Kept<SyncTex>, pdf: &Path) -> std::io::Result<Arc<SyncTex>> {
+    let file = synctex_file(pdf).ok_or(ErrorKind::NotFound)?;
+    kept.get(&file, |file| {
+        let bytes = std::fs::read(file)?;
+        SyncTex::read(bytes).ok_or_else(|| Error::new(ErrorKind::InvalidData, "not a SyncTeX file"))
+    })
 }
 
 fn source_file(project: &Project, name: &str) -> Option<String> {
@@ -334,29 +307,27 @@ mod tests {
         };
         let junk = vec![b'x'; SYNCTEX.len()];
         let [live, built] = &pdfs;
-        let parsed = Parsed::default();
-        let kept = || parsed.reader().live.beside(live).is_ok();
-        let waiting = parsed.reader();
+        let kept = |parsed: &Parsed| beside(&parsed.live, live).is_ok();
+        let mut parsed = Parsed::default();
+        let waiting = parsed.clone();
         parsed.warm_live(live.clone()).await.unwrap();
         put(0, &junk);
-        assert!(kept());
-        parsed.forget_live(Some(live));
-        assert!(kept());
-        parsed.forget_live(None);
-        assert!(!kept(), "the junk is read");
+        assert!(kept(&parsed));
+        parsed.forget_live();
+        assert!(!kept(&parsed), "the junk is read");
         put(0, SYNCTEX.as_bytes());
-        assert_eq!(waiting.live.beside(live).unwrap().inputs().count(), 1);
+        assert_eq!(beside(&waiting.live, live).unwrap().inputs().count(), 1);
         put(0, &junk);
         assert!(
-            !kept(),
+            !kept(&parsed),
             "a job that was waiting when its PDF was forgotten kept what it read"
         );
         // What Live Preview forgot is nothing to a job reading the build's.
-        assert!(waiting.built.beside(built).is_ok());
+        assert!(beside(&waiting.built, built).is_ok());
         put(1, &junk);
-        assert!(parsed.reader().built.beside(built).is_ok());
+        assert!(beside(&parsed.built, built).is_ok());
         parsed.forget_built();
-        assert!(parsed.reader().built.beside(built).is_err());
+        assert!(beside(&parsed.built, built).is_err());
     }
 
     #[test]

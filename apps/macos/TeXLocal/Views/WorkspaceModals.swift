@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct WorkspaceModals: ViewModifier {
     @Environment(WindowModel.self) private var window
@@ -14,23 +13,11 @@ struct WorkspaceModals: ViewModifier {
         content
             .background {
                 Color.clear
-                    .fileImporter(isPresented: Binding(get: { window.addingFiles && !project.closed }, set: { window.addingFiles = $0 }),
-                                  allowedContentTypes: [.item, .folder],
-                                  allowsMultipleSelection: true) { result in
-                        switch result {
-                        case .success(let urls): Task { await project.importFiles(urls) }
-                        case .failure(let error): window.report("Couldn’t Add the Files", error)
-                        }
-                    }
-                    .fileDialogConfirmationLabel("Add")
-            }
-            .background {
-                Color.clear
-                    .fileExporter(isPresented: Binding(get: { window.exporting != nil }, set: { if !$0 { window.exporting = nil } }),
+                    .fileExporter(isPresented: $window.exporting.isPresent(),
                                   item: window.exporting,
                                   contentTypes: window.exporting.map { [$0.type] } ?? [],
                                   defaultFilename: window.exporting?.name) { [name = window.exporting?.name ?? ""] result in
-                        if case .failure(let error) = result { window.report("Couldn’t Save “\(name)”", error) }
+                        window.exported(name, result)
                     }
                     .fileExporterFilenameLabel("Export As:")
                     .fileDialogConfirmationLabel("Export")
@@ -92,8 +79,16 @@ struct WorkspaceModals: ViewModifier {
                     SaveVersionSheet(project: project)
                 case .versionHistory:
                     VersionHistorySheet(project: project)
-                case .addCitation:
-                    CitationSheet(project: project)
+                case .addCitation(let text):
+                    CitationSheet(project: project, text: text)
+                case .insertTable:
+                    InsertTableSheet(project: project)
+                case .tidyBibliography:
+                    TidySheet(project: project)
+                case .submission:
+                    SubmissionSheet(project: project)
+                case .git:
+                    GitSheet(project: project)
                 }
             }
     }
@@ -116,29 +111,6 @@ private struct GoToSheet: View {
             if let number { go(number) }
         } fields: {
             DialogField(label: noun, text: $text, prompt: limit().map { "1–\($0)" } ?? "\(noun) number")
-        }
-    }
-}
-
-private struct CitationSheet: View {
-    let project: ProjectModel
-    @State private var text = CitationSheet.copied ?? ""
-
-    /// A DOI or arXiv ID that was copied, read only where the person lets TeXLocal read the pasteboard without asking.
-    private static var copied: String? {
-        let board = NSPasteboard.general
-        guard board.accessBehavior == .alwaysAllow, let text = board.string(forType: .string) else { return nil }
-        return (Syntax.call(LocateCitation(text: text)) ?? nil)?.id
-    }
-
-    var body: some View {
-        let source = Syntax.call(LocateCitation(text: text)) ?? nil
-        DialogSheet(title: "Add Citation",
-                    message: "TeXLocal fetches the BibTeX from doi.org or arxiv.org, adds it to the project’s bibliography and cites it where the cursor is.",
-                    action: "Add", enabled: source != nil) {
-            if source != nil { try await project.addCitation(text) }
-        } fields: {
-            DialogField(label: "DOI or arXiv ID", text: $text, prompt: "10.1103/PhysRevLett.116.061102")
         }
     }
 }

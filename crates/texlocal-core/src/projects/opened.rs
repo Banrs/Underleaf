@@ -148,15 +148,15 @@ fn open_folder(
         return Err(CoreError::bad_request(messages::holds_library(name)));
     }
     let (mut files, mut tex) = (0, false);
-    walk(root, &listed, false, &mut |entry| {
+    for entry in walk(root, listed, false) {
+        let entry = entry?;
         if !entry.dir {
             files += 1;
             tex |= file_kind(&entry.rel) == FileKind::Tex;
         }
-        Ok(files <= MAX_FILES)
-    })?;
-    if files > MAX_FILES {
-        return Err(CoreError::bad_request(messages::too_many_files(name)));
+        if files > MAX_FILES {
+            return Err(CoreError::bad_request(messages::too_many_files(name)));
+        }
     }
     let _library = lock(&service.library);
     let folder = Folder {

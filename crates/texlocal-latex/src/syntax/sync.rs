@@ -74,8 +74,8 @@ pub fn labelled_lines(text: &str, line: u32) -> RangeInclusive<u32> {
         }
     }
     let text = Text::new(text);
-    let (mut spans, mut scanner) = (Spans::default(), Scanner::default());
-    scanner.run(&text.units, text.units.len(), &[], &mut spans);
+    let mut spans = Spans::default();
+    Scanner::whole(&text.units, &mut spans);
     let line_of = |at: usize| text.line_index(at as u32) as u32 + 1;
     let innermost = (spans.0.iter())
         .map(|(name, open, close)| {
@@ -108,8 +108,7 @@ pub fn labelled_lines(text: &str, line: u32) -> RangeInclusive<u32> {
 
 fn scanned_whole(text: &Text, line: u32) -> SyncLines {
     let mut found = Found::default();
-    let mut scanner = Scanner::default();
-    scanner.run(&text.units, text.units.len(), &[], &mut found);
+    let scanner = Scanner::whole(&text.units, &mut found);
     lines_at(text, found, &scanner, line)
 }
 
@@ -131,7 +130,7 @@ impl SourceDocument {
         let (units, start) = (&text.units, text.lines[index] as usize);
         let mut scanner = self.scans.resume(text, start, start).scanner;
         let mut found = Found::default();
-        scanner.run(units, start, &[], &mut found);
+        scanner.run(units, start, &mut found);
         if !scanner.groups().any(is_document) {
             return scanned_whole(text, line);
         }
@@ -140,16 +139,16 @@ impl SourceDocument {
                 .get(index + 1)
                 .map_or(units.len(), |&at| at as usize)
         };
-        scanner.run(units, end(index), &[], &mut found);
+        scanner.run(units, end(index), &mut found);
         let open = scanner
             .groups()
             .filter(|g| g.environment().is_some() && !is_document(g));
         let open: Vec<usize> = open.map(|group| group.open).collect();
         let blank = (index + 1..text.lines.len()).find(|&i| blank_line(text.line(i)));
-        scanner.run(units, blank.map_or(units.len(), end), &[], &mut found);
+        scanner.run(units, blank.map_or(units.len(), end), &mut found);
         while scanner.i < units.len() && scanner.groups().any(|g| open.contains(&g.open)) {
             let line_end = end(text.line_index(scanner.i as u32));
-            scanner.run(units, line_end, &[], &mut found);
+            scanner.run(units, line_end, &mut found);
         }
         lines_at(text, found, &scanner, line)
     }

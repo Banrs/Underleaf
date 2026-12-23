@@ -401,7 +401,7 @@ pub fn library(
         })
         .collect();
     let defined = strings(source);
-    let (mut used, mut reserved) = (HashSet::new(), HashSet::new());
+    let (mut used, mut reserved) = (Vec::new(), HashSet::new());
     let mut assigned = HashMap::new();
     let mut library = Library::default();
     let mut entries = Vec::new();
@@ -418,14 +418,7 @@ pub fn library(
             continue;
         }
         if !defined.is_empty() {
-            let mut names = macros(&record);
-            while let Some(name) = names.pop() {
-                if let Some(def) = defined.iter().find(|def| def.name == name)
-                    && used.insert(name)
-                {
-                    names.extend(macros(&def.record));
-                }
-            }
+            used.extend(macros(&record));
         }
         let taken = |key: &str| taken(key) || reserved.contains(&key.to_ascii_lowercase());
         let (added, text) = if keyed && ascii_key(key) == key {
@@ -462,22 +455,45 @@ pub fn library(
             entry.replace_range(at, key);
         }
     }
-    let mut needed = String::new();
-    if !used.is_empty() {
-        let had_strings: Vec<_> = bibliographies.iter().flat_map(|bib| strings(bib)).collect();
-        for def in defined.iter().filter(|def| used.contains(&def.name)) {
-            match had_strings.iter().find(|had| had.name == def.name) {
-                Some(had) if had.value != def.value => return Err(def.name.clone()),
-                Some(_) => {}
-                None => needed.push_str(&format!("{}\n", &source[def.record.span.clone()])),
-            }
-        }
-    }
+    let needed = lacked(&defined, used, bibliographies)?;
     if !needed.is_empty() {
         entries.insert(0, needed);
     }
     library.entries = entries.join("\n");
     Ok(library)
+}
+
+/// The definitions of the `@string` names used, and of those these use in turn, that the bibliographies lack; or the
+/// first name they define otherwise.
+fn lacked(
+    defined: &[MacroDef<'_>],
+    mut used: Vec<String>,
+    bibliographies: &[&str],
+) -> Result<String, String> {
+    let mut wanted = HashSet::new();
+    while let Some(name) = used.pop() {
+        if let Some(def) = defined.iter().find(|def| def.name == name)
+            && wanted.insert(name)
+        {
+            used.extend(macros(&def.record));
+        }
+    }
+    let mut lacked = String::new();
+    if wanted.is_empty() {
+        return Ok(lacked);
+    }
+    let had: Vec<_> = bibliographies.iter().flat_map(|bib| strings(bib)).collect();
+    for def in defined.iter().filter(|def| wanted.contains(&def.name)) {
+        match had.iter().find(|had| had.name == def.name) {
+            Some(had) if had.value != def.value => return Err(def.name.clone()),
+            Some(_) => {}
+            None => {
+                lacked.push_str(&def.record.source[def.record.span.clone()]);
+                lacked.push('\n');
+            }
+        }
+    }
+    Ok(lacked)
 }
 
 struct MacroDef<'a> {

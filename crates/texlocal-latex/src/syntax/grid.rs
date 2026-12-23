@@ -161,11 +161,11 @@ impl SourceDocument {
         let caret = clamp(selection, self.text.len()).start as usize;
         let units = &self.text.units;
         let mut scanner = self.scans.resume(&self.text, caret, caret).scanner;
-        scanner.run(units, caret, &[], &mut ());
+        scanner.run(units, caret, &mut ());
         let table = |g: &&Group| g.environment().is_some_and(|e| ENVIRONMENTS.contains(&e));
         let open = scanner.groups().find(table)?.open;
         let mut scanner = self.scans.resume(&self.text, open, open).scanner;
-        scanner.run(units, open, &[], &mut ());
+        scanner.run(units, open, &mut ());
         Some(read(&self.text, scanner))
     }
 
@@ -250,7 +250,7 @@ impl Visit for Token {
 fn read(source: &Text, mut scanner: Scanner) -> Found<'_> {
     let units = &source.units;
     let open = scanner.i;
-    scanner.run(units, open + 1, &[], &mut ());
+    scanner.run(units, open + 1, &mut ());
     let depth = scanner.groups().count();
     let environment = scanner.groups().next().and_then(Group::environment);
     let environment = environment.unwrap_or_default().to_owned();
@@ -274,7 +274,7 @@ fn read(source: &Text, mut scanner: Scanner) -> Found<'_> {
         }
         let level = scanner.groups().count();
         let mut token = Token::default();
-        scanner.run(units, at + 1, &[], &mut token);
+        scanner.run(units, at + 1, &mut token);
         if let Some((start, close)) = token.closed
             && start == open
         {
@@ -1174,7 +1174,7 @@ fn contained(text: &str, follows: char) -> Result<String, Message> {
     let (mut scanner, mut written) = (Scanner::default(), Vec::with_capacity(length));
     while scanner.i < length {
         let (at, before, mut token) = (scanner.i, scanner.clone(), Token::default());
-        scanner.run(&units, at + 1, &[], &mut token);
+        scanner.run(&units, at + 1, &mut token);
         let (u, top) = (units[at], before.groups().next().is_none());
         if scanner.i > length && token.comment {
             scanner = before;

@@ -2,7 +2,7 @@
 //! with each message's English text, since an agent reads them rather than an app drawing them.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -168,28 +168,21 @@ struct HeadingAt {
 
 impl Actor {
     pub fn summary(&self) -> Summary {
-        let mut files: Vec<String> = self.tree.files.iter().cloned().collect();
-        files.sort_unstable();
+        let files: Vec<String> = self.tree.files.iter().cloned().collect();
         let dirty = self.docs.dirty_paths();
         let documents = self.docs.keys().map(|path| OpenDocument {
             unsaved: dirty.contains(path),
             path: path.clone(),
         });
         let shown = self.docs.open.clone().map(|path| {
-            let caret = self.docs.caret.as_ref().filter(|(at, _)| *at == path);
+            let caret = self.live.wanted.as_ref().filter(|(at, _)| *at == path);
             let line = caret.and_then(|(_, offset)| {
                 let doc = self.docs.get(&path)?;
                 Some(doc.doc.with(|source| source.line_at(*offset as u32)))
             });
             ShownFile { path, line }
         });
-        let scan = Arc::clone(
-            &self
-                .tree
-                .scan
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let scan = self.tree.latest();
         let main = self.tree.main.as_deref();
         let words = main
             .filter(|main| scan.facts.contains_key(*main))
@@ -319,7 +312,7 @@ impl Actor {
 
 impl Tree {
     pub fn indexed(&self, kind: SymbolKind, name: Option<String>, reply: Pending<Vec<Indexed>>) {
-        let scan = Arc::clone(&self.scan.read().unwrap_or_else(PoisonError::into_inner));
+        let scan = self.latest();
         reply.spawn(move || {
             let mut indexed = project::index(&scan, kind);
             if let Some(name) = name {
@@ -330,7 +323,7 @@ impl Tree {
     }
 
     pub fn headings(&self, word_limit: Option<u32>, reply: Pending<HeadingList>) {
-        let scan = Arc::clone(&self.scan.read().unwrap_or_else(PoisonError::into_inner));
+        let scan = self.latest();
         let main = self.main.clone();
         reply.spawn(move || {
             let analysis = project::analyze(&scan, main.as_deref(), None).against(word_limit);

@@ -64,9 +64,9 @@ impl Actor {
         let (project, docs) = (self.core.project.clone(), self.docs.handles());
         reply.spawn(move || {
             let symbol = doc.with(|source| source.symbol_at(offset));
-            let named = symbol.and_then(|(kind, name, file)| match kind {
-                SymbolKind::File => Some((kind, file?)),
-                kind => Some((kind, name)),
+            let named = symbol.and_then(|found| match found.kind {
+                SymbolKind::File => Some((SymbolKind::File, found.file?)),
+                kind => Some((kind, found.name)),
             });
             let Some((kind, name)) = named else {
                 return Ok(None);

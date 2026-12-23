@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex};
 
 use notify::RecursiveMode::{NonRecursive, Recursive};
 use notify::event::ModifyKind;
@@ -31,7 +31,7 @@ pub(crate) struct Tree {
     index: TreeIndex,
     watcher: Option<Watching>,
     pending: Vec<Change>,
-    pub scan: Arc<RwLock<Arc<Scan>>>,
+    pub scan: Arc<Mutex<Arc<Scan>>>,
     scans: u64,
     pub facts: Arc<projects::Files>,
 }
@@ -108,10 +108,9 @@ impl Tree {
         let (seq, project, tx) = (self.scans, cx.project.clone(), cx.tx.clone());
         let (shown, facts) = (docs.open.clone(), Arc::clone(&self.facts));
         let docs = docs.handles();
-        let mut files: Vec<String> = self.files.iter().cloned().collect();
+        let files: Vec<String> = self.files.iter().cloned().collect();
         let (service, main) = (Arc::clone(&cx.service), self.main.clone());
         tokio::task::spawn_blocking(move || {
-            files.sort_unstable();
             let read = projects::scan_facts(&project, &facts, &texts(&docs));
             let installed = tex::installed(&service.tool_paths().0);
             let result = read.map(|read| {
@@ -126,6 +125,10 @@ impl Tree {
         });
     }
 
+    pub fn latest(&self) -> Arc<Scan> {
+        Arc::clone(&lock(&self.scan))
+    }
+
     pub fn scanned(
         &self,
         seq: u64,
@@ -133,7 +136,7 @@ impl Tree {
     ) -> Option<(Vec<LogItem>, Analysis, Vec<FileThreads>)> {
         let (scan, checks, outline) = *result.ok().filter(|_| seq == self.scans)?;
         let threads = project::threads(&scan.facts);
-        *self.scan.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(scan);
+        *lock(&self.scan) = Arc::new(scan);
         Some((checks, outline, threads))
     }
 }
@@ -284,7 +287,7 @@ fn changes(
 
 #[derive(Default)]
 pub(crate) struct TreeIndex {
-    pub files: HashSet<String>,
+    pub files: BTreeSet<String>,
     pub folders: HashSet<String>,
     pub main: Option<String>,
 }

@@ -23,6 +23,8 @@ nonisolated extension AgentInfo: Identifiable {
     func asks(about session: UInt64) -> Bool { asking && self.session == session }
 }
 
+nonisolated extension FoundReference: Identifiable {}
+
 nonisolated extension AgentGrant {
     /// The project folder it is for, and until when.
     var detail: String {
@@ -226,7 +228,7 @@ nonisolated enum PDFPaper: String, CaseIterable, Identifiable {
     }
 }
 
-enum SettingsPane: String { case general, editor, compiling, pdf, livePreview, agents }
+enum SettingsPane: String { case general, editor, compiling, agents }
 
 nonisolated extension Menus {
     static let shared = Syntax.call(ListMenus()) ?? Menus(templates: Templates(math: [], insert: [], list: [], references: []), symbolGroups: [])
