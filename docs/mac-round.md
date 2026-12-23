@@ -38,7 +38,8 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   whether the main file should try one.
 - File › Export To › Word…: open the result in Word or Pages and check headings, citations and the bibliography,
   footnotes, equations and figures.
-- Add Citation: search by title and by author against the real Crossref and PubMed. A PDF is chosen in File › Import
+- Add Citation: the search answered from the real Crossref and PubMed through MCP on 23 Dec 2026, in 6 to 7 seconds;
+  the sheet itself hasn't been tried against them. A PDF is chosen in File › Import
   References…; dropping one on the editor doesn't look it up yet.
 - `ReferenceInPdf` with PDFKit (`sys/macos.rs`), which no session has run; the Mac CI runs only the hand-written PDF.
   Check its text and title on real papers: a two-column paper, an arXiv preprint (whose sideways stamp must come out
@@ -136,9 +137,9 @@ keystrokes while the user may be at the Mac, a fresh derived-data dir per run.
   meets it is a picture to agree: the Home window while the library is empty, the first launch, or a Help menu item.
   Work through it on the Mac, doing each "Try it": every menu item and shortcut it names is in the app's menus as
   written, the broken brace is reported on its line, and the PDF follows each edit with Compile Automatically on.
-- Git (roadmap step 5; the sheet and cloning are built). Commit, pull and push against a real GitHub and a real
-  Overleaf remote. Nothing publishes Git's state, so the sheet asks when it opens, after each request and when TeXLocal
-  comes to the front. Left, each a picture to agree:
+- Git (roadmap step 5; the sheet and cloning are built). Cloning and pulling from GitHub over https worked
+  through MCP on 23 Dec 2026. Still to try: a push to GitHub, and Overleaf. Nothing publishes Git's state, so the
+  sheet asks when it opens, after each request and when TeXLocal comes to the front. Left, each a picture to agree:
   - Conflicts in the editor: after a pull answers with `merging` and `conflicted` files, the markers in each file
     drawn as the two sides to choose between; `GitStage` marks a file resolved, `GitCommit` concludes the merge and
     `GitAbortMerge` restores the files.

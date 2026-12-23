@@ -1648,7 +1648,7 @@ nonisolated enum MessageID: String, Decodable, CaseIterable, Hashable, Sendable 
     case noRepository = "no_repository"
     case gitRunsAProgram = "git_runs_a_program"
     case gitChangesConnection = "git_changes_connection"
-    case gitNotForAgents = "git_not_for_agents"
+    case gitNamesFiles = "git_names_files"
     case gitTimedOut = "git_timed_out"
     case gitFailed = "git_failed"
     case gitSignIn = "git_sign_in"

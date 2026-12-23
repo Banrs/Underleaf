@@ -7,6 +7,7 @@ Where the work stands, for the next session to pick up. Delete this file once it
 - The app now has the Mac side of import, Word export, references, Git, limits, the journal copy and the PDF of
   changes. What is still to try with real files, remotes and services is in `docs/mac-round.md`. The app's part of
   comments, the table grid, tagging, a newer zip, Zotero and the update check is not built.
+- Agents have Git through MCP, once refused to them: ten tools, `clone_project` and `git_status` to `git_init`.
 
 ## State (2026-12-12)
 
@@ -20,7 +21,8 @@ Where the work stands, for the next session to pick up. Delete this file once it
   - Step 4: the grid for tables (reading a `tabular` into cells and editing it in its own style); thirteen more
     templates, the first-project tour among them, chosen in the New Project sheet's Template picker or by
     `new_project`. Their sources are `crates/texlocal-latex/src/templates/`.
-  - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), refused to agents.
+  - Step 5: Git through the system's `git` (status, diff, stage, commit, pull, push, clone), each
+    with its MCP tool.
   - Step 5, without Git: a newer zip of the open project compared with it and brought in file by file (`CompareZip`,
     `ZipDiff`, `AcceptZip`), with a version before, refused to agents and without an MCP tool.
   - Step 6: a PDF of what changed since a version (`latexdiff`) and a copy for a journal with anonymity findings; a

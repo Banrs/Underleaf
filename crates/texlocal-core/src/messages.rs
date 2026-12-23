@@ -205,7 +205,7 @@ texlocal_latex::messages! {
     no_repository = "The project isn’t in a Git repository.";
     git_runs_a_program(key) = "This repository’s own settings set “{key}”, which names a program for Git to run. TeXLocal doesn’t run a repository’s programs, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
     git_changes_connection(key) = "This repository’s own settings set “{key}”, which changes how Git connects: by which transport, through which machine, or how it checks the server that answers. TeXLocal takes that only from your own settings, as a folder can come from someone else: check the setting in its .git/config, and take it out to use Git here, or use Git in Terminal.";
-    git_not_for_agents = "An agent has its own shell and Git, so TeXLocal’s Git is only for the person using it.";
+    git_names_files(path) = "“{path}” is a folder. Name its files, as the project’s Git status lists them.";
     git_timed_out = "Git took too long, and was stopped.";
     git_failed(output) = "Git couldn’t do it:\n{output}";
     git_sign_in = "The remote asked for a sign-in, and Git has none saved for it. Sign in once with Git in Terminal, which saves it, then try again.";

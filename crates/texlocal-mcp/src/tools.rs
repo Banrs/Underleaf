@@ -31,7 +31,9 @@ undone, and History saves a version before an agent's edits, which `restore_vers
 folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files \
 on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. \
 `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its \
-window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a \
+window, as `clone_project` does a Git repository, but an agent can't close or remove a project. The `git_` tools use \
+the computer's own Git as the person using TeXLocal: commits are in their name, and `git_push` sends them where others \
+may see them, so commit and push only what they asked for. Shell escape is for the person to turn on: if they have, a \
 build can run programs.";
 
 /// What the helper says about the agent that started it.
@@ -120,6 +122,26 @@ macro_rules! on_project {
 
 on_project! {
     OnProject {}
+    GitDiff {
+        /// The file, relative to the project's folder.
+        path: String,
+        /// Compare the last commit with what is staged, rather than what is staged with the file now.
+        staged: Option<bool>,
+    }
+    GitStage {
+        /// The files, as `git_status` lists them.
+        paths: Vec<String>,
+        /// Take them back out of the next commit instead.
+        unstage: Option<bool>,
+    }
+    GitDiscard {
+        /// The files, as `git_status` lists them.
+        paths: Vec<String>,
+    }
+    GitCommit {
+        /// The commit's message.
+        message: String,
+    }
     ReadFile {
         /// The file, relative to the project's folder, such as `chapters/intro.tex`.
         path: String,
@@ -402,6 +424,15 @@ struct ImportDocument {
     path: String,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CloneProject {
+    /// The repository's URL, over https or ssh, such as `https://github.com/name/paper.git`.
+    url: String,
+    /// The new project's name; the repository's if left out.
+    name: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all(deserialize = "snake_case", serialize = "camelCase"))]
 #[schemars(inline)]
@@ -555,6 +586,10 @@ tools! {
          compiles with XeLaTeX or LuaLaTeX, and the answer's `notes` say so and which of them still need a font \
          named in `main.tex`. Needs Pandoc 3.1.6 or later, which the person using \
          TeXLocal can install from it. A `.tex` file is opened with `open_project` instead.";
+    "clone_project" => CloneProject(CloneProject), Adds + open_world, "Clone a repository",
+        "Makes a project in TeXLocal's library of a Git repository, from GitHub or Overleaf for example, and opens \
+         it. Git signs in as it does for the person in Terminal; TeXLocal asks for no password. Refused when the \
+         repository has no `.tex` file.";
     "project" => Project(OnProject), Reads, "Project",
         "Describes a project: its main file, engine and settings, its files, its word count and its PDF's page \
          count, each against the limit the project sets with what is over, how its last build went, and which \
@@ -738,6 +773,33 @@ tools! {
          project is, in a folder of its own. If that copy doesn't compile, no PDF is written and the answer \
          gives TeX's errors; a change inside a table, an equation or a command's argument is the usual cause. \
          If `latexdiff` isn't installed, the answer gives the fix for `apply_fix` that installs it.";
+    "git_status" => GitStatus(Page), Reads, "Git status",
+        "Says where the project is in Git: its branch and remote, the commits still to push and to pull as of the \
+         last pull, whether a merge is under way, and each file that changed, staged or not. Saves the open \
+         documents first, as every `git_` tool does.";
+    "git_diff" => GitDiff(GitDiff), Reads, "Git diff",
+        "Compares a file line by line with what is staged of it, or with `staged` what is staged with the last \
+         commit.";
+    "git_stage" => GitStage(GitStage), Adds + idempotent, "Stage files",
+        "Stages files for the next commit, or with `unstage` takes them back out of it. Give files, not folders. \
+         Staging a file with conflicts says they are resolved: edit the conflict marks out of it first.";
+    "git_commit" => GitCommit(GitCommit), Adds, "Commit",
+        "Commits what is staged, what the person staged themselves included, in their name: read `git_status` \
+         first. It also concludes a merge once its conflicts are resolved and staged.";
+    "git_discard" => GitDiscard(GitDiscard), Overwrites + idempotent, "Discard changes",
+        "Puts files back as the last commit has them, staged changes too; a file it hasn't goes to the Trash. \
+         History saves a version first, which `restore_version` puts back.";
+    "git_pull" => GitPull(OnProject), Overwrites + open_world, "Pull",
+        "Fetches the branch's new commits from its remote and merges them. History saves a version first. When \
+         both sides changed the same lines the merge stops, and the answer lists the files with conflicts: resolve, \
+         stage and commit them, or go back with `git_abort_merge`.";
+    "git_push" => GitPush(OnProject), Adds + open_world, "Push",
+        "Sends the branch's commits to its remote, where others may see them, never by force. Use it only when the \
+         person asked for it. Refused when the remote has commits to pull first.";
+    "git_abort_merge" => GitAbortMerge(OnProject), Overwrites, "Abort the merge",
+        "Puts the files back as they were before the merge a pull began. History saves a version first.";
+    "git_init" => GitInit(OnProject), Adds + idempotent, "Make a repository",
+        "Makes the project's folder a Git repository, with nothing committed yet.";
 }
 
 /// A refusal to show the agent. Invalid arguments are protocol errors handled before dispatch.
@@ -883,6 +945,14 @@ impl Tools {
             Invocation::OpenProject(a) => self.open_project(&a.project).await?,
             Invocation::NewProject(a) => self.new_project(a).await?,
             Invocation::ImportDocument(a) => self.import_document(&a.path).await?,
+            Invocation::CloneProject(a) => {
+                let made = self
+                    .sessions
+                    .service()
+                    .call("CloneProject", json!(a))
+                    .await?;
+                self.show_project(&str_of(&made["id"]), true).await?
+            }
             Invocation::Project(a) => {
                 let v = call.ask("ProjectSummary", json!({}), a.project).await?;
                 (text::summary(&v), v)
@@ -1210,6 +1280,56 @@ impl Tools {
                 v["version"] = json!(a.version);
                 v["path"] = json!(a.path);
                 (text::changes_pdf(&a.version, &a.path, &v), v)
+            }
+            Invocation::GitStatus(a) => {
+                let v = call.ask("GitStatus", json!({}), a.project).await?;
+                text::git(v, page(a.offset, a.limit))
+            }
+            Invocation::GitDiff(a) => {
+                let staged = a.staged.unwrap_or(false);
+                let input = json!({ "path": a.path, "staged": staged });
+                let v = call.ask("GitDiff", input, a.project).await?;
+                (
+                    text::git_diff(&a.path, staged, &v),
+                    json!({ "path": a.path, "staged": staged, "lines": v }),
+                )
+            }
+            Invocation::GitStage(a) => {
+                let command = match a.unstage {
+                    Some(true) => "GitUnstage",
+                    _ => "GitStage",
+                };
+                let v = call
+                    .ask(command, json!({ "paths": a.paths }), a.project)
+                    .await?;
+                text::git(v, text::Paged::FIRST)
+            }
+            Invocation::GitCommit(a) => {
+                let v = call.ask("GitCommit", json!(a), a.project).await?;
+                (
+                    format!("Committed as {}.", str_of(&v)),
+                    json!({ "commit": v }),
+                )
+            }
+            Invocation::GitDiscard(a) => {
+                let v = call.ask("GitDiscard", json!(a), a.project).await?;
+                text::git(v, text::Paged::FIRST)
+            }
+            Invocation::GitPull(a) => {
+                let v = call.ask("GitPull", json!({}), a.project).await?;
+                text::git(v, text::Paged::FIRST)
+            }
+            Invocation::GitPush(a) => {
+                call.ask("GitPush", json!({}), a.project).await?;
+                (text::PUSHED.into(), json!({}))
+            }
+            Invocation::GitAbortMerge(a) => {
+                let v = call.ask("GitAbortMerge", json!({}), a.project).await?;
+                text::git(v, text::Paged::FIRST)
+            }
+            Invocation::GitInit(a) => {
+                let v = call.ask("GitInit", json!({}), a.project).await?;
+                text::git(v, text::Paged::FIRST)
             }
         };
         let text = match call.note {

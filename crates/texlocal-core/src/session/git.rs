@@ -8,9 +8,10 @@ use serde::Serialize;
 use super::actor::Actor;
 use super::watch::Change;
 use super::{Msg, Pending};
-use crate::CoreError;
 use crate::git::{Git, GitState};
+use crate::paths::RelPath;
 use crate::projects::{History, Reason, Taken};
+use crate::{CoreError, messages};
 
 impl Actor {
     /// Saves the open documents, then answers with what `run` makes of the project's git.
@@ -27,6 +28,45 @@ impl Actor {
             }
             Err(err) => reply.send(Err(err)),
         }
+    }
+
+    /// As `git`, on files an agent may name only where it may change them.
+    pub fn git_on<T, F>(
+        &mut self,
+        paths: Vec<RelPath>,
+        agent: bool,
+        run: impl FnOnce(Git, Vec<RelPath>) -> F,
+        reply: Pending<T>,
+    ) where
+        T: Serialize + 'static,
+        F: Future<Output = Result<T, CoreError>> + Send + 'static,
+    {
+        match self.git_reaches(&paths, agent) {
+            Ok(()) => self.git(|git| run(git, paths), reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    pub fn git_discard(&mut self, paths: Vec<RelPath>, agent: bool, reply: Pending<GitState>) {
+        match self.git_reaches(&paths, agent) {
+            Ok(()) => self.git_changing(
+                Reason::Discard,
+                move |git| async move { git.discard(&paths).await },
+                reply,
+            ),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    /// Refuses an agent a file out of its reach, and a folder, which can hold one.
+    fn git_reaches(&self, paths: &[RelPath], agent: bool) -> Result<(), CoreError> {
+        for path in paths.iter().filter(|_| agent) {
+            if self.agent_path(&path.0)?.is_dir() {
+                let refused = messages::git_names_files(&path.0);
+                return Err(CoreError::bad_request(refused));
+            }
+        }
+        Ok(())
     }
 
     /// As `git`, saving a version for `reason` before `run` changes files.

@@ -9,7 +9,7 @@
       "title": "TeXLocal",
       "version": "0.2.0"
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs."
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, as `clone_project` does a Git repository, but an agent can't close or remove a project. The `git_` tools use the computer's own Git as the person using TeXLocal: commits are in their name, and `git_push` sends them where others may see them, so commit and push only what they asked for. Shell escape is for the person to turn on: if they have, a build can run programs."
   },
   "discover": {
     "resultType": "complete",
@@ -23,7 +23,7 @@
     "capabilities": {
       "tools": {}
     },
-    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, but an agent can't close or remove a project. Shell escape is for the person to turn on: if they have, a build can run programs.",
+    "instructions": "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the project whose folder the agent runs in, or on the only project open; otherwise name one with `project`. TeXLocal may ask its user to let this agent in the first time it works on a project. Besides reading, the tools change the project: their edits go through TeXLocal, so a file open in the editor takes the change as an edit that can be undone, and History saves a version before an agent's edits, which `restore_version` puts back. Hidden files and folders, the build folder and paths through links that lead out of the project are out of reach. Editing the files on disk directly also works, and TeXLocal keeps versions of changes made outside it. Read a file before editing it. `projects` lists every project TeXLocal knows; `open_project`, `new_project` and `import_document` open one in its window, as `clone_project` does a Git repository, but an agent can't close or remove a project. The `git_` tools use the computer's own Git as the person using TeXLocal: commits are in their name, and `git_push` sends them where others may see them, so commit and push only what they asked for. Shell escape is for the person to turn on: if they have, a build can run programs.",
     "ttlMs": 0,
     "cacheScope": "private",
     "_meta": {
@@ -234,6 +234,37 @@
           "readOnlyHint": false,
           "destructiveHint": false,
           "openWorldHint": false
+        }
+      },
+      {
+        "name": "clone_project",
+        "description": "Makes a project in TeXLocal's library of a Git repository, from GitHub or Overleaf for example, and opens it. Git signs in as it does for the person in Terminal; TeXLocal asks for no password. Refused when the repository has no `.tex` file.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "url"
+          ],
+          "type": "object",
+          "properties": {
+            "url": {
+              "description": "The repository's URL, over https or ssh, such as `https://github.com/name/paper.git`.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The new project's name; the repository's if left out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Clone a repository",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": true
         }
       },
       {
@@ -2125,6 +2156,289 @@
           "title": "PDF of what changed",
           "readOnlyHint": false,
           "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_status",
+        "description": "Says where the project is in Git: its branch and remote, the commits still to push and to pull as of the last pull, whether a merge is under way, and each file that changed, staged or not. Saves the open documents first, as every `git_` tool does.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Which of the results to start from, counting from 0.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "limit": {
+              "description": "How many results to give, up to 500; 100 if left out.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "title": "Git status",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_diff",
+        "description": "Compares a file line by line with what is staged of it, or with `staged` what is staged with the last commit.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "path"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The file, relative to the project's folder.",
+              "type": "string"
+            },
+            "staged": {
+              "description": "Compare the last commit with what is staged, rather than what is staged with the file now.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Git diff",
+          "readOnlyHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_stage",
+        "description": "Stages files for the next commit, or with `unstage` takes them back out of it. Give files, not folders. Staging a file with conflicts says they are resolved: edit the conflict marks out of it first.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "description": "The files, as `git_status` lists them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unstage": {
+              "description": "Take them back out of the next commit instead.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Stage files",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_commit",
+        "description": "Commits what is staged, what the person staged themselves included, in their name: read `git_status` first. It also concludes a merge once its conflicts are resolved and staged.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "message"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message": {
+              "description": "The commit's message.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Commit",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_discard",
+        "description": "Puts files back as the last commit has them, staged changes too; a file it hasn't goes to the Trash. History saves a version first, which `restore_version` puts back.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "description": "The files, as `git_status` lists them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "title": "Discard changes",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_pull",
+        "description": "Fetches the branch's new commits from its remote and merges them. History saves a version first. When both sides changed the same lines the merge stops, and the answer lists the files with conflicts: resolve, stage and commit them, or go back with `git_abort_merge`.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Pull",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": true
+        }
+      },
+      {
+        "name": "git_push",
+        "description": "Sends the branch's commits to its remote, where others may see them, never by force. Use it only when the person asked for it. Refused when the remote has commits to pull first.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Push",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "openWorldHint": true
+        }
+      },
+      {
+        "name": "git_abort_merge",
+        "description": "Puts the files back as they were before the merge a pull began. History saves a version first.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Abort the merge",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "git_init",
+        "description": "Makes the project's folder a Git repository, with nothing committed yet.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "project": {
+              "description": "The open project to use, by name or folder. Leave it out for the project the agent runs in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "title": "Make a repository",
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
           "openWorldHint": false
         }
       }

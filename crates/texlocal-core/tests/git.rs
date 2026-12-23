@@ -639,23 +639,38 @@ async fn a_repositorys_own_settings_for_how_git_connects_are_refused_until_taken
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_has_its_own_git() {
-    let rig = open(&[("main.tex", MAIN)]).await;
-    let paths = json!({ "paths": ["main.tex"] });
-    for (command, args) in [
-        ("GitStatus", json!({})),
-        ("GitDiff", json!({ "path": "main.tex", "staged": false })),
-        ("GitStage", paths.clone()),
-        ("GitUnstage", paths.clone()),
-        ("GitDiscard", paths),
-        ("GitCommit", json!({ "message": "Mine" })),
-        ("GitInit", json!({})),
-        ("GitPull", json!({})),
-        ("GitPush", json!({})),
-        ("GitAbortMerge", json!({})),
+async fn an_agent_uses_git_only_on_files_within_its_reach() {
+    let rig = open(&[
+        ("main.tex", MAIN),
+        ("parts/a.tex", "A.\n"),
+        (".env", "SECRET\n"),
+    ])
+    .await;
+    rig.call("GitInit", json!({}));
+    let ask = |command, args| rig.sessions.ask(SESSION, command, args);
+    for (path, message) in [
+        (".env", "not_writable"),
+        (".git/config", "not_writable"),
+        ("parts", "git_names_files"),
     ] {
-        let refused = rig.sessions.ask(SESSION, command, args).await.unwrap_err();
-        assert_eq!(refused.message.id, "git_not_for_agents", "{command}");
+        let paths = json!({ "paths": ["main.tex", path] });
+        for (command, args) in [
+            ("GitDiff", json!({ "path": path, "staged": false })),
+            ("GitStage", paths.clone()),
+            ("GitUnstage", paths.clone()),
+            ("GitDiscard", paths),
+        ] {
+            let refused = ask(command, args).await.unwrap_err();
+            assert_eq!(refused.message.id, message, "{command} {path}");
+        }
     }
-    assert!(!rig.root().join(".git").exists());
+    let state = ask("GitStage", json!({ "paths": ["main.tex", "parts/a.tex"] })).await;
+    assert_eq!(
+        files(&state.unwrap()),
+        [
+            "main.tex added -",
+            "parts/a.tex added -",
+            ".env - untracked"
+        ]
+    );
 }

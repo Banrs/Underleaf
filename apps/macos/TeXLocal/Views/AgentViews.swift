@@ -127,7 +127,7 @@ struct AgentSettings: View {
                 }
                 .disabled(app.agents == nil || saving)
             } footer: {
-                Text("Agents can read, edit and compile open projects. TeXLocal asks before an agent first uses a project and saves a version before edits. Always lets agents launch TeXLocal.")
+                Text("Agents can read, edit and compile open projects, and use their Git. TeXLocal asks before an agent first uses a project and saves a version before edits. Always lets agents launch TeXLocal.")
             }
             Section {
                 AgentCommand(name: "Claude Code", command: "claude mcp add texlocal -- \(AppModel.agentHelperShell)")

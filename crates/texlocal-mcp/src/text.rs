@@ -1203,14 +1203,28 @@ pub(crate) fn saved_version(saved: &Value) -> String {
 const COMPARED_MAX: usize = 1000;
 
 pub(crate) fn compared(id: &str, path: &str, lines: &Value) -> String {
+    let same = format!("{path} is as version {id} has it.");
+    let heading = format!("{path} from version {id} to now");
+    difference(same, &heading, lines)
+}
+
+pub(crate) fn git_diff(path: &str, staged: bool, lines: &Value) -> String {
+    let (same, sides) = match staged {
+        true => (
+            "Nothing is staged of",
+            "from the last commit to what is staged",
+        ),
+        false => ("Nothing is left to stage of", "from what is staged to now"),
+    };
+    difference(format!("{same} {path}."), &format!("{path} {sides}"), lines)
+}
+
+fn difference(same: String, heading: &str, lines: &Value) -> String {
     let lines = items(lines);
-    let same = |line: &&Value| matches!(str(&line["type"]), "same" | "skipped");
-    if lines.iter().all(|line| same(&line)) {
-        return format!("{path} is as version {id} has it.");
+    if (lines.iter()).all(|line| matches!(str(&line["type"]), "same" | "skipped")) {
+        return same;
     }
-    let mut text = format!(
-        "{path} from version {id} to now, with - for lines taken out and + for lines put in:"
-    );
+    let mut text = format!("{heading}, with - for lines taken out and + for lines put in:");
     for line in lines.iter().take(COMPARED_MAX) {
         let value = &line["value"];
         let _ = match str(&line["type"]) {
@@ -1232,6 +1246,72 @@ pub(crate) fn compared(id: &str, path: &str, lines: &Value) -> String {
         );
     }
     text
+}
+
+pub(crate) const PUSHED: &str = "Pushed the branch's commits to its remote.";
+
+/// Where the project is in Git, then a line for each changed file.
+pub(crate) fn git(mut state: Value, page: Paged) -> (String, Value) {
+    if state["repository"] != true {
+        let none = "The project isn't in a Git repository: `git_init` makes it one.";
+        return (none.into(), state);
+    }
+    let mut about = match state["branch"].as_str() {
+        Some(branch) => format!("On the branch {branch}"),
+        None => "No branch is checked out".into(),
+    };
+    if let Some(upstream) = state["upstream"].as_str() {
+        let commits = |key: &str| plural(state[key].as_u64().unwrap_or(0), "commit", "commits");
+        let (ahead, behind) = (commits("ahead"), commits("behind"));
+        let _ = write!(
+            about,
+            ", {ahead} to push to {upstream} and {behind} to pull"
+        );
+    }
+    about.push('.');
+    if let Some(remote) = state["remote"].as_str() {
+        let _ = write!(about, " Its remote is {remote}.");
+    }
+    if let Some(inside) = state["inside"].as_str() {
+        let _ = write!(
+            about,
+            " The repository is the folder {inside}; only the project's files are listed."
+        );
+    }
+    if state["merging"] == true {
+        about.push_str(
+            " A merge is under way: resolve and stage the files with conflicts, then `git_commit`, or go back with \
+             `git_abort_merge`.",
+        );
+    }
+    let heading = |total| match total {
+        0 => format!("{about}\nNo files changed since the last commit."),
+        _ => format!(
+            "{about}\n{}:",
+            plural(total as u64, "file changed", "files changed")
+        ),
+    };
+    let line = |file: &Value| {
+        let from = file["from"]
+            .as_str()
+            .map_or(String::new(), |from| format!(" (from {from})"));
+        let changes = [("staged", "staged"), ("unstaged", "not staged")];
+        let changes: Vec<_> = (changes.iter())
+            .filter_map(|(key, place)| Some(format!("{} {place}", file[key].as_str()?)))
+            .collect();
+        format!("- {}{from}: {}", str(&file["path"]), changes.join(", "))
+    };
+    let (text, mut listed) = paged(
+        page,
+        owned_items(state["files"].take()),
+        "files",
+        heading,
+        line,
+    );
+    for key in ["files", "total", "offset"] {
+        state[key] = listed[key].take();
+    }
+    (text, state)
 }
 
 #[cfg(test)]

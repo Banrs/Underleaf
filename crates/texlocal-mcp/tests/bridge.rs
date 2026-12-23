@@ -49,9 +49,10 @@ fn reload(sessions: &Weak<Sessions>, said: &Value) {
     let Some(sessions) = sessions.upgrade() else {
         return;
     };
+    let session = said["value"]["session"].as_u64().unwrap();
     let reload = &event["value"];
     let path = reload["path"].as_str().unwrap();
-    let Some(doc) = sessions.document(SESSION, path) else {
+    let Some(doc) = sessions.document(session, path) else {
         return;
     };
     for edit in reload["edits"].as_array().unwrap().iter().rev() {
@@ -1095,5 +1096,112 @@ async fn an_agent_sees_a_page_as_an_image() {
     );
     ok(&call(&client, "clean", json!({})).await);
     assert!(!app.root.join("build/main.pdf").exists());
+    client.cancel().await.unwrap();
+}
+
+/// Runs git in `dir` with only the test's config.
+fn git(dir: &Path, config: &Path, args: &[&str]) {
+    let mut command = std::process::Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    let ran = (command.env("GIT_CONFIG_GLOBAL", config))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status();
+    assert!(ran.unwrap().success(), "git {args:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_commits_pushes_clones_and_pulls_through_a_conflict() {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let dir = app._dir.path();
+    let (config, remote) = (dir.join("gitconfig"), dir.join("paper.git"));
+    let who =
+        "[user]\n\tname = Tester\n\temail = tester@example.com\n[init]\n\tdefaultBranch = main\n";
+    std::fs::write(&config, who).unwrap();
+    app.sessions.service().use_git_config(config.clone());
+    git(dir, &config, &["init", "--quiet", "--bare", "paper.git"]);
+    let client = agent(&app.socket, &app.root, true).await;
+    let ask = async |tool: &str, args: Value| ok(&call(&client, tool, args).await);
+    let main = || std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    // Commits `text` as main.tex of a project.
+    let commit = async |project: &str, text: &str| {
+        let file = json!({ "project": project, "path": "main.tex", "text": text });
+        ask("write_file", file).await;
+        let paths = json!({ "project": project, "paths": ["main.tex"] });
+        ask("git_stage", paths).await;
+        let message = json!({ "project": project, "message": "Change it" });
+        ask("git_commit", message).await
+    };
+
+    let none = ask("git_status", json!({})).await;
+    assert!(none.contains("isn't in a Git repository"), "{none}");
+    let made = ask("git_init", json!({})).await;
+    assert_eq!(
+        made,
+        "On the branch main.\n2 files changed:\n- main.tex: untracked not staged\n- refs.bib: untracked not staged"
+    );
+    let staged = ask("git_stage", json!({ "paths": ["main.tex", "refs.bib"] })).await;
+    assert!(staged.contains("- main.tex: added staged"), "{staged}");
+    let back = json!({ "paths": ["refs.bib"], "unstage": true });
+    let unstaged = ask("git_stage", back).await;
+    assert!(unstaged.contains("- refs.bib: untracked"), "{unstaged}");
+    ask("git_stage", json!({ "paths": ["refs.bib"] })).await;
+    let committed = ask("git_commit", json!({ "message": "First" })).await;
+    assert!(committed.starts_with("Committed as "), "{committed}");
+    let url = remote.to_str().unwrap();
+    git(&app.root, &config, &["remote", "add", "origin", url]);
+    ask("git_push", json!({})).await;
+
+    let cloned = ask("clone_project", json!({ "url": url, "name": "Copy" })).await;
+    assert!(cloned.starts_with("Made and opened “Copy”"), "{cloned}");
+    commit("Copy", &MAIN.replace("Intro", "Theirs")).await;
+    ask("git_push", json!({ "project": "Copy" })).await;
+    let pulled = ask("git_pull", json!({})).await;
+    assert!(
+        pulled.starts_with("On the branch main, 0 commits to push to origin/main and 0 commits to pull. Its remote is ")
+            && pulled.ends_with("No files changed since the last commit."),
+        "{pulled}"
+    );
+    assert_eq!(main(), MAIN.replace("Intro", "Theirs"));
+
+    commit("Copy", &MAIN.replace("Intro", "Theirs again")).await;
+    ask("git_push", json!({ "project": "Copy" })).await;
+    commit("P", &MAIN.replace("Intro", "Ours")).await;
+    let behind = refused(&call(&client, "git_push", json!({})).await);
+    assert!(behind.contains("Pull first"), "{behind}");
+    let conflicts = ask("git_pull", json!({})).await;
+    assert!(
+        conflicts.contains("A merge is under way") && conflicts.contains("- main.tex: conflicted"),
+        "{conflicts}"
+    );
+    ask("git_abort_merge", json!({})).await;
+    assert_eq!(main(), MAIN.replace("Intro", "Ours"));
+    ask("git_pull", json!({})).await;
+    commit("P", &MAIN.replace("Intro", "Both")).await;
+    ask("git_push", json!({})).await;
+
+    ask("write_file", json!({ "path": "main.tex", "text": MAIN })).await;
+    let diff = ask("git_diff", json!({ "path": "main.tex" })).await;
+    assert!(
+        diff.contains("- \\section{Both}") && diff.contains("+ \\section{Intro}"),
+        "{diff}"
+    );
+    let staged = json!({ "path": "main.tex", "staged": true });
+    assert_eq!(
+        ask("git_diff", staged).await,
+        "Nothing is staged of main.tex."
+    );
+    let clean = ask("git_discard", json!({ "paths": ["main.tex"] })).await;
+    assert!(
+        clean.ends_with("No files changed since the last commit."),
+        "{clean}"
+    );
+    assert_eq!(main(), MAIN.replace("Intro", "Both"));
     client.cancel().await.unwrap();
 }

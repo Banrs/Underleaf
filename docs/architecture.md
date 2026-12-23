@@ -373,7 +373,7 @@ a comment or in this file is one somebody measured.
 - A nested commit built by hand (`commit_folder`: `write-tree`, `commit-tree`, `update-ref`) where `git commit` on the scratch index would be shorter: `update-ref`'s old value refuses a branch that moved meanwhile; `e9d186fa`.
 - The agent grants held in memory beside the app's settings file: a file that becomes unreadable while the app runs doesn't lock agents out, and no call reads it; `961a955f`.
 - The four connection keys checked through real git in `tests/git.rs` beside the unit test's list: they prove git itself refuses them.
-- `refused_to_agents` beside the `agent` flag each request takes: it refuses what an agent may never ask (Git, a zip's changes, Zotero, shell escape, opening and closing) and the five requests whose agent form has other arguments; `ea719cde`.
+- `refused_to_agents` beside the `agent` flag each request takes: it refuses what an agent may never ask (a zip's changes, Zotero, shell escape, opening and closing) and the five requests whose agent form has other arguments; `ea719cde`.
 
 ## Known gaps, left on purpose
 

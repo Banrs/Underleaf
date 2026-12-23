@@ -1,7 +1,7 @@
 # Agents through MCP
 
 How an agent the user already has (Claude Code, Codex, Claude Desktop) works on a project open in TeXLocal. This is
-roadmap step 1, built: agents read, edit and compile.
+roadmap step 1, built: agents read, edit and compile, and use a project's Git.
 
 The model is Xcode 27's (`xcrun mcpbridge`): the editor that has the project open answers, a small program the agent
 launches carries the conversation to it, the user decides in Settings whether agents may use it, the editor asks
@@ -42,12 +42,12 @@ before an agent first works on a project, and the menu bar shows the agents conn
   (`open -g`, so it stays behind) at the first tool call and waits for it up to 20 seconds. The app reopens the
   projects that were open when it quit, and for 15 seconds after it starts a call waits for one to open.
 - The first time an agent's program works on a project, the project's window asks "Allow “claude” to Use
-  “Thesis”?", and says "“claude” is asking to read, edit and compile this project. History keeps a version before its
-  edits." It offers **Always Allow**, **Allow for 24 Hours** and **Don't Allow**, as Xcode 27 does, and the Dock icon
-  bounces if TeXLocal is behind. The question comes at the first tool call, not on connecting, so a client's startup
-  doesn't wait for it. A connection is asked about one folder at a time, and a refusal holds for the connection.
-  Lasting answers are kept in the app's settings by program and folder, listed in Settings and forgotten there;
-  forgetting one, or its 24 hours ending, applies at the next call.
+  “Thesis”?", and says "“claude” is asking to read, edit and compile this project, and to use its Git, pushes
+  included. History keeps a version before its edits." It offers **Always Allow**, **Allow for 24 Hours** and **Don't
+  Allow**, as Xcode 27 does, and the Dock icon bounces if TeXLocal is behind. The question comes at the first tool call,
+  not on connecting, so a client's startup doesn't wait for it. A connection is asked about one folder at a time, and a
+  refusal holds for the connection. Lasting answers are kept in the app's settings by program and folder, listed in
+  Settings and forgotten there; forgetting one, or its 24 hours ending, applies at the next call.
 - These answers are consent, not security: any process of the same user can claim any program name. The socket's
   user check is the boundary.
 - While an agent is connected the menu bar shows an extra modelled on Xcode 27's: TeXLocal's sigma as a template
@@ -57,7 +57,8 @@ before an agent first works on a project, and the menu bar shows the agents conn
   each agent's `activity` from its calls in flight, and publishes the agents only when it changes. A refused agent
   holds no project. The extra goes when the last agent disconnects.
 - A project that isn't open is refused, naming the open ones. An agent can open and create projects, not close or
-  remove one: `open_project`, `new_project` and `import_document` send the app an `agentOpen` message, and the app
+  remove one: `open_project`, `new_project`, `import_document` and `clone_project` send the app an `agentOpen`
+  message, and the app
   opens the project's window behind the one the person is using, without making TeXLocal active. The first call about
   that project asks, as above. The core refuses `OpenProject` and `CloseProject` from an agent, so only the app opens a
   session.
@@ -65,8 +66,9 @@ before an agent first works on a project, and the menu bar shows the agents conn
   zip, which only the person imports.
   A newer zip's changes are the person's to choose file by file too: the core refuses an agent `CompareZip`, `ZipDiff`
   and `AcceptZip`, and no tool sends them.
-- `projects`, `open_project`, `new_project` and `import_document` don't wait for the question: listing names reads no
-  project, opening one asks at the first call about it, and a new project is a fresh one the person can trash.
+- `projects`, `open_project`, `new_project`, `import_document` and `clone_project` don't wait for the question: listing
+  names reads no project, opening one asks at the first call about it, and a new project is a fresh one the person can
+  trash.
 - Settings also shows the commands that add the helper to Claude Code (`claude mcp add texlocal -- …`) and Codex.
 
 ## Where it lives
@@ -101,6 +103,7 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `open_project` | Opens a project of the library, or a folder or `.tex` file, in its window; never a zip |
 | `new_project` | Makes a project from one of the app's templates, each described in `template`, and opens it |
 | `import_document` | Makes a project of a document Pandoc reads, such as Word's, and opens it, with what was left out |
+| `clone_project` | Makes a project of a Git repository at a URL and opens it |
 | `project` | Main file, settings, files, PDF, last build, open documents, and the words and pages against their limits |
 | `read_file` | A file's numbered lines, 400 at a time, up to 2000 |
 | `compile` | Builds, waits up to `wait_seconds` (50), and gives the issues |
@@ -148,6 +151,15 @@ with `offset` to read on; a file comes 400 lines at a time.
 | `export_docx` | Converts the project to a new Word file through Pandoc, listing what didn't convert |
 | `export_submission` | Writes a copy for a journal to a new zip file, listing what gives an anonymous one away |
 | `changes_pdf` | Writes a new PDF of what changed since a version, marked up by latexdiff |
+| `git_status` | The branch, its remote, the commits to push and pull, a merge under way, and the files changed, staged or not |
+| `git_diff` | A file as staged against now, or as committed against what is staged |
+| `git_stage` | Stages files, or takes them back out with `unstage` |
+| `git_commit` | Commits what is staged, or concludes a merge |
+| `git_discard` | Puts files back as the last commit has them; a new one goes to the Trash |
+| `git_pull` | Fetches and merges the remote's commits, listing any conflicts |
+| `git_push` | Sends the branch's commits to its remote, never by force |
+| `git_abort_merge` | Puts the files back as before the merge |
+| `git_init` | Makes the project's folder a repository |
 
 In `crates/texlocal-mcp/src/tools.rs`, each tool's declaration supplies its description, annotations and input type.
 The same type generates the schema and parses the call. The helper serves the same descriptions from `offline.json`.
@@ -178,6 +190,13 @@ Pandoc 3.1.6 or later; when it is missing or older they say so, and installing i
 marked-up copy as the project is built, with shell escape only if the person turned it on; when latexdiff is missing
 its answer offers the install fix for `apply_fix`.
 
+The `git_` tools are the app's Git (`git.rs`), not a shell: hooks are off, a repository whose own config names a program
+is refused, and a push is never forced. They act as the person: a commit is in their name and takes what they staged
+themselves, and a remote signs in as Git does for them in Terminal. An agent names files, not folders, and only those
+within its reach, so it can't stage, compare or discard a hidden one. A version is saved before `git_discard`,
+`git_pull` and `git_abort_merge`. Git was refused to agents at first, as one with a shell has its own; one without a
+shell, such as Claude Desktop, doesn't.
+
 `settings` takes `word_limit` and `page_limit`; a number sets one and 0 takes it off. `project` then says the words
 and the last build's pages against them ("5240 words, 240 over the limit of 5000"), and `outline` the words. The count
 is of the text a reader sees in the document the main file makes: headings, captions and footnotes count; commands,
@@ -203,13 +222,14 @@ it reads the first two pages' text and the title from the PDF's metadata, with P
 `pdftotext` and `pdfinfo` on Linux, and refuses a file over 200 MB or one that isn't a PDF.
 
 A session's request takes whether an agent asked it: `Sessions::ask` is an agent's only way into a session, and a reply
-made there says so (`Reply::asked_by_agent`), which nothing in the request's JSON can set. The fourteen requests an
-agent shares with the person (`Replace`, `RenameSymbol`, `RestoreVersion`, `AddReference`, `ApplyTidyFix`,
-`ImportReferences`, `SetTagging`, `CommentAsTodo`, `Trash`, `PutBack`, the three exports and `ChangesPdf`) keep the
-agent's rules themselves: the path checks, a new file only, every file changed on disk, and a version before a burst.
-`Search` and `CompareVersion` take it too, to stay inside the project. A request with other arguments for an agent
-has its own name (`WriteText`, `EditText`, `AgentMove`, `AgentCreateFolder`, `AgentApplyFix`, `AgentImportFiles`,
-`AgentLookUp` and the comment requests), and `refused_to_agents` refuses its person's form.
+made there says so (`Reply::asked_by_agent`), which nothing in the request's JSON can set. The eighteen requests an
+agent shares with the person (`GitDiff`, `GitStage`, `GitUnstage`, `GitDiscard`, `Replace`, `RenameSymbol`,
+`RestoreVersion`, `AddReference`, `ApplyTidyFix`, `ImportReferences`, `SetTagging`, `CommentAsTodo`, `Trash`, `PutBack`,
+the three exports and `ChangesPdf`) keep the agent's rules themselves: the path checks, a new file only, every file
+changed on disk, and a version before a burst. `Search` and `CompareVersion` take it too, to stay inside the project. A
+request with other arguments for an agent has its own name (`WriteText`, `EditText`, `AgentMove`, `AgentCreateFolder`,
+`AgentApplyFix`, `AgentImportFiles`, `AgentLookUp` and the comment requests), and `refused_to_agents` refuses its
+person's form.
 
 No tool reaches the person's Zotero library: the person allowed the agent into a project, not into their library, so
 `Sessions::ask` refuses `FindInZotero` and an `AddReference` of a `zotero:` id, in the core.
@@ -259,8 +279,10 @@ All of it builds and runs on Linux, and the Linux CI job runs it with `cargo tes
   citation naming the entry kept. An agent sets a word and a page limit, reads the words against the limit in
   `project` and `outline`, and takes a limit off with 0. `set_tagging` writes the line above `\documentclass`,
   `tagging` then lists a package and a figure by file and line, a second `set_tagging` changes nothing, and turning it
-  off takes the line out. Other tests apply fixes, look up a place, import with a clash, trash and put back, and see a
-  page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is installed).
+  off takes the line out. An agent makes a repository, commits, pushes to a bare one beside it, clones that, pulls
+  through a conflict and back, and discards a change. Other tests apply fixes, look up a place, import with a clash,
+  trash and put back, and see a page as an image (with CoreGraphics on a Mac, with Poppler elsewhere when it is
+  installed).
 - `offline.json` holds what the helper answers for a closed app, and a test fails while it differs from the server's
   own answers (`TEXLOCAL_WRITE_OFFLINE=1` rewrites it). Tool descriptions are prompts, so a change to one shows in
   review.
