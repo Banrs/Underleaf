@@ -1,10 +1,10 @@
 //! The text of each tool's answer, which is what an agent reads. Each tool also gives its answer as structured JSON;
 //! lists long enough to fill an agent's context come a page at a time in both.
 
-use std::fmt::Write;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use texlocal_core::session::SEARCH_MAX;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Paged {
@@ -20,26 +20,18 @@ impl Paged {
 
     /// The page of a list, with a line saying where it is in the whole and how to read on.
     fn take(self, all: Vec<Value>) -> (Vec<Value>, Option<String>) {
-        let total = all.len();
-        let page: Vec<Value> = all.into_iter().skip(self.offset).take(self.limit).collect();
-        let end = self.offset + page.len();
-        let note = if total == 0 {
-            None
-        } else if page.is_empty() {
-            Some(format!(
-                "There are {total}, so nothing is left from offset {}.",
-                self.offset
-            ))
-        } else if self.offset > 0 || end < total {
-            let more = if end < total {
-                format!("; call again with offset {end} for the rest")
-            } else {
-                String::new()
+        let (total, from) = (all.len(), self.offset);
+        let page: Vec<Value> = all.into_iter().skip(from).take(self.limit).collect();
+        let end = from + page.len();
+        let note = if total > 0 && page.is_empty() {
+            let note = format!("There are {total}, so nothing is left from offset {from}.");
+            Some(note)
+        } else if page.len() < total {
+            let more = match end < total {
+                true => format!("; call again with offset {end} for the rest"),
+                false => String::new(),
             };
-            Some(format!(
-                "Showing {}–{end} of {total}{more}.",
-                self.offset + 1
-            ))
+            Some(format!("Showing {}–{end} of {total}{more}.", from + 1))
         } else {
             None
         };
@@ -49,6 +41,10 @@ impl Paged {
 
 fn str(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
+}
+
+fn number(value: &Value) -> usize {
+    value.as_u64().unwrap_or_default() as usize
 }
 
 fn items(value: &Value) -> &[Value] {
@@ -62,31 +58,42 @@ fn owned_items(value: Value) -> Vec<Value> {
     }
 }
 
-/// A page of a list: a heading saying how many there are, a line for each shown, and where the page is in the whole;
-/// in JSON the page is under `key`.
+/// A part of a sentence said only when it holds.
+fn when(holds: bool, part: &str) -> &str {
+    if holds { part } else { "" }
+}
+
+/// A page of a list: a heading saying how many there are, or `none`, a line for each shown, and where the page is in
+/// the whole; in JSON the page is under `key`.
 fn paged(
     page: Paged,
     all: Vec<Value>,
     key: &str,
+    none: impl Into<String>,
     heading: impl FnOnce(usize) -> String,
     line: impl Fn(&Value) -> String,
 ) -> (String, Value) {
     let total = all.len();
     let (shown, note) = page.take(all);
-    let mut text = heading(total);
-    for item in &shown {
-        let _ = write!(text, "\n{}", line(item));
-    }
-    if let Some(note) = note {
-        let _ = write!(text, "\n{note}");
-    }
+    let mut text = match total {
+        0 => vec![none.into()],
+        _ => vec![heading(total)],
+    };
+    text.extend(shown.iter().map(line));
+    text.extend(note);
     let mut result = json!({ "total": total, "offset": page.offset });
     result[key] = Value::Array(shown);
-    (text, result)
+    (text.join("\n"), result)
 }
 
-fn plural(count: u64, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
+/// `1 page`, `2 pages`, `2 matches`.
+fn plural(count: usize, one: &str) -> String {
+    let ending = match count {
+        1 => "",
+        _ if one.ends_with(['h', 'x']) => "es",
+        _ => "s",
+    };
+    format!("{count} {one}{ending}")
 }
 
 fn at(value: &Value) -> String {
@@ -98,8 +105,8 @@ fn at(value: &Value) -> String {
 }
 
 /// A count beside the limit set for it: `7 words, 2 over the limit of 5`.
-fn against(count: u64, one: &str, many: &str, limit: &Value) -> String {
-    let counted = plural(count, one, many);
+fn against(count: &Value, one: &str, limit: &Value) -> String {
+    let counted = plural(number(count), one);
     match (limit["limit"].as_u64(), limit["over"].as_u64()) {
         (Some(limit), Some(0)) => format!("{counted}, within the limit of {limit}"),
         (Some(limit), Some(over)) => format!("{counted}, {over} over the limit of {limit}"),
@@ -116,12 +123,12 @@ fn engine(value: &Value) -> &str {
 }
 
 fn build(build: &Value) -> String {
-    let pages = match build["pages"].as_u64() {
-        Some(pages) => {
-            let pages = against(pages, "page", "pages", &build["pageLimit"]);
+    let pages = match &build["pages"] {
+        Value::Null => String::new(),
+        pages => {
+            let pages = against(pages, "page", &build["pageLimit"]);
             format!(" The PDF has {pages}.")
         }
-        None => String::new(),
     };
     if build["compiling"] == true {
         return format!("Compiling now.{pages}");
@@ -137,29 +144,22 @@ fn build(build: &Value) -> String {
     } else {
         "failed"
     };
-    let seconds = last["durationMs"].as_u64().unwrap_or_default() as f64 / 1000.0;
-    let count = |key| last[key].as_u64().unwrap_or_default();
-    let outdated = if build["outdated"] == true {
-        " The sources have changed since it began."
-    } else {
-        ""
-    };
+    let outdated = build["outdated"] == true;
     format!(
-        "The last build {how} after {seconds:.1} s, with {}, {} and {}.{outdated}{pages}",
-        plural(count("errors"), "error", "errors"),
-        plural(count("warnings"), "warning", "warnings"),
-        plural(count("badBoxes"), "bad box", "bad boxes"),
+        "The last build {how} after {:.1} s, with {}, {} and {}.{}{pages}",
+        number(&last["durationMs"]) as f64 / 1000.0,
+        plural(number(&last["errors"]), "error"),
+        plural(number(&last["warnings"]), "warning"),
+        plural(number(&last["badBoxes"]), "bad box"),
+        when(outdated, " The sources have changed since it began."),
     )
 }
 
 fn settings(settings: &Value) -> String {
-    let yes_no = |value: &Value| if value == true { "on" } else { "off" };
-    let limit = |key: &str, one, many| Some(plural(settings[key].as_u64()?, one, many));
-    let limits = [
-        limit("wordLimit", "word", "words"),
-        limit("pageLimit", "page", "pages"),
-    ];
-    let limits = match and(limits.into_iter().flatten()).as_str() {
+    let yes_no = |key: &str| if settings[key] == true { "on" } else { "off" };
+    let limits = [("wordLimit", "word"), ("pageLimit", "page")];
+    let limits = (limits.into_iter()).filter(|(key, _)| !settings[key].is_null());
+    let limits = match and(limits.map(|(key, one)| plural(number(&settings[key]), one))).as_str() {
         "" => String::new(),
         limits => format!(" Limited to {limits}."),
     };
@@ -167,8 +167,8 @@ fn settings(settings: &Value) -> String {
         "Main file {}, built with {}; shell escape {}; stopping at the first error {}.{limits}",
         str(&settings["mainFile"]),
         engine(&settings["engine"]),
-        yes_no(&settings["shellEscape"]),
-        yes_no(&settings["stopOnFirstError"]),
+        yes_no("shellEscape"),
+        yes_no("stopOnFirstError"),
     )
 }
 
@@ -177,77 +177,61 @@ pub(crate) fn settings_changed(now: &Value) -> String {
 }
 
 pub(crate) fn summary(summary: &Value) -> String {
-    let mut text = format!("“{}” at {}\n", str(&summary["name"]), str(&summary["root"]));
-    let _ = writeln!(text, "{}", settings(&summary["settings"]));
-    if let Some(words) = summary["words"].as_u64() {
-        let words = against(words, "word", "words", &summary["wordLimit"]);
-        let _ = writeln!(text, "{words}.");
+    let (name, root) = (str(&summary["name"]), str(&summary["root"]));
+    let mut text = vec![
+        format!("“{name}” at {root}"),
+        settings(&summary["settings"]),
+    ];
+    if !summary["words"].is_null() {
+        let words = against(&summary["words"], "word", &summary["wordLimit"]);
+        text.push(format!("{words}."));
     }
-    match summary["pdf"].as_str() {
-        Some(pdf) => _ = writeln!(text, "PDF: {pdf}"),
-        None => text.push_str("No PDF yet.\n"),
+    text.push(match summary["pdf"].as_str() {
+        Some(pdf) => format!("PDF: {pdf}"),
+        None => "No PDF yet.".into(),
+    });
+    text.push(build(&summary["build"]));
+    let open = items(&summary["documents"]).iter().map(|doc| {
+        let unsaved = when(doc["unsaved"] == true, " (edits not yet saved)");
+        format!("{}{unsaved}", str(&doc["path"]))
+    });
+    let open: Vec<String> = open.collect();
+    if !open.is_empty() {
+        text.push(format!("Open in the editor: {}.", open.join(", ")));
     }
-    let _ = writeln!(text, "{}", build(&summary["build"]));
-    let documents = items(&summary["documents"]);
-    if !documents.is_empty() {
-        let open: Vec<String> = (documents.iter())
-            .map(|doc| match doc["unsaved"] == true {
-                true => format!("{} (edits not yet saved)", str(&doc["path"])),
-                false => str(&doc["path"]).to_owned(),
-            })
-            .collect();
-        let _ = writeln!(text, "Open in the editor: {}.", open.join(", "));
-    }
-    if let Some(shown) = summary["shown"].as_object() {
-        let line = shown.get("line").and_then(Value::as_u64);
-        let line = line
-            .map(|line| format!(", with the caret on line {line}"))
-            .unwrap_or_default();
-        let _ = writeln!(text, "Shown: {}{line}.", str(&shown["path"]));
+    let shown = &summary["shown"];
+    if shown.is_object() {
+        let line = shown["line"].as_u64();
+        let line = line.map(|line| format!(", with the caret on line {line}"));
+        let line = line.unwrap_or_default();
+        text.push(format!("Shown: {}{line}.", str(&shown["path"])));
     }
     let files = items(&summary["files"]);
-    let listed: Vec<&str> = files.iter().take(300).map(str).collect();
-    let _ = write!(
-        text,
-        "{}: {}",
-        plural(files.len() as u64, "file", "files"),
-        listed.join(", ")
-    );
-    if files.len() > listed.len() {
-        let _ = write!(text, ", and {} more", files.len() - listed.len());
-    }
-    text
+    let listed = limited(files, 300, |file| str(file).to_owned(), "and ");
+    let files = plural(files.len(), "file");
+    text.push(format!("{files}: {}", listed.join(", ")));
+    text.join("\n")
 }
 
 pub(crate) fn file(read: &Value) -> String {
     let path = str(&read["path"]);
-    let lines = read["lines"].as_u64().unwrap_or_default();
-    let (from, to) = (
-        read["from"].as_u64().unwrap_or(1),
-        read["to"].as_u64().unwrap_or_default(),
-    );
-    let unsaved = if read["unsaved"] == true {
-        ", with edits not yet saved"
-    } else {
-        ""
-    };
+    let (lines, to) = (number(&read["lines"]), number(&read["to"]));
+    let from = read["from"].as_u64().unwrap_or(1);
+    let unsaved = when(read["unsaved"] == true, ", with edits not yet saved");
     if lines == 0 {
         return format!("{path} is empty{unsaved}.");
     }
-    let mut text = format!("{path}, lines {from}–{to} of {lines}{unsaved}:");
+    let mut text = vec![format!("{path}, lines {from}–{to} of {lines}{unsaved}:")];
     let width = to.to_string().len();
-    for (number, line) in (from..).zip(str(&read["text"]).lines()) {
-        let _ = write!(text, "\n{number:>width$}\t{line}");
-    }
+    let numbered = (from..).zip(str(&read["text"]).lines());
+    text.extend(numbered.map(|(number, line)| format!("{number:>width$}\t{line}")));
     if to < lines {
-        let _ = write!(
-            text,
-            "\nLines {}–{lines} follow: read on from line {}.",
-            to + 1,
-            to + 1
-        );
+        let next = to + 1;
+        text.push(format!(
+            "Lines {next}–{lines} follow: read on from line {next}."
+        ));
     }
-    text
+    text.join("\n")
 }
 
 fn fix_hint(fix: &Value, title: &Value, for_agents: bool) -> String {
@@ -264,31 +248,21 @@ fn issue(issue: &Value) -> String {
         "badBox" => "bad box",
         _ => "warning",
     };
-    let from = if issue["from"] == "check" {
-        " (TeXLocal's check)"
-    } else {
-        ""
-    };
+    let from = when(issue["from"] == "check", " (TeXLocal's check)");
     let fix = &issue["fix"];
     let fix = fix_hint(fix, &fix["title"], fix["forAgents"] == true);
-    format!(
-        "{}: {kind}{from}: {}{fix}",
-        at(issue),
-        str(&issue["message"])
-    )
+    let message = str(&issue["message"]);
+    format!("{}: {kind}{from}: {message}{fix}", at(issue))
 }
 
 pub(crate) fn issues(mut list: Value, page: Paged) -> (String, Value) {
     let build = build(&list["build"]);
-    let heading = |total| match total {
-        0 => format!("{build}\nNo problems."),
-        _ => format!("{build}\n{}:", plural(total as u64, "problem", "problems")),
-    };
     let (text, mut value) = paged(
         page,
         owned_items(list["issues"].take()),
         "issues",
-        heading,
+        format!("{build}\nNo problems."),
+        |total| format!("{build}\n{}:", plural(total, "problem")),
         issue,
     );
     value["build"] = list["build"].take();
@@ -320,90 +294,80 @@ pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value)
     let hits = owned_items(groups)
         .into_iter()
         .flat_map(|mut group| owned_items(group["hits"].take()));
+    let none = format!("Nothing matches “{query}”.");
     let heading = |total| match total {
-        0 => format!("Nothing matches “{query}”."),
-        texlocal_core::session::SEARCH_MAX.. => {
-            format!(
-                "The first {total} matches for “{query}”; a search stops there, so narrow it for the rest:"
-            )
-        }
-        _ => format!(
-            "{} for “{query}”:",
-            plural(total as u64, "match", "matches")
+        SEARCH_MAX.. => format!(
+            "The first {total} matches for “{query}”; a search stops there, so narrow it for the rest:"
         ),
+        _ => format!("{} for “{query}”:", plural(total, "match")),
     };
     let line = |hit: &Value| {
-        let line = format!(
-            "{}{}{}",
-            str(&hit["before"]),
-            str(&hit["match"]),
-            str(&hit["after"])
-        );
-        let column = hit["column"].as_u64().unwrap_or_default() + 1;
-        format!("{}:{column}: {}", at(hit), line.trim())
+        let line = ["before", "match", "after"].map(|part| str(&hit[part]));
+        let column = number(&hit["column"]) + 1;
+        format!("{}:{column}: {}", at(hit), line.concat().trim())
     };
-    paged(page, hits.collect(), "matches", heading, line)
+    paged(page, hits.collect(), "matches", none, heading, line)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Label,
     Citation,
 }
 
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Label => "label",
+            Self::Citation => "citation key",
+        }
+    }
+}
+
 pub(crate) fn indexed(kind: Kind, list: Value, page: Paged) -> (String, Value) {
-    let (one, many, used, key) = match kind {
-        Kind::Label => ("label", "labels", "referred to", "labels"),
-        Kind::Citation => ("citation key", "citation keys", "cited", "keys"),
+    let (used, key) = match kind {
+        Kind::Label => ("referred to", "labels"),
+        Kind::Citation => ("cited", "keys"),
     };
-    let heading = |total| match total {
-        0 => format!("No {many}."),
-        _ => format!("{}:", plural(total as u64, one, many)),
-    };
+    let none = format!("No {}s.", kind.name());
+    let heading = |total| format!("{}:", plural(total, kind.name()));
     let line = |entry: &Value| {
-        let detail = entry["detail"]
-            .as_str()
-            .map(|d| format!(" ({d})"))
-            .unwrap_or_default();
-        let defined: Vec<String> = items(&entry["defined"]).iter().map(at).collect();
+        let detail = entry["detail"].as_str().map(|d| format!(" ({d})"));
+        let detail = detail.unwrap_or_default();
+        let places = |key: &str| items(&entry[key]).iter().map(at).collect::<Vec<_>>();
+        let (defined, uses) = (places("defined"), places("used"));
         let defined = match defined.as_slice() {
             [] => "never defined".to_owned(),
             [one] => format!("defined at {one}"),
             _ => format!("defined {} times, at {}", defined.len(), defined.join(", ")),
         };
-        let uses: Vec<String> = items(&entry["used"]).iter().map(at).collect();
         let uses = match uses.as_slice() {
             [] => format!("never {used}"),
             _ => format!("{used} at {}", uses.join(", ")),
         };
         format!("{}{detail}: {defined}; {uses}", str(&entry["name"]))
     };
-    paged(page, owned_items(list), key, heading, line)
+    paged(page, owned_items(list), key, none, heading, line)
 }
 
 /// The comment threads of the project's files, each with where it is, what it is about, and its entries under it.
 pub(crate) fn comments(files: Value, page: Paged) -> (String, Value) {
     let threads = owned_items(files).into_iter().flat_map(|mut file| {
         let name = file["file"].take();
-        owned_items(file["threads"].take())
-            .into_iter()
-            .map(move |mut thread| {
-                thread["file"] = name.clone();
-                thread
-            })
+        let threads = owned_items(file["threads"].take()).into_iter();
+        threads.map(move |mut thread| {
+            thread["file"] = name.clone();
+            thread
+        })
     });
-    let heading = |total| match total {
-        0 => "No comments.".to_owned(),
-        _ => format!(
-            "{}:",
-            plural(total as u64, "comment thread", "comment threads")
-        ),
-    };
+    let heading = |total| format!("{}:", plural(total, "comment thread"));
     let line = |thread: &Value| {
-        let anchor = thread["anchor"].as_u64().unwrap_or_default();
-        let mut text = match str(&thread["about"]) {
-            "" => format!("{}, about line {anchor}", at(thread)),
-            about => format!("{}, about line {anchor}: {about}", at(thread)),
+        let about = match str(&thread["about"]) {
+            "" => String::new(),
+            about => format!(": {about}"),
         };
+        let anchor = number(&thread["anchor"]);
+        let mut text = format!("{}, about line {anchor}{about}", at(thread));
         for entry in items(&thread["entries"]) {
             let kind = str(&entry["kind"]).to_uppercase();
             let by = match (entry["author"].as_str(), entry["date"].as_str()) {
@@ -411,63 +375,44 @@ pub(crate) fn comments(files: Value, page: Paged) -> (String, Value) {
                 (None, Some(date)) => format!(" {date}"),
                 _ => String::new(),
             };
-            let _ = write!(text, "\n  {kind}{by}: {}", str(&entry["text"]));
+            text += &format!("\n  {kind}{by}: {}", str(&entry["text"]));
         }
         text
     };
-    paged(page, threads.collect(), "threads", heading, line)
+    let all = threads.collect();
+    paged(page, all, "threads", "No comments.", heading, line)
 }
 
 pub(crate) fn outline(outline: &Value) -> String {
     let headings = items(&outline["headings"]);
-    let words = outline["words"].as_u64().unwrap_or_default();
-    let mut text = format!(
-        "{}.",
-        against(words, "word", "words", &outline["wordLimit"])
-    );
-    if headings.is_empty() {
-        text.push_str(" No headings.");
-    }
-    let top = (headings.iter())
-        .filter_map(|h| h["depth"].as_u64())
-        .min()
-        .unwrap_or(0);
-    for heading in headings {
-        let depth = heading["depth"].as_u64().unwrap_or(top).saturating_sub(top) as usize;
-        let _ = write!(
-            text,
-            "\n{}{} ({}, {})",
-            "  ".repeat(depth),
-            str(&heading["title"]),
-            str(&heading["level"]),
-            at(heading)
-        );
-    }
-    text
+    let words = against(&outline["words"], "word", &outline["wordLimit"]);
+    let none = when(headings.is_empty(), " No headings.");
+    let mut text = vec![format!("{words}.{none}")];
+    let depths = headings.iter().filter_map(|h| h["depth"].as_u64());
+    let top = depths.min().unwrap_or(0);
+    text.extend(headings.iter().map(|heading| {
+        let depth = heading["depth"].as_u64().unwrap_or(top) - top;
+        let indent = "  ".repeat(depth as usize);
+        let (title, level) = (str(&heading["title"]), str(&heading["level"]));
+        format!("{indent}{title} ({level}, {})", at(heading))
+    }));
+    text.join("\n")
 }
 
 fn place(found: &Value) -> String {
+    let side = |key: &str| found[key].as_f64();
     // SyncTeX places a box by the left end of its baseline, which is its bottom edge here.
-    let page = found["page"].as_f64().unwrap_or_default();
-    let mut text = format!("page {page}");
-    let (x, bottom) = (found["h"].as_f64(), found["v"].as_f64());
-    match (x, bottom, found["width"].as_f64(), found["height"].as_f64()) {
-        (Some(x), Some(bottom), Some(width), Some(height)) => {
-            let top = bottom - height;
-            let _ = write!(
-                text,
-                " in a box {width:.1} wide and {height:.1} high, its top-left corner at x {x:.1}, y {top:.1}"
-            );
-        }
+    let on = match (side("h"), side("v"), side("width"), side("height")) {
+        (Some(x), Some(bottom), Some(width), Some(height)) => format!(
+            " in a box {width:.1} wide and {height:.1} high, its top-left corner at x {x:.1}, y {:.1}",
+            bottom - height
+        ),
         (Some(x), Some(bottom), ..) => {
-            _ = write!(
-                text,
-                " on a line whose baseline starts at x {x:.1}, y {bottom:.1}"
-            )
+            format!(" on a line whose baseline starts at x {x:.1}, y {bottom:.1}")
         }
-        _ => {}
-    }
-    text
+        _ => String::new(),
+    };
+    format!("page {}{on}", side("page").unwrap_or_default())
 }
 
 pub(crate) fn pdf_location(file: &str, line: u32, found: &Value) -> String {
@@ -475,41 +420,35 @@ pub(crate) fn pdf_location(file: &str, line: u32, found: &Value) -> String {
         "{file} line {line} is typeset on {}, in points from the page's top-left corner.",
         place(found)
     );
-    let all = items(&found["matches"]);
+    let all: Vec<String> = items(&found["matches"]).iter().map(place).collect();
     if all.len() > 1 {
-        let all: Vec<String> = all.iter().map(place).collect();
-        let _ = write!(text, "\nEvery place it is typeset: {}.", all.join("; "));
+        text += &format!("\nEvery place it is typeset: {}.", all.join("; "));
     }
     text
 }
 
 pub(crate) fn source_location(found: &Value) -> String {
     let column = found["column"].as_u64();
-    let column = column
-        .map(|column| format!(", column {}", column + 1))
-        .unwrap_or_default();
+    let column = column.map(|column| format!(", column {}", column + 1));
     format!(
-        "It is typeset from {} line {}{column}.",
+        "It is typeset from {} line {}{}.",
         str(&found["file"]),
-        found["line"]
+        found["line"],
+        column.unwrap_or_default()
     )
 }
 
 pub(crate) fn page_lines(page: u32, spans: &Value) -> String {
-    let spans: Vec<String> = (items(spans).iter())
-        .map(|span| match (span["from"].as_u64(), span["to"].as_u64()) {
-            (Some(from), Some(to)) if from == to => format!("{} line {from}", str(&span["file"])),
-            (from, to) => format!(
-                "{} lines {}–{}",
-                str(&span["file"]),
-                from.unwrap_or_default(),
-                to.unwrap_or_default()
-            ),
-        })
-        .collect();
-    match spans.as_slice() {
-        [] => format!("Nothing from the project's files is typeset on page {page}."),
-        _ => format!("Page {page} is typeset from {}.", spans.join(", ")),
+    let spans = items(spans).iter().map(|span| {
+        let file = str(&span["file"]);
+        match (number(&span["from"]), number(&span["to"])) {
+            (from, to) if from == to => format!("{file} line {from}"),
+            (from, to) => format!("{file} lines {from}–{to}"),
+        }
+    });
+    match spans.collect::<Vec<_>>().join(", ").as_str() {
+        "" => format!("Nothing from the project's files is typeset on page {page}."),
+        spans => format!("Page {page} is typeset from {spans}."),
     }
 }
 
@@ -543,26 +482,20 @@ fn and(items: impl Iterator<Item = impl AsRef<str>>) -> String {
     let mut items = items.enumerate().peekable();
     while let Some((i, item)) = items.next() {
         if i > 0 {
-            let separator = if items.peek().is_some() {
-                ", "
-            } else {
-                " and "
-            };
-            text.push_str(separator);
+            text += items.peek().map_or(" and ", |_| ", ");
         }
-        text.push_str(item.as_ref());
+        text += item.as_ref();
     }
     text
 }
 
 /// The files a change wrote, each with how many places changed in it when they were counted.
 fn files_written(written: &[Value]) -> String {
-    and(written
-        .iter()
-        .map(|w| match w["count"].as_u64().unwrap_or_default() {
-            0 => str(&w["file"]).to_owned(),
-            count => format!("{} ({})", str(&w["file"]), plural(count, "place", "places")),
-        }))
+    let written = written.iter().map(|w| match number(&w["count"]) {
+        0 => str(&w["file"]).to_owned(),
+        count => format!("{} ({})", str(&w["file"]), plural(count, "place")),
+    });
+    and(written)
 }
 
 fn file_names(written: &[Value]) -> String {
@@ -571,35 +504,31 @@ fn file_names(written: &[Value]) -> String {
 
 pub(crate) fn changed(what: &Change, change: &Value) -> String {
     let written = items(&change["written"]);
-    let places: u64 = written.iter().filter_map(|w| w["count"].as_u64()).sum();
+    let places: usize = written.iter().map(|w| number(&w["count"])).sum();
     let first = written.first().map(|w| str(&w["file"])).unwrap_or_default();
+    let files = files_written(written);
     let done = match what {
         Change::Write => format!("Wrote {first}."),
-        Change::Edit => format!("Replaced {} in {first}.", plural(places, "place", "places")),
+        Change::Edit => format!("Replaced {} in {first}.", plural(places, "place")),
         Change::Rename(kind, from, to) => {
-            let kind = match kind {
-                Kind::Label => "label",
-                Kind::Citation => "citation key",
-            };
-            format!(
-                "Renamed the {kind} “{from}” to “{to}” in {}.",
-                files_written(written)
-            )
+            let kind = kind.name();
+            format!("Renamed the {kind} “{from}” to “{to}” in {files}.")
         }
-        Change::Merge(remove, keep) => format!(
-            "Took out “{remove}” and cited “{keep}” in its place, in {}.",
-            files_written(written)
-        ),
+        Change::Merge(remove, keep) => {
+            format!("Took out “{remove}” and cited “{keep}” in its place, in {files}.")
+        }
         Change::Replace(query, _) if written.is_empty() => {
             return format!("Nothing matches “{query}”, so nothing changed.");
         }
-        Change::Replace(query, replacement) => format!(
-            "Replaced {} of “{query}” with “{replacement}”, in {}.",
-            plural(places, "match", "matches"),
-            files_written(written)
-        ),
+        Change::Replace(query, replacement) => {
+            let places = plural(places, "match");
+            format!("Replaced {places} of “{query}” with “{replacement}”, in {files}.")
+        }
         Change::Restore(id) if written.is_empty() => {
             return format!("The files are already as version {id} has them, so nothing changed.");
+        }
+        Change::Restore(id) => {
+            format!("Put back {} as version {id} has them.", file_names(written))
         }
         Change::Tagging(on) if written.is_empty() => {
             let now = if *on { "on" } else { "off" };
@@ -618,17 +547,15 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
             format!("Resolved the comment at {path}:{line}, taking its lines out.")
         }
         Change::Noted(path, line) => {
-            let package = match (change["addedTo"].as_str(), &change["needsPackage"]) {
-                (Some(file), _) => format!(" and added \\usepackage{{todonotes}} to {file}"),
-                (None, Value::Bool(true)) => {
-                    ". No file of the document has a preamble, so \\usepackage{todonotes} is still to add".into()
-                }
-                _ => String::new(),
+            let package = match change["addedTo"].as_str() {
+                Some(file) => format!(" and added \\usepackage{{todonotes}} to {file}"),
+                None => when(
+                    change["needsPackage"] == true,
+                    ". No file of the document has a preamble, so \\usepackage{todonotes} is still to add",
+                )
+                .into(),
             };
             format!("Turned the comment at {path}:{line} into todonotes notes{package}.")
-        }
-        Change::Restore(id) => {
-            format!("Put back {} as version {id} has them.", file_names(written))
         }
     };
     format!("{done}\n{}", before(change))
@@ -646,125 +573,118 @@ fn before(change: &Value) -> String {
 
 pub(crate) fn reference(added: &Value) -> String {
     let (key, file) = (str(&added["key"]), str(&added["file"]));
+    let cite = format!("“{key}”: cite it with \\cite{{{key}}}.");
     match &added["edits"] {
-        Value::Null => {
-            format!("{file} has this reference already, as “{key}”: cite it with \\cite{{{key}}}.")
-        }
-        edits => format!(
-            "Added it to {file} as “{key}”: cite it with \\cite{{{key}}}.\n{}",
-            before(edits)
-        ),
+        Value::Null => format!("{file} has this reference already, as {cite}"),
+        edits => format!("Added it to {file} as {cite}\n{}", before(edits)),
     }
+}
+
+/// A finding and where it is.
+fn finding(found: &Value) -> String {
+    format!("{}: {}", at(found), str(&found["message"]["text"]))
 }
 
 /// What tidying the bibliography would change, one finding a line with its fix.
 pub(crate) fn tidied(findings: Value, page: Paged) -> (String, Value) {
-    let heading = |total| match total {
-        0 => "The bibliography has nothing to tidy.".to_owned(),
-        _ => format!(
+    let none = "The bibliography has nothing to tidy.";
+    let heading = |total| {
+        format!(
             "{} in the bibliography. Nothing changes until a fix is passed to `apply_bibliography_fix`:",
-            plural(total as u64, "finding", "findings")
-        ),
+            plural(total, "finding")
+        )
     };
-    let line = |finding: &Value| {
-        let message = format!("{}: {}", at(finding), str(&finding["message"]["text"]));
-        let fix = &finding["fix"];
-        let value = &fix["value"];
+    let line = |found: &Value| {
+        let message = finding(found);
+        let fix = &found["fix"];
+        let value = |key: &str| str(&fix["value"][key]);
         let does = match str(&fix["type"]) {
             "merge" => format!(
                 "takes out “{}” and cites “{}” in its place",
-                str(&value["remove"]),
-                str(&value["keep"])
+                value("remove"),
+                value("keep")
             ),
-            "rename" => format!("renames it “{}”", str(&value["to"])),
+            "rename" => format!("renames it “{}”", value("to")),
             _ => return message,
         };
         format!("{message} Fix {fix}: {does}.")
     };
-    paged(page, owned_items(findings), "findings", heading, line)
+    let all = owned_items(findings);
+    paged(page, all, "findings", none, heading, line)
 }
 
 /// Whether the main file asks for a tagged PDF, and what tagging doesn't cover in the project.
 pub(crate) fn tagging(report: &Value) -> String {
-    let mut text = match str(&report["tagging"]) {
+    let asked = match str(&report["tagging"]) {
         "on" => "Tagging is on: the main file asks LaTeX to tag the PDF.",
         "ownKeys" => {
             "The main file sets tagging with its own testphase or tagging-setup keys, which TeXLocal leaves as \
              they are."
         }
         _ => "Tagging is off: `set_tagging` turns it on in the main file.",
-    }
-    .to_owned();
-    for problem in items(&report["problems"]) {
-        let _ = write!(text, "\n{}", str(&problem["text"]));
-    }
+    };
+    let mut text = vec![asked.to_owned()];
+    let problems = items(&report["problems"]).iter();
+    text.extend(problems.map(|problem| str(&problem["text"]).to_owned()));
     let read = str(&report["listRead"]);
     let packages = items(&report["packages"]);
-    let _ = match packages.len() as u64 {
-        0 => write!(
-            text,
-            "\nNo package the document loads is in TeXLocal’s copy of the LaTeX Project’s tagging-status list, \
+    text.push(match packages.len() {
+        0 => format!(
+            "No package the document loads is in TeXLocal’s copy of the LaTeX Project’s tagging-status list, \
              read on {read}."
         ),
-        count => write!(
-            text,
-            "\n{} the document loads {} work with tagging, by TeXLocal’s copy of the LaTeX Project’s \
+        count => format!(
+            "{} the document loads {} work with tagging, by TeXLocal’s copy of the LaTeX Project’s \
              tagging-status list, read on {read}:",
-            plural(count, "package", "packages"),
+            plural(count, "package"),
             if count == 1 { "doesn’t" } else { "don’t" },
         ),
-    };
-    for package in packages {
+    });
+    text.extend(packages.iter().map(|package| {
         let status = match str(&package["status"]) {
             "noSupport" => "not supported, and not expected to be",
             _ => "not compatible yet; an update is expected",
         };
-        let _ = write!(
-            text,
-            "\n  {} ({}): {status}",
-            str(&package["name"]),
-            at(package)
-        );
-    }
+        format!("  {} ({}): {status}", str(&package["name"]), at(package))
+    }));
     if let Some(through) = report["listThrough"].as_str() {
-        let _ = write!(
-            text,
-            "\nThe copy holds the list’s packages in name order only as far as “{through}”: a package named after \
+        text.push(format!(
+            "The copy holds the list’s packages in name order only as far as “{through}”: a package named after \
              that isn’t checked here. The whole list is at https://latex3.github.io/tagging-project/tagging-status/."
-        );
+        ));
     }
     let figures = items(&report["figures"]);
-    let _ = match figures.len() as u64 {
-        0 => write!(
-            text,
-            "\nEvery graphic has alternative text or is marked as decoration."
+    text.push(match figures.len() {
+        0 => "Every graphic has alternative text or is marked as decoration.".into(),
+        count => format!(
+            "{} {} no alternative text. Give each `alt={{…}}` in its options, or `artifact` if it is decoration:",
+            plural(count, "graphic"),
+            if count == 1 { "has" } else { "have" },
         ),
-        count => write!(
-            text,
-            "\n{} no alternative text. Give each `alt={{…}}` in its options, or `artifact` if it is decoration:",
-            match count {
-                1 => "1 graphic has".to_owned(),
-                count => format!("{count} graphics have"),
-            }
-        ),
-    };
-    for figure in figures {
+    });
+    text.extend(figures.iter().map(|figure| {
         let kind = match str(&figure["kind"]) {
             "tikz" => "a TikZ picture",
             "picture" => "a picture environment",
             _ => "\\includegraphics",
         };
-        let _ = write!(text, "\n  {}: {kind}", at(figure));
-    }
-    text
+        format!("  {}: {kind}", at(figure))
+    }));
+    text.join("\n")
 }
 
 /// The most names shown from a long list. The structured answer still includes them all.
 const FILES_NAMED: usize = 10;
 
-fn limited(items: &[Value], show: impl Fn(&Value) -> String) -> impl Iterator<Item = String> {
-    let more = (items.len() > FILES_NAMED).then(|| format!("{} more", items.len() - FILES_NAMED));
-    items.iter().take(FILES_NAMED).map(show).chain(more)
+/// The first `most` of a list, then how many more there are, after `and`.
+fn limited(
+    items: &[Value],
+    most: usize,
+    show: impl Fn(&Value) -> String,
+    and: &str,
+) -> Vec<String> {
+    let more = (items.len() > most).then(|| format!("{and}{} more", items.len() - most));
+    items.iter().take(most).map(show).chain(more).collect()
 }
 
 /// What importing a library added, under which keys, and what it left out as there already.
@@ -772,31 +692,26 @@ pub(crate) fn references_imported(path: &str, imported: &Value) -> String {
     let file = str(&imported["file"]);
     let listed = |key: &str, line: &dyn Fn(&Value) -> String| {
         let all = items(&imported[key]);
-        (all.len() as u64, and(limited(all, line)))
+        let shown = limited(all, FILES_NAMED, line, "");
+        (all.len(), and(shown.iter()))
     };
     let mut text = match listed("added", &|key| str(key).to_owned()) {
         (0, _) => format!("Added nothing from {path}."),
         (added, keys) => format!(
             "Added {} to {file}, to cite by these keys: {keys}.",
-            plural(added, "reference", "references")
+            plural(added, "reference")
         ),
     };
     let became = |renamed: &Value| format!("{} to {}", str(&renamed["from"]), str(&renamed["to"]));
     if let (1.., renamed) = listed("renamed", &became) {
-        let _ = write!(
-            text,
-            "\nKeys the bibliography used already were changed: {renamed}."
-        );
+        text += &format!("\nKeys the bibliography used already were changed: {renamed}.");
     }
     let had = |had: &Value| format!("{} as {}", str(&had["key"]), str(&had["inBibliography"]));
     if let (skipped @ 1.., had) = listed("skipped", &had) {
-        let _ = write!(
-            text,
-            "\n{file} has {skipped} of them already, under its own keys: {had}."
-        );
+        text += &format!("\n{file} has {skipped} of them already, under its own keys: {had}.");
     }
     if !imported["edits"].is_null() {
-        let _ = write!(text, "\n{}", before(&imported["edits"]));
+        text += &format!("\n{}", before(&imported["edits"]));
     }
     text
 }
@@ -829,33 +744,31 @@ pub(crate) fn found(query: &str, found: &Value) -> String {
     let lines: String = found.iter().map(line).collect();
     format!(
         "{} for “{query}” in Crossref and PubMed. Add the one meant with `add_reference` and its DOI:{lines}",
-        plural(found.len() as u64, "match", "matches")
+        plural(found.len(), "match")
     )
 }
 
 /// What a paper's PDF gives to look it up by.
 pub(crate) fn in_pdf(path: &str, found: &Value) -> String {
-    let id = found["id"].as_str();
-    let kind = match id {
-        Some(id) if id.starts_with("10.") => "the DOI",
-        _ => "the arXiv identifier",
-    };
     let title = found["title"].as_str().map(|title| format!("“{title}”"));
-    match (id, title) {
-        (Some(id), Some(title)) => format!(
-            "{path} gives {kind} {id} and the title {title}. Add it with `add_reference` and {id}."
-        ),
-        (Some(id), None) => {
-            format!("{path} gives {kind} {id}. Add it with `add_reference` and {id}.")
-        }
-        (None, Some(title)) => format!(
-            "{path} gives no DOI or arXiv identifier, but its title is {title}: find it with `find_reference`."
-        ),
-        (None, None) => format!(
-            "{path} gives no DOI or arXiv identifier, and no title in its metadata. Find it with `find_reference` and \
-             the title and authors its first page shows."
-        ),
-    }
+    let Some(id) = found["id"].as_str() else {
+        return match title {
+            Some(title) => format!(
+                "{path} gives no DOI or arXiv identifier, but its title is {title}: find it with `find_reference`."
+            ),
+            None => format!(
+                "{path} gives no DOI or arXiv identifier, and no title in its metadata. Find it with `find_reference` and \
+                 the title and authors its first page shows."
+            ),
+        };
+    };
+    let kind = match id.starts_with("10.") {
+        true => "the DOI",
+        false => "the arXiv identifier",
+    };
+    let title = title.map(|title| format!(" and the title {title}"));
+    let title = title.unwrap_or_default();
+    format!("{path} gives {kind} {id}{title}. Add it with `add_reference` and {id}.")
 }
 
 pub(crate) fn moved(renamed: &Value) -> String {
@@ -884,33 +797,22 @@ pub(crate) fn projects(listed: &[Value]) -> String {
     if listed.is_empty() {
         return "TeXLocal's library has no projects.".into();
     }
-    let mut text = String::from("Projects TeXLocal knows:");
-    for project in listed {
-        let mut notes = Vec::new();
-        if project["inLibrary"] != true {
-            notes.push("opened where it is");
-        }
-        if project["open"] == true {
-            notes.push("open now");
-        }
-        if project["default"] == true {
-            notes.push("used when no project is named");
-        }
-        if project["missing"] == true {
-            notes.push("its folder is missing");
-        }
-        let notes = match notes.as_slice() {
-            [] => String::new(),
-            _ => format!(" ({})", notes.join(", ")),
+    let lines = listed.iter().map(|project| {
+        let notes = [
+            (project["inLibrary"] != true, "opened where it is"),
+            (project["open"] == true, "open now"),
+            (project["default"] == true, "used when no project is named"),
+            (project["missing"] == true, "its folder is missing"),
+        ];
+        let notes = notes.into_iter().filter(|(holds, _)| *holds);
+        let notes = match notes.map(|(_, note)| note).collect::<Vec<_>>().join(", ") {
+            none if none.is_empty() => none,
+            notes => format!(" ({notes})"),
         };
-        let _ = write!(
-            text,
-            "\n- “{}” at {}{notes}",
-            str(&project["name"]),
-            str(&project["folder"])
-        );
-    }
-    text
+        let (name, folder) = (str(&project["name"]), str(&project["folder"]));
+        format!("\n- “{name}” at {folder}{notes}")
+    });
+    format!("Projects TeXLocal knows:{}", lines.collect::<String>())
 }
 
 pub(crate) fn not_in_library(name: &str) -> String {
@@ -942,7 +844,7 @@ pub(crate) fn opened(name: &str, root: &std::path::Path, made: bool) -> String {
 }
 
 pub(crate) fn not_opened_yet(name: &str, made: bool) -> String {
-    let made = if made { "made it and " } else { "" };
+    let made = when(made, "made it and ");
     format!(
         "TeXLocal {made}was asked to open “{name}”, but its window hasn't opened yet. Call `projects` to see whether \
          it has; if not, the person using TeXLocal may need to open it."
@@ -950,34 +852,24 @@ pub(crate) fn not_opened_yet(name: &str, made: bool) -> String {
 }
 
 pub(crate) fn page_image(rendered: &Value) -> String {
-    let number = |key: &str| rendered[key].as_f64().unwrap_or_default();
-    let region = &rendered["region"];
-    let side = |key: &str| region[key].as_f64().unwrap_or_default();
-    let whole = side("x") == 0.0
-        && side("y") == 0.0
-        && side("width") == number("pageWidth")
-        && side("height") == number("pageHeight");
-    let what = match whole {
-        true => format!(
-            "Page {}, {:.0} by {:.0} points",
-            rendered["page"],
-            number("pageWidth"),
-            number("pageHeight")
-        ),
-        false => format!(
-            "The region of page {} at x {:.1}, y {:.1}, {:.1} wide and {:.1} high, in points from its top-left corner",
-            rendered["page"],
-            side("x"),
-            side("y"),
-            side("width"),
-            side("height")
-        ),
+    let number = |value: &Value| value.as_f64().unwrap_or_default();
+    let page = &rendered["page"];
+    let whole = ["pageWidth", "pageHeight"].map(|side| number(&rendered[side]));
+    let [x, y, width, height] =
+        ["x", "y", "width", "height"].map(|side| number(&rendered["region"][side]));
+    let what = if [x, y] == [0.0, 0.0] && [width, height] == whole {
+        format!("Page {page}, {width:.0} by {height:.0} points")
+    } else {
+        format!(
+            "The region of page {page} at x {x:.1}, y {y:.1}, {width:.1} wide and {height:.1} high, in points from \
+             its top-left corner"
+        )
     };
     format!(
         "{what}, as a {} by {} pixel image, {:.2} pixels to a point.",
         rendered["width"],
         rendered["height"],
-        number("scale")
+        number(&rendered["scale"])
     )
 }
 
@@ -989,45 +881,35 @@ pub(crate) fn looked_up(path: &str, line: u32, column: u32, found: &Value) -> St
         );
     }
     let kind = match str(&found["kind"]) {
-        "command" => "The command",
-        "environment" => "The environment",
-        "label" => "The label",
-        "citation" => "The citation key",
+        "command" => "The command ",
+        "environment" => "The environment ",
+        "label" => "The label ",
+        "citation" => "The citation key ",
         _ => "",
     };
-    let title = str(&found["title"]);
-    let mut text = match kind {
-        "" => format!("“{title}”"),
-        kind => format!("{kind} “{title}”"),
+    let place = match &found["place"] {
+        place if place.is_object() => format!(", defined at {}", at(place)),
+        _ => String::new(),
     };
-    if found["place"].is_object() {
-        let _ = write!(text, ", defined at {}", at(&found["place"]));
-    }
-    match str(&found["detail"]).trim() {
-        "" => text.push('.'),
-        detail => _ = write!(text, ":\n{detail}"),
-    }
-    text
+    let detail = match str(&found["detail"]).trim() {
+        "" => ".".into(),
+        detail => format!(":\n{detail}"),
+    };
+    format!("{kind}“{}”{place}{detail}", str(&found["title"]))
 }
 
 pub(crate) fn fixed(id: &str, fixed: &Value) -> String {
+    let compile = "Compile to see whether the error is gone.";
     if let Some(package) = fixed["installed"].as_str() {
-        return format!(
-            "Installed the TeX Live package “{package}”. Compile to see whether the error is gone."
-        );
+        return format!("Installed the TeX Live package “{package}”. {compile}");
     }
     let edits = &fixed["edits"];
     if edits.is_null() {
-        return format!("Applied {id}. Compile to see whether the error is gone.");
+        return format!("Applied {id}. {compile}");
     }
-    let written = items(&edits["written"]);
-    match written {
-        [] => format!("Nothing to change for {id}: the main file loads the package already."),
-        _ => format!(
-            "Applied {id} in {}. Compile to see whether the error is gone.\n{}",
-            file_names(written),
-            before(edits)
-        ),
+    match file_names(items(&edits["written"])).as_str() {
+        "" => format!("Nothing to change for {id}: the main file loads the package already."),
+        files => format!("Applied {id} in {files}. {compile}\n{}", before(edits)),
     }
 }
 
@@ -1043,7 +925,7 @@ pub(crate) fn clashes(imported: &Value) -> String {
 pub(crate) fn imported(imported: &Value, replacing: bool) -> String {
     let paths = items(&imported["paths"]);
     let listed = and(paths.iter().take(FILES_NAMED).map(str));
-    let mut text = match paths.len() {
+    let text = match paths.len() {
         0 => return "Nothing was copied: the folders given hold no files.".into(),
         count if count > FILES_NAMED => {
             format!("Copied {count} files into the project, among them {listed}.")
@@ -1055,18 +937,12 @@ pub(crate) fn imported(imported: &Value, replacing: bool) -> String {
         return text;
     }
     if replacing {
-        let _ = write!(
-            text,
-            "\nReplaced files that were there. {}",
-            before(imported)
-        );
-    } else {
-        let kept = and(clashes
-            .iter()
-            .map(|clash| format!("{} as {}", str(&clash["path"]), str(&clash["keepBoth"]))));
-        let _ = write!(text, "\nNamed apart from files already there: {kept}.");
+        let before = before(imported);
+        return format!("{text}\nReplaced files that were there. {before}");
     }
-    text
+    let kept = |clash: &Value| format!("{} as {}", str(&clash["path"]), str(&clash["keepBoth"]));
+    let kept = and(clashes.iter().map(kept));
+    format!("{text}\nNamed apart from files already there: {kept}.")
 }
 
 pub(crate) fn put_back(path: &str) -> String {
@@ -1074,42 +950,34 @@ pub(crate) fn put_back(path: &str) -> String {
 }
 
 pub(crate) fn exported(dest: &str, for_arxiv: bool) -> String {
-    let arxiv = if for_arxiv { ", ready for arXiv" } else { "" };
+    let arxiv = when(for_arxiv, ", ready for arXiv");
     format!("Wrote the project to {dest}{arxiv}.")
 }
 
 pub(crate) fn exported_docx(path: &str, warnings: &Value) -> String {
-    let mut text = format!("Wrote the project to {path} as a Word file.");
-    for (i, warning) in items(warnings).iter().filter_map(Value::as_str).enumerate() {
-        if i == 0 {
-            text.push_str(" What Pandoc said didn't convert:");
-        }
-        let _ = write!(text, "\n- {warning}");
-    }
-    text
+    let warnings = items(warnings).iter().filter_map(Value::as_str);
+    let warnings: String = warnings.map(|warning| format!("\n- {warning}")).collect();
+    let didnt = when(!warnings.is_empty(), " What Pandoc said didn't convert:");
+    format!("Wrote the project to {path} as a Word file.{didnt}{warnings}")
 }
 
 pub(crate) fn exported_submission(path: &str, anonymous: bool, exported: &Value) -> String {
     let files = and(items(&exported["files"]).iter().map(str));
-    let mut text = format!("Wrote a copy for submission to {path}, holding {files}.");
-    for warning in items(&exported["warnings"]) {
-        let _ = write!(text, "\n- {}", str(&warning["text"]));
-    }
+    let mut text = vec![format!(
+        "Wrote a copy for submission to {path}, holding {files}."
+    )];
+    let warnings = items(&exported["warnings"]).iter();
+    text.extend(warnings.map(|warning| format!("- {}", str(&warning["text"]))));
     let findings = items(&exported["findings"]);
     if anonymous && findings.is_empty() {
-        text.push_str("\nNothing found gives the authors away.");
+        text.push("Nothing found gives the authors away.".into());
     } else if anonymous {
-        text.push_str("\nWhat gives the authors away, to change in the project before sending it:");
-        for finding in findings {
-            let _ = write!(
-                text,
-                "\n{}: {}",
-                at(finding),
-                str(&finding["message"]["text"])
-            );
-        }
+        text.push(
+            "What gives the authors away, to change in the project before sending it:".into(),
+        );
+        text.extend(findings.iter().map(finding));
     }
-    text
+    text.join("\n")
 }
 
 pub(crate) fn changes_pdf(version: &str, path: &str, made: &Value) -> String {
@@ -1118,13 +986,12 @@ pub(crate) fn changes_pdf(version: &str, path: &str, made: &Value) -> String {
             "Wrote what changed since version {version} to {path}, marked up by latexdiff."
         );
     }
-    let mut text = "No PDF was written:".to_owned();
-    for issue in items(&made["issues"]) {
+    let issues = items(&made["issues"]).iter().map(|issue| {
         let fix = &issue["fix"];
         let fix = fix_hint(fix, &fix["title"]["text"], fix["id"] != "shellEscape");
-        let _ = write!(text, "\n- {}{fix}", str(&issue["message"]["text"]));
-    }
-    text
+        format!("\n- {}{fix}", str(&issue["message"]["text"]))
+    });
+    format!("No PDF was written:{}", issues.collect::<String>())
 }
 
 /// What an import left out, each with how many times.
@@ -1133,12 +1000,9 @@ pub(crate) fn left_out(left_out: &[Value]) -> String {
     if left_out.is_empty() {
         return format!("Nothing was left out of the conversion. {check}");
     }
-    let mut text = String::from("Left out of the conversion:");
-    for left in left_out {
-        let _ = write!(text, "\n- {} ({})", str(&left["what"]), left["count"]);
-    }
-    let _ = write!(text, "\n{check}");
-    text
+    let left = |left: &Value| format!("- {} ({})\n", str(&left["what"]), left["count"]);
+    let left: String = left_out.iter().map(left).collect();
+    format!("Left out of the conversion:\n{left}{check}")
 }
 
 /// A time in milliseconds since 1970 as a UTC date and time, to the minute.
@@ -1157,11 +1021,8 @@ fn utc(ms: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year}-{month:02}-{day:02} {:02}:{:02} UTC",
-        minute / 60,
-        minute % 60
-    )
+    let (hour, minute) = (minute / 60, minute % 60);
+    format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
 fn why_saved(version: &Value) -> String {
@@ -1173,27 +1034,19 @@ fn why_saved(version: &Value) -> String {
 }
 
 pub(crate) fn versions(list: Value, page: Paged) -> (String, Value) {
-    let heading = |total| match total {
-        0 => "History has no versions of this project yet.".to_owned(),
-        _ => format!(
-            "{}, newest first:",
-            plural(total as u64, "version", "versions")
-        ),
-    };
+    let none = "History has no versions of this project yet.";
+    let heading = |total| format!("{}, newest first:", plural(total, "version"));
     let line = |version: &Value| {
         let change = |file: &Value| format!("{} {}", str(&file["change"]), str(&file["path"]));
         let files = match items(&version["changed"]) {
             [] => "no files changed".to_owned(),
-            files => limited(files, change).collect::<Vec<_>>().join(", "),
+            files => limited(files, FILES_NAMED, change, "").join(", "),
         };
         let time = utc(version["time"].as_i64().unwrap_or_default());
-        format!(
-            "{}: {time}, {}; {files}",
-            str(&version["id"]),
-            why_saved(version)
-        )
+        let (id, why) = (str(&version["id"]), why_saved(version));
+        format!("{id}: {time}, {why}; {files}")
     };
-    paged(page, owned_items(list), "versions", heading, line)
+    paged(page, owned_items(list), "versions", none, heading, line)
 }
 
 pub(crate) fn saved_version(saved: &Value) -> String {
@@ -1228,28 +1081,22 @@ fn difference(same: String, heading: &str, lines: &Value) -> String {
     if (lines.iter()).all(|line| matches!(str(&line["type"]), "same" | "skipped")) {
         return same;
     }
-    let mut text = format!("{heading}, with - for lines taken out and + for lines put in:");
-    for line in lines.iter().take(COMPARED_MAX) {
+    let heading = format!("{heading}, with - for lines taken out and + for lines put in:");
+    let mut text = vec![heading];
+    text.extend(lines.iter().take(COMPARED_MAX).map(|line| {
         let value = &line["value"];
-        let _ = match str(&line["type"]) {
-            "removed" => write!(text, "\n- {}", str(value)),
-            "added" => write!(text, "\n+ {}", str(value)),
-            "skipped" => {
-                let count = value.as_u64().unwrap_or_default();
-                write!(text, "\n  … {} the same", plural(count, "line", "lines"))
-            }
-            _ => write!(text, "\n  {}", str(value)),
-        };
-    }
+        match str(&line["type"]) {
+            "removed" => format!("- {}", str(value)),
+            "added" => format!("+ {}", str(value)),
+            "skipped" => format!("  … {} the same", plural(number(value), "line")),
+            _ => format!("  {}", str(value)),
+        }
+    }));
     if lines.len() > COMPARED_MAX {
-        let rest = lines.len() - COMPARED_MAX;
-        let _ = write!(
-            text,
-            "\n{} more of the comparison are left out.",
-            plural(rest as u64, "line", "lines")
-        );
+        let rest = plural(lines.len() - COMPARED_MAX, "line");
+        text.push(format!("{rest} more of the comparison are left out."));
     }
-    text
+    text.join("\n")
 }
 
 pub(crate) const PUSHED: &str = "Pushed the branch's commits to its remote.";
@@ -1270,51 +1117,38 @@ pub(crate) fn git(mut state: Value, page: Paged) -> (String, Value) {
         None => "No branch is checked out".into(),
     };
     if let Some(upstream) = state["upstream"].as_str() {
-        let commits = |key: &str| plural(state[key].as_u64().unwrap_or(0), "commit", "commits");
-        let (ahead, behind) = (commits("ahead"), commits("behind"));
-        let _ = write!(
-            about,
-            ", {ahead} to push to {upstream} and {behind} to pull"
-        );
+        let [ahead, behind] = ["ahead", "behind"].map(|key| plural(number(&state[key]), "commit"));
+        about += &format!(", {ahead} to push to {upstream} and {behind} to pull");
     }
     about.push('.');
     if let Some(remote) = state["remote"].as_str() {
-        let _ = write!(about, " Its remote is {remote}.");
+        about += &format!(" Its remote is {remote}.");
     }
     if let Some(inside) = state["inside"].as_str() {
-        let _ = write!(
-            about,
+        about += &format!(
             " The repository is the folder {inside}; only the project's files are listed."
         );
     }
-    if state["merging"] == true {
-        about.push_str(
-            " A merge is under way: resolve and stage the files with conflicts, then `git_commit`, or go back with \
-             `git_abort_merge`.",
-        );
-    }
-    let heading = |total| match total {
-        0 => format!("{about}\nNo files changed since the last commit."),
-        _ => format!(
-            "{about}\n{}:",
-            plural(total as u64, "file changed", "files changed")
-        ),
-    };
+    about += when(
+        state["merging"] == true,
+        " A merge is under way: resolve and stage the files with conflicts, then `git_commit`, or go back with \
+         `git_abort_merge`.",
+    );
     let line = |file: &Value| {
-        let from = file["from"]
-            .as_str()
-            .map_or(String::new(), |from| format!(" (from {from})"));
+        let from = file["from"].as_str().map(|from| format!(" (from {from})"));
         let changes = [("staged", "staged"), ("unstaged", "not staged")];
         let changes: Vec<_> = (changes.iter())
             .filter_map(|(key, place)| Some(format!("{} {place}", file[key].as_str()?)))
             .collect();
-        format!("- {}{from}: {}", str(&file["path"]), changes.join(", "))
+        let (path, from) = (str(&file["path"]), from.unwrap_or_default());
+        format!("- {path}{from}: {}", changes.join(", "))
     };
     let (text, mut listed) = paged(
         page,
         owned_items(state["files"].take()),
         "files",
-        heading,
+        format!("{about}\nNo files changed since the last commit."),
+        |total| format!("{about}\n{} changed:", plural(total, "file")),
         line,
     );
     for key in ["files", "total", "offset"] {
