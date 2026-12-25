@@ -5,6 +5,8 @@ struct GitSheet: View {
     let project: ProjectModel
     @Environment(\.dismiss) private var dismiss
     @State private var git: GitState?
+    /// Counts the readings of the repository. A file's entry can stay the same while its change doesn't.
+    @State private var revision = 0
     @State private var selection: Entry?
     @State private var message = ""
     @State private var working: LocalizedStringKey?
@@ -138,7 +140,7 @@ struct GitSheet: View {
 
     @ViewBuilder private func comparison(_ git: GitState) -> some View {
         if let entry = selection {
-            DiffPane(name: entry.path.fileName, same: "“\(entry.path.fileName)” has the same text on both sides.") {
+            DiffPane(name: entry.path.fileName, same: "“\(entry.path.fileName)” has the same text on both sides.", revision: revision) {
                 try await project.session.call(GitDiff(path: entry.path, staged: entry.staged))
             }
             .id(entry)
@@ -236,7 +238,7 @@ struct GitSheet: View {
     private func update(_ work: () async throws -> GitState) async {
         do {
             let now = try await work()
-            (git, failure) = (now, nil)
+            (git, failure, revision) = (now, nil, revision + 1)
             if let chosen = selection, !(entries(staged: true) + entries(staged: false)).contains(chosen) {
                 // A file staged or unstaged stays selected on its other side.
                 selection = entries(staged: !chosen.staged).first { $0.path == chosen.path }

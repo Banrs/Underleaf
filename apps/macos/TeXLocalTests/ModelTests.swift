@@ -542,6 +542,25 @@ struct ViewsTests {
         #expect(await project.close())
     }
 
+    @Test func aDiffIsReadAgainWhenItsFileMayHaveChanged() async throws {
+        let app = defaults.app(), window = pixelWindow(NSSize(width: 300, height: 200), dark: false, key: false)
+        defer { window.close() }
+        var reads = 0
+        func pane(_ revision: Int) -> some View {
+            DiffPane(name: "main.tex", same: "The same.", revision: revision) {
+                reads += 1
+                return [.added("line \(reads)")]
+            }
+            .environment(app)
+        }
+        let host = NSHostingView(rootView: pane(0))
+        window.contentView = host
+        showPixelWindow(window, on: NSScreen.main)
+        try await waitUntil { reads == 1 }
+        host.rootView = pane(1)
+        try await waitUntil { reads == 2 }
+    }
+
     @Test func aReferenceLibraryIsAddedToTheBibliographyOnce() async throws {
         let info = try await newProject()
         let window = defaults.window(), project = ProjectModel(id: info.id, window: window)

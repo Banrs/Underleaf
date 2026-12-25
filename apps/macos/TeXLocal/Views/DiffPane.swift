@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// What changed in a file, read when the pane appears. Give each file its own `id`, so another's lines never show under its name.
+/// What changed in a file, read when the pane appears and at each `revision`. Give each file its own `id`, so another's lines never show under its name.
 struct DiffPane: View {
     let name: String
     /// What an unchanged file is the same as, in a sentence.
     let same: LocalizedStringKey
     var differs: Binding<Bool> = .constant(false)
+    /// Changed to read it again, as when either side may have changed.
+    var revision = 0
     let read: () async throws -> [DiffLine]
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var colorScheme
@@ -14,7 +16,7 @@ struct DiffPane: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .task {
+            .task(id: revision) {
                 differs.wrappedValue = false
                 let read: Result<[DiffLine], any Error>
                 do { read = .success(try await self.read()) } catch { read = .failure(error) }
