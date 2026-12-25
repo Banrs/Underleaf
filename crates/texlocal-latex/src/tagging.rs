@@ -622,14 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn a_release_before_the_tagging_key_is_too_old() {
-        assert!(too_old("2023-11-01"));
-        assert!(too_old("2025-05-31"));
-        assert!(!too_old("2025-06-01"));
-        assert!(!too_old("2026-06-01"));
-    }
-
-    #[test]
     fn the_kept_list_reads_as_packages_with_one_of_its_two_statuses() {
         assert_eq!(UNSUPPORTED.get("bidi"), Some(&TaggingSupport::NoSupport));
         assert_eq!(

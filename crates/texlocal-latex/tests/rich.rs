@@ -579,16 +579,14 @@ fn html_with_nothing_to_paste_reads_as_no_blocks() {
 }
 
 #[test]
-fn elements_nested_without_end_are_read_without_exhausting_the_stack() {
-    let html = format!("{}deep", "<b><i>".repeat(100_000));
-    assert_eq!(pasted(&html), "\\textbf{\\emph{deep}}");
-}
-
-#[test]
-fn word_list_markers_opened_without_end_are_read_without_exhausting_the_stack() {
-    for marker in ["<![if !supportLists]>", "<!--[if !supportLists]-->"] {
-        let html = format!("<p>kept</p>{}marker", marker.repeat(100_000));
-        assert_eq!(pasted(&html), "kept");
+fn what_is_nested_without_end_is_read_without_exhausting_the_stack() {
+    for (opened, before, read) in [
+        ("<b><i>", "", "\\textbf{\\emph{deep}}"),
+        ("<![if !supportLists]>", "<p>kept</p>", "kept"),
+        ("<!--[if !supportLists]-->", "<p>kept</p>", "kept"),
+    ] {
+        let html = format!("{before}{}deep", opened.repeat(100_000));
+        assert_eq!(pasted(&html), read, "{opened}");
     }
 }
 
