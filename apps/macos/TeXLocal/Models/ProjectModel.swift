@@ -149,7 +149,7 @@ final class ProjectModel {
     }
     var sourceToolsEnabled: Bool { isOpen && isLaTeX && window?.showSource == true }
 
-    var headingCommand: String { outline.first { isOpenFile($0.file) && $0.line == cursorLine }?.command ?? "" }
+    var headingCommand: String { outline.first { $0.line == cursorLine && isOpenFile($0.file) }?.command ?? "" }
 
     func isOpenFile(_ path: String) -> Bool { openPath.map { path.caseInsensitiveCompare($0) == .orderedSame } ?? false }
     var editsText: Bool { store.openFile?.text == true }
