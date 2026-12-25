@@ -228,12 +228,8 @@ impl Actor {
         tokio::spawn(async move {
             match citations::fetch(&service, children, &id).await {
                 Ok((fetched, keyed)) => {
-                    let add = move |actor: &mut Actor| {
-                        if actor.closing() {
-                            return reply.send(Err(super::gone()));
-                        }
-                        actor.add_citation(fetched, keyed, agent, reply);
-                    };
+                    let add =
+                        move |actor: &mut Actor| actor.add_citation(fetched, keyed, agent, reply);
                     let _ = tx.send(Msg::Snapshotted(Box::new(add)));
                 }
                 Err(err) => reply.send(Err(err)),

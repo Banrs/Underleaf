@@ -220,13 +220,6 @@ fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<()
     Ok(())
 }
 
-struct Opened {
-    base: String,
-    zip: Option<ZipArchive<File>>,
-    files: Vec<(String, Source)>,
-    main: Option<String>,
-}
-
 /// A zip's files, each by its path and its place in the zip.
 pub(crate) type Zipped = Vec<(String, usize)>;
 
@@ -296,36 +289,6 @@ pub(crate) fn unzip(
     Ok(())
 }
 
-fn open(src: &Path) -> Result<Opened, CoreError> {
-    let stem = src
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let ext = src.extension().map(|ext| fold_case(&ext.to_string_lossy()));
-    if ext.as_deref() == Some("zip") {
-        let (zip, mut files) = zip_files(src)?;
-        without_top_folder(&mut files);
-        let files = files.into_iter().map(|(path, i)| (path, Source::Zip(i)));
-        return Ok(Opened {
-            base: stem,
-            zip: Some(zip),
-            files: files.collect(),
-            main: None,
-        });
-    }
-    let path = paths::utf8_name(src)?.to_owned();
-    if file_kind(&path) != FileKind::Tex {
-        return Err(CoreError::bad_request(messages::not_a_project(&path)));
-    }
-    Ok(Opened {
-        base: stem,
-        zip: None,
-        main: Some(path.clone()),
-        files: vec![(path, Source::File(src.to_path_buf()))],
-    })
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -380,12 +343,20 @@ pub(crate) fn guessed_settings(
 }
 
 pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInfo, CoreError> {
-    let Opened {
-        base,
-        mut zip,
-        mut files,
-        main,
-    } = open(src)?;
+    let ext = src.extension().map(|ext| fold_case(&ext.to_string_lossy()));
+    let (mut zip, mut files, main) = if ext.as_deref() == Some("zip") {
+        let (zip, mut files) = zip_files(src)?;
+        without_top_folder(&mut files);
+        let files = files.into_iter().map(|(path, i)| (path, Source::Zip(i)));
+        (Some(zip), files.collect(), None)
+    } else {
+        let path = paths::utf8_name(src)?.to_owned();
+        if file_kind(&path) != FileKind::Tex {
+            return Err(CoreError::bad_request(messages::not_a_project(&path)));
+        }
+        let file = (path.clone(), Source::File(src.to_path_buf()));
+        (None, vec![file], Some(path))
+    };
     files.retain(|(path, _)| !within(path, BUILD_DIR) && !private(path));
     if !files
         .iter()
@@ -394,6 +365,7 @@ pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInf
         return Err(CoreError::bad_request(messages::no_tex(file_name(src))));
     }
 
+    let base = src.file_stem().unwrap_or_default().to_string_lossy();
     projects::new_project(service, &base, |root| {
         write_files(root, &files, zip.as_mut())?;
         let mut settings = guessed_settings(root, main.as_deref())?;

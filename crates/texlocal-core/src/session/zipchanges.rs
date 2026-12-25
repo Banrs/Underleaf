@@ -7,7 +7,7 @@ use super::actor::Actor;
 use super::edits::ProjectEdits;
 use super::scans::texts;
 use crate::paths::{RelPath, within};
-use crate::projects::{History, Reason, Taken, Written};
+use crate::projects::{History, Reason, Taken};
 use crate::zipchanges::{self, Accepted, ZipChanges};
 use crate::{CoreError, lf, messages, settings};
 
@@ -72,16 +72,7 @@ impl Actor {
             let changed = written
                 .into_iter()
                 .chain(trashed.into_iter().map(|(path, _)| path));
-            let written: Vec<_> = changed.map(Written::whole).collect();
-            if !written.is_empty() {
-                actor.reload_tree();
-            }
-            actor.wrote(&written, false);
-            Ok(ProjectEdits {
-                edits,
-                written,
-                snapshot,
-            })
+            Ok(actor.brought_in(changed.collect(), edits, snapshot, false))
         };
         self.then_on_actor(read, bring_in, reply);
     }

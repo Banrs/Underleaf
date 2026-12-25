@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -16,6 +15,7 @@ use super::files::{occupied, untrash};
 use super::opened::{self, is_opened};
 use super::skip_unreadable;
 use super::tree::{listed, shown, walk};
+use crate::agents::millis;
 use crate::error::CoreError;
 use crate::paths::{Project, fold_case, safe_rel_file, same_folded, sanitize_name, ui_file};
 use crate::service::Service;
@@ -97,10 +97,7 @@ pub struct Located {
 }
 
 fn mtime_ms(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_millis() as u64)
+    meta.modified().map_or(0, millis)
 }
 
 fn newest(project: &Project) -> u64 {
@@ -141,9 +138,7 @@ pub fn create_project(
     new_project(service, name, |root| {
         for (file, content) in template.files() {
             let path = root.join(file);
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder)?;
-            }
+            fs::create_dir_all(path.parent().unwrap_or(root))?;
             fs::write(path, content)?;
         }
         let settings = SettingsPatch {
@@ -216,10 +211,7 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
     }
     tex.sort();
     let starts_document = |path: &Path| {
-        fs::read(path).is_ok_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
-            document_class(&text).is_some()
-        })
+        fs::read(path).is_ok_and(|bytes| document_class(&String::from_utf8_lossy(&bytes)).is_some())
     };
     let top = tex
         .iter()
@@ -228,7 +220,7 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
     if let Some(top) = top {
         return Ok(Some(top.clone()));
     }
-    let mut nested: Option<(bool, usize, String)> = None;
+    let mut nested = Vec::new();
     for entry in walk(root, listed, false) {
         let entry = entry?;
         let (path, rel) = (&entry.path, &entry.rel);
@@ -238,17 +230,11 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
         }
         let name = rel.rsplit('/').next().unwrap_or(rel);
         if main_candidate(rel) && starts_document(path) {
-            let found = (
-                !same_folded(name, "main.tex"),
-                rel.matches('/').count(),
-                rel.to_owned(),
-            );
-            if nested.as_ref().is_none_or(|best| found < *best) {
-                nested = Some(found);
-            }
+            let depth = rel.matches('/').count();
+            nested.push((!same_folded(name, "main.tex"), depth, rel.to_owned()));
         }
     }
-    let document = nested.map(|(_, _, rel)| rel);
+    let document = nested.into_iter().min().map(|(.., rel)| rel);
     Ok(document.or_else(|| tex.into_iter().next()))
 }
 

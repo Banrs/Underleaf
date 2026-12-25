@@ -141,12 +141,8 @@ impl Actor {
         tokio::spawn(async move {
             match convert::library(&service, owner, &path).await {
                 Ok((library, keyed)) => {
-                    let add = move |actor: &mut Actor| {
-                        if actor.closing() {
-                            return reply.send(Err(super::gone()));
-                        }
-                        actor.add_library(library, keyed, agent, reply);
-                    };
+                    let add =
+                        move |actor: &mut Actor| actor.add_library(library, keyed, agent, reply);
                     let _ = tx.send(Msg::Snapshotted(Box::new(add)));
                 }
                 Err(err) => reply.send(Err(err)),
@@ -186,6 +182,10 @@ impl Actor {
         reply: Pending<T>,
         prepare: impl Fn(&Bibliography) -> Result<(A, String), CoreError> + Send + 'static,
     ) {
+        // What is added can have been fetched while the session began to close.
+        if self.closing() {
+            return reply.send(Err(super::gone()));
+        }
         let plan = self
             .text_to_edit()
             .and_then(|_| prepare(&self.bibliography()?));

@@ -8,7 +8,7 @@ use serde::Serialize;
 use texlocal_latex::diff::{DiffLine, compare};
 
 use super::actor::{Actor, Core, Timer};
-use super::edits::ProjectEdits;
+use super::edits::{DocumentEdits, ProjectEdits};
 use super::{Msg, Pending};
 use crate::changes::{self, ChangesMade};
 use crate::messages;
@@ -265,17 +265,29 @@ impl Actor {
                 }
             }
             let written = projects::put_back(&actor.core.project, others)?;
-            if !written.is_empty() {
-                actor.reload_tree();
-            }
-            let written: Vec<_> = written.into_iter().map(Written::whole).collect();
-            actor.wrote(&written, agent);
-            Ok(ProjectEdits {
-                edits,
-                written,
-                snapshot,
-            })
+            Ok(actor.brought_in(written, edits, snapshot, agent))
         };
         self.then_on_actor(restore, put_back, reply);
+    }
+
+    /// Notes files written or trashed whole, some perhaps new to the tree, and answers with them and the shown
+    /// document's edits.
+    pub(super) fn brought_in(
+        &mut self,
+        files: Vec<String>,
+        edits: Option<DocumentEdits>,
+        snapshot: Option<String>,
+        agent: bool,
+    ) -> ProjectEdits {
+        if !files.is_empty() {
+            self.reload_tree();
+        }
+        let written: Vec<_> = files.into_iter().map(Written::whole).collect();
+        self.wrote(&written, agent);
+        ProjectEdits {
+            edits,
+            written,
+            snapshot,
+        }
     }
 }

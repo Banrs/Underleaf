@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, iter};
 
 use schemars::JsonSchema;
@@ -25,8 +24,7 @@ const DAY: i64 = 24 * HOUR;
 pub(crate) const MAX_KEPT: u64 = 20 << 20;
 
 fn now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_millis() as i64)
+    crate::agents::now() as i64
 }
 
 pub(crate) enum Taken {
