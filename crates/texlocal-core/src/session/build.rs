@@ -10,7 +10,7 @@ use texlocal_latex::message::Message;
 use texlocal_latex::project::Limit;
 use texlocal_latex::syntax::TextRange;
 
-use super::actor::{Actor, Core, Later};
+use super::actor::{Actor, Core, Later, Timer};
 use super::agent::{
     AgentFix, AgentIssue, AgentIssueFrom, AgentIssueKind, AgentIssues, BuildSummary, LastBuild,
 };
@@ -435,6 +435,10 @@ impl Actor {
     pub fn compile(&mut self, auto: bool) -> Result<(), CoreError> {
         if auto && self.live.previewing(&self.core) || self.builds.waits(&self.core, auto) {
             return Ok(());
+        }
+        // What already changed on disk is in this build, and would date it as outdated if it were noted after.
+        if self.core.timers.remove(&Timer::Fs).is_some() {
+            self.files_changed_on_disk();
         }
         if self.docs.flush_all(&mut self.core, !auto)? {
             self.builds.start(&mut self.core, &self.docs, auto);

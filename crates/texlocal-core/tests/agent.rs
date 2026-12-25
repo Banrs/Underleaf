@@ -173,6 +173,18 @@ async fn a_build_an_agent_asks_for_is_answered_when_it_ends_and_saves_the_edits_
     assert_eq!(summary["build"]["last"], built["build"]["last"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_right_after_a_file_was_written_isnt_outdated_by_that_write() {
+    let rig = project().await;
+    ask(&rig, "BuildAndWait", json!({})).await;
+    let write = json!({ "path": "ch.tex", "text": "Written.\n" });
+    ask(&rig, "WriteText", write).await;
+    // The watcher has told of the write, and the session is still waiting for the disk to be quiet.
+    std::thread::sleep(Duration::from_millis(100));
+    let built = ask(&rig, "BuildAndWait", json!({})).await;
+    assert_eq!(built["build"]["outdated"], false);
+}
+
 fn asking_about(program: &'static str) -> impl Fn(&Value) -> bool {
     move |e: &Value| {
         e["type"] == "library"
