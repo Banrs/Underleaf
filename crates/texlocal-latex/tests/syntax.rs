@@ -463,56 +463,30 @@ fn typing_in_a_completed_environment_mirrors_its_name() {
 }
 
 #[test]
-fn renaming_an_environment_renames_its_end() {
-    let mut doc = SourceDocument::new("\\begin{itemize}\n\\item a\n\\end{itemize}");
-    let inside = TextRange {
-        start: 9,
-        length: 0,
-    };
-    doc.select(inside, false);
-    typed(&mut doc, 7, 7, "enumerate");
-    assert_eq!(doc.text(), "\\begin{enumerate}\n\\item a\n\\end{enumerate}");
-}
-
-#[test]
-fn renaming_a_begin_without_an_end_leaves_the_end_of_the_one_around_it() {
-    let mut doc = SourceDocument::new("\\begin{itemize}\n\\begin{itemize}\n\\end{itemize}");
-    let inside = TextRange {
-        start: 30,
-        length: 0,
-    };
-    doc.select(inside, false);
-    typed(&mut doc, 23, 7, "enumerate");
-    assert_eq!(
-        doc.text(),
-        "\\begin{itemize}\n\\begin{enumerate}\n\\end{itemize}"
-    );
-}
-
-#[test]
-fn renaming_an_environment_looks_for_its_end_only_so_far_ahead() {
-    let text = format!(
+fn renaming_an_environment_at_either_end_renames_the_other() {
+    let list = "\\begin{itemize}\n\\item a\n\\end{itemize}";
+    let long = format!(
         "\\begin{{itemize}}\n{}\\end{{itemize}}",
         "word ".repeat(6000)
     );
-    let mut doc = SourceDocument::new(&text);
-    doc.select(
-        TextRange {
-            start: 9,
-            length: 0,
-        },
-        false,
-    );
-    typed(&mut doc, 7, 7, "enumerate");
-    assert!(doc.text().ends_with("\\end{itemize}"));
-}
-
-#[test]
-fn renaming_an_environment_from_its_end_renames_its_begin() {
-    let mut doc = SourceDocument::new("\\begin{itemize}\n\\item a\n\\end{itemize}");
-    for start in [9, 31] {
-        doc.select(TextRange { start, length: 0 }, false);
+    // A `\begin` typed inside another of its name, whose `\end` stays the other's.
+    let inner = "\\begin{itemize}\n\\begin{itemize}\n\\end{itemize}";
+    for (text, selected, name, renamed) in [
+        (list, &[9][..], 7, list.replace("itemize", "enumerate")),
+        (list, &[9, 31], 29, list.replace("itemize", "enumerate")),
+        (&long, &[9], 7, long.replacen("itemize", "enumerate", 1)),
+        (
+            inner,
+            &[25],
+            23,
+            inner.replace("\n\\begin{itemize}", "\n\\begin{enumerate}"),
+        ),
+    ] {
+        let mut doc = SourceDocument::new(text);
+        for &start in selected {
+            doc.select(TextRange { start, length: 0 }, false);
+        }
+        typed(&mut doc, name, 7, "enumerate");
+        assert_eq!(doc.text(), renamed);
     }
-    typed(&mut doc, 29, 7, "enumerate");
-    assert_eq!(doc.text(), "\\begin{enumerate}\n\\item a\n\\end{enumerate}");
 }

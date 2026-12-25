@@ -53,16 +53,29 @@ fn an_escaped_backslash_does_not_start_a_heading() {
 }
 
 #[test]
-fn typing_an_opener_inserts_its_closer() {
-    for (typed, inserted) in [("$", "$$"), ("{", "{}"), ("(", "()")] {
+fn an_opener_brings_its_closer_which_is_typed_over_or_deleted_with_it() {
+    for (open, close) in [("$", "$"), ("{", "}"), ("(", ")")] {
         let mut doc = SourceDocument::new("a b");
-        let answer = run(
-            &mut doc,
-            "TypeText",
-            json!({ "selection": caret(1), "text": typed, "autoPair": true }),
+        let pair =
+            |at: u32, text: &str| json!({ "selection": caret(at), "text": text, "autoPair": true });
+        let typed = run(&mut doc, "TypeText", pair(1, open));
+        apply(&mut doc, &typed["edit"]);
+        assert_eq!(doc.text(), format!("a{open}{close} b"));
+        assert_eq!(typed["selection"], caret(2), "{open}");
+        let back = json!({ "selection": caret(2), "autoPair": true });
+        let deleted = run(&mut doc, "DeleteBackward", back);
+        assert_eq!(
+            deleted["edit"],
+            json!({ "start": 1, "length": 2, "text": "" })
         );
-        assert_eq!(answer["edit"]["text"], inserted, "{typed}");
-        assert_eq!(answer["selection"], caret(2), "{typed}");
+        if open == "$" {
+            // A second one makes a display of the pair.
+            continue;
+        }
+        let over = run(&mut doc, "TypeText", pair(2, close));
+        assert!(over["edit"].is_null(), "{open}");
+        assert_eq!(over["selection"], caret(3), "{open}");
+        assert_eq!(over["completions"], "close", "{open}");
     }
 }
 
@@ -97,80 +110,40 @@ fn selection_wrapping_keeps_escaped_delimiters_balanced() {
 }
 
 #[test]
-fn typing_over_an_inserted_closer_closes_the_completions() {
-    let mut doc = SourceDocument::new("\\ref");
-    let typed = run(
-        &mut doc,
-        "TypeText",
-        json!({ "selection": caret(4), "text": "{", "autoPair": true }),
-    );
-    apply(&mut doc, &typed["edit"]);
-    let over = run(
-        &mut doc,
-        "TypeText",
-        json!({ "selection": caret(5), "text": "}", "autoPair": true }),
-    );
-    assert_eq!(over["selection"], caret(6));
-    assert_eq!(over["completions"], "close");
-}
-
-#[test]
-fn deleting_an_inserted_opener_deletes_its_closer() {
-    let mut doc = SourceDocument::new("a");
-    let typed = run(
-        &mut doc,
-        "TypeText",
-        json!({ "selection": caret(1), "text": "{", "autoPair": true }),
-    );
-    apply(&mut doc, &typed["edit"]);
-    let deleted = run(
-        &mut doc,
-        "DeleteBackward",
-        json!({ "selection": caret(2), "autoPair": true }),
-    );
-    apply(&mut doc, &deleted["edit"]);
-    assert_eq!(doc.text(), "a");
-}
-
-#[test]
-fn return_after_begin_closes_the_environment() {
-    let mut doc = SourceDocument::new("\\begin{itemize}");
-    let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(15) }));
-    apply(&mut doc, &answer["edit"]);
-    assert!(doc.text().ends_with("\n\\end{itemize}"), "{}", doc.text());
-}
-
-#[test]
-fn return_after_a_begin_inside_one_of_its_name_leaves_the_outer_its_end() {
-    let list =
-        |inner: &str| format!("\\begin{{itemize}}\n\\begin{{itemize}}{inner}\n\\end{{itemize}}\n");
-    let inserted = |text: &str| {
-        let mut doc = SourceDocument::new(text);
-        let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(31) }));
-        answer["edit"]["text"].clone()
-    };
-    assert_eq!(inserted(&list("")), "\n  \n\\end{itemize}");
-    let document = format!("{}\\end{{document}}", list(""));
-    assert_eq!(inserted(&document), "\n  \n\\end{itemize}");
-    assert_eq!(inserted(&list("\n\\end{itemize}")), "\n  ");
-}
-
-#[test]
-fn return_after_begin_keeps_an_existing_end_beyond_the_mirroring_limit() {
-    let text = format!(
-        "\\begin{{itemize}}\n{}\\end{{itemize}}",
-        "word ".repeat(6000)
-    );
-    let mut doc = SourceDocument::new(&text);
-    let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(15) }));
-    assert_eq!(answer["edit"]["text"], "\n  ");
-}
-
-#[test]
-fn return_after_an_item_starts_another() {
-    let mut doc = SourceDocument::new("\\begin{itemize}\n\\item one");
-    let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(25) }));
-    assert_eq!(answer["edit"]["text"], "\n\\item ");
+fn return_after_a_begin_closes_it_unless_it_has_an_end_and_after_an_item_starts_another() {
+    let long = "word ".repeat(6000);
+    let closed = "\n  \n\\end{itemize}";
+    for (before, after, inserted) in [
+        ("\\begin{itemize}", "", closed),
+        // However far the end is.
+        (
+            "\\begin{itemize}",
+            &*format!("\n{long}\\end{{itemize}}"),
+            "\n  ",
+        ),
+        // The only end is the outer one's.
+        (
+            "\\begin{itemize}\n\\begin{itemize}",
+            "\n\\end{itemize}\n",
+            closed,
+        ),
+        (
+            "\\begin{itemize}\n\\begin{itemize}",
+            "\n\\end{itemize}\n\\end{document}",
+            closed,
+        ),
+        (
+            "\\begin{itemize}\n\\begin{itemize}",
+            "\n\\end{itemize}\n\\end{itemize}",
+            "\n  ",
+        ),
+        ("\\begin{itemize}\n\\item one", "", "\n\\item "),
+    ] {
+        let mut doc = SourceDocument::new(&format!("{before}{after}"));
+        let args = json!({ "selection": caret(before.len() as u32) });
+        let answer = run(&mut doc, "InsertNewline", args);
+        assert_eq!(answer["edit"]["text"], inserted, "{before}");
+    }
 }
 
 #[test]
