@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::bib::{self, Record, field, last_names, references, year};
 use crate::lookup::Candidate;
 use crate::percent_encoded;
+use crate::syntax::catalog::CATALOG;
 use crate::tidy::KeyRename;
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -131,23 +132,9 @@ pub struct Tidied {
     pub eprint: Option<String>,
 }
 
-const FIRST: [&str; 15] = [
-    "author",
-    "title",
-    "journal",
-    "booktitle",
-    "publisher",
-    "volume",
-    "number",
-    "pages",
-    "year",
-    "month",
-    "doi",
-    "url",
-    "eprint",
-    "archiveprefix",
-    "primaryclass",
-];
+/// The fields an entry starts with, in their order.
+const FIRST: &str = "author title journal booktitle publisher volume number pages year month doi url eprint \
+    archiveprefix primaryclass";
 
 /// The first entry of fetched BibTeX, one field a line, keyed by its first author's surname, its year and its title's
 /// first word, as Google Scholar keys them (`einstein1905does`), or by its own key when `keyed`, with a letter added
@@ -182,16 +169,13 @@ fn base(original: &str, keyed: bool, fields: &[(String, String)]) -> String {
 fn formatted(mut record: Record<'_>, key: &str) -> String {
     let kind = record.kind.to_ascii_lowercase();
     record.raw.sort_by_key(|(name, _)| {
-        FIRST
-            .iter()
-            .position(|first| name.eq_ignore_ascii_case(first))
-            .unwrap_or(FIRST.len())
+        let mut first = FIRST.split(' ');
+        let place = first.position(|first| name.eq_ignore_ascii_case(first));
+        place.unwrap_or(usize::MAX)
     });
-    let lines: Vec<String> = record
-        .raw
-        .into_iter()
-        .map(|(name, at)| format!("  {name} = {}", &record.source[at]))
-        .collect();
+    let lines = record.raw.into_iter();
+    let lines = lines.map(|(name, at)| format!("  {name} = {}", &record.source[at]));
+    let lines: Vec<String> = lines.collect();
     format!("@{kind}{{{key},\n{}\n}}\n", lines.join(",\n"))
 }
 
@@ -291,10 +275,8 @@ impl Work {
 pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Option<String> {
     fn bare(id: &str) -> &str {
         let id = id.trim();
-        ARXIV
-            .captures(id)
-            .and_then(|m| m.get(1))
-            .map_or(id, |m| m.as_str())
+        let bare = ARXIV.captures(id).and_then(|found| found.get(1));
+        bare.map_or(id, |bare| bare.as_str())
     }
     let eprint = eprint.map(bare).filter(|id| !id.is_empty());
     let doi = doi.map(|doi| doi_in(doi).unwrap_or_else(|| doi.trim().to_owned()));
@@ -400,13 +382,9 @@ pub fn library(
     bibliographies: &[&str],
     taken: impl Fn(&str) -> bool,
 ) -> Result<Library, String> {
-    let mut had: Vec<(String, Work)> = bibliographies
-        .iter()
-        .flat_map(|bib| {
-            references(bib)
-                .map(|(key, record)| (key.as_str().to_owned(), Work::of(&record.fields())))
-        })
-        .collect();
+    let had = bibliographies.iter().flat_map(|bib| references(bib));
+    let had = had.map(|(key, record)| (key.as_str().to_owned(), Work::of(&record.fields())));
+    let mut had: Vec<(String, Work)> = had.collect();
     let defined = strings(source);
     let (mut used, mut reserved) = (Vec::new(), HashSet::new());
     let mut assigned = HashMap::new();
@@ -569,14 +547,10 @@ fn word(text: &str, any_script: bool) -> String {
             // A letter in a formula can be written either as a command or as its Unicode glyph.
             if any_script
                 && !name.is_empty()
-                && let Some(symbol) = crate::syntax::catalog::CATALOG
-                    .symbol_groups
-                    .iter()
-                    .flat_map(|group| &group.symbols)
-                    .find(|s| {
-                        s.command.strip_prefix('\\') == Some(&name)
-                            && s.glyph.chars().all(char::is_alphabetic)
-                    })
+                && let Some(symbol) = CATALOG.symbols().find(|s| {
+                    s.command.strip_prefix('\\') == Some(&name)
+                        && s.glyph.chars().all(char::is_alphabetic)
+                })
             {
                 word.push_str(&symbol.glyph.to_lowercase());
                 continue;

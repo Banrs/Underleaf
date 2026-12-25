@@ -10,10 +10,8 @@ use crate::messages;
 pub fn read(json: &str, image: impl FnMut(&str) -> Option<String>) -> Result<Document, Message> {
     // serde_json refuses nesting deeper than 128, which bounds the recursion below.
     let tree: Value = serde_json::from_str(json).map_err(messages::unreadable_tree)?;
-    let version: Vec<u64> = list(&tree["pandoc-api-version"])
-        .iter()
-        .filter_map(Value::as_u64)
-        .collect();
+    let version = list(&tree["pandoc-api-version"]).iter();
+    let version: Vec<u64> = version.filter_map(Value::as_u64).collect();
     if !version.starts_with(&[1, 23]) {
         let dotted: Vec<String> = version.iter().map(u64::to_string).collect();
         return Err(messages::old_pandoc(dotted.join(".")));
@@ -32,21 +30,16 @@ pub fn read(json: &str, image: impl FnMut(&str) -> Option<String>) -> Result<Doc
         title.extend(subtitle);
     }
     let author = &meta["author"];
-    let authors: Vec<_> = match author["t"].as_str() {
-        Some("MetaList") => list(&author["c"])
-            .iter()
-            .map(|one| reader.meta_inlines(one))
-            .collect(),
-        _ => vec![reader.meta_inlines(author)],
+    let authors = match author["t"].as_str() {
+        Some("MetaList") => list(&author["c"]),
+        _ => std::slice::from_ref(author),
     };
+    let authors = authors.iter().map(|one| trimmed(reader.meta_inlines(one)));
+    let authors = authors.filter(|author| !author.is_empty()).collect();
     let r#abstract = reader.meta_blocks(&meta["abstract"]);
     Ok(Document {
         title: trimmed(title),
-        authors: authors
-            .into_iter()
-            .map(trimmed)
-            .filter(|a| !a.is_empty())
-            .collect(),
+        authors,
         date: trimmed(reader.meta_inlines(&meta["date"])),
         r#abstract: normalised(r#abstract),
         blocks: normalised(reader.blocks(&tree["blocks"])),
@@ -221,10 +214,8 @@ impl<F: FnMut(&str) -> Option<String>> Reader<F> {
             }
             "Cite" => {
                 let citations = list(&c[0]);
-                let ids: Vec<String> = citations
-                    .iter()
-                    .map(|cited| text(&cited["citationId"]))
-                    .collect();
+                let ids = citations.iter().map(|cited| text(&cited["citationId"]));
+                let ids: Vec<String> = ids.collect();
                 if ids.is_empty() || !ids.iter().all(|id| key(id)) {
                     return read.extend(self.inlines(&c[1]));
                 }

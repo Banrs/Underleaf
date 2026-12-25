@@ -145,17 +145,10 @@ pub fn analyze(scan: &Scan, main: Option<&str>, shown: Option<&str>) -> Analysis
         tree: outline_tree(&walk.outline),
         words: walk.words,
         word_limit: None,
-        main: walk
-            .files
-            .first()
-            .is_some_and(|(file, _)| Some(*file) == main),
+        main: walk.files.first().is_some_and(|read| Some(read.0) == main),
         heading_styles: headings::heading_styles(class),
         packages: packages.into_iter().cloned().collect(),
-        files: walk
-            .files
-            .into_iter()
-            .map(|(file, _)| file.to_owned())
-            .collect(),
+        files: walk.files.iter().map(|read| read.0.to_owned()).collect(),
         outline: walk.outline,
     }
 }
@@ -320,11 +313,11 @@ fn warning(file: &str, line: u32, message: Message) -> LogItem {
 /// Whether the project has every `.bib` a bibliography command names, and those it has, as it spells them, each once.
 fn named_bibliographies(scan: &Scan, walk: &Walk) -> (bool, Vec<String>) {
     let (mut all, mut bibs) = (true, Vec::new());
-    for name in walk
+    let named = walk
         .files
         .iter()
-        .flat_map(|(_, facts)| &facts.bibliographies)
-    {
+        .flat_map(|(_, facts)| &facts.bibliographies);
+    for name in named {
         match scan.symbols.spelt(name) {
             Some(bib) if !bibs.contains(&bib) => bibs.push(bib),
             None => all = false,
@@ -377,15 +370,11 @@ pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
 
     let (every_bib_found, bibs) = named_bibliographies(scan, &walk);
     let entries = bibs.iter().filter_map(|bib| scan.facts.get_key_value(bib));
-    let entries: Vec<(&str, &Named)> = entries
-        .flat_map(|(bib, facts)| {
-            facts
-                .defined
-                .citations
-                .iter()
-                .map(move |c| (bib.as_str(), c))
-        })
-        .collect();
+    let entries = entries.flat_map(|(bib, facts)| {
+        let keys = facts.defined.citations.iter();
+        keys.map(move |key| (bib.as_str(), key))
+    });
+    let entries: Vec<(&str, &Named)> = entries.collect();
     items.extend(twice(entries.iter().copied(), |name, line, file| {
         messages::citation_defined_twice(name, line, file)
     }));
@@ -499,10 +488,8 @@ pub fn threads(facts: &BTreeMap<String, Arc<Facts>>) -> Vec<FileThreads> {
 
 /// Every citation key the project's sources cite, `*` among them when one cites every entry.
 pub fn cited(scan: &Scan) -> HashSet<String> {
-    let uses = scan
-        .facts
-        .values()
-        .flat_map(|facts| read(facts, &facts.uses));
+    let files = scan.facts.values();
+    let uses = files.flat_map(|facts| read(facts, &facts.uses));
     let cited = uses.filter(|used| used.kind == SymbolKind::Citation);
     cited.map(|used| used.name.clone()).collect()
 }

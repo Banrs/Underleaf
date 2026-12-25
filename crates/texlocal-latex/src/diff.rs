@@ -152,7 +152,11 @@ pub fn map_line(old: &str, new: &str, line: u32) -> u32 {
     mapped as u32
 }
 
-fn common<T: PartialEq>(a: impl Iterator<Item = T>, b: impl Iterator<Item = T>) -> usize {
+/// How many items two sequences start with in common.
+pub(crate) fn common<T: PartialEq>(
+    a: impl Iterator<Item = T>,
+    b: impl Iterator<Item = T>,
+) -> usize {
     a.zip(b).take_while(|(a, b)| a == b).count()
 }
 

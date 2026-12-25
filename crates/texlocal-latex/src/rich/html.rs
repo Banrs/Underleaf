@@ -30,16 +30,7 @@ const VOID: [&str; 14] = [
 /// How deep elements may nest; one deeper is read as closed, so reading and dropping the tree can't exhaust the stack.
 const DEPTH: usize = 128;
 
-const DROPPED: [&str; 8] = [
-    "head",
-    "style",
-    "script",
-    "title",
-    "o:p",
-    "annotation",
-    "template",
-    "noscript",
-];
+const DROPPED: &str = "head style script title o:p annotation template noscript";
 
 /// Word's `<![if !supportLists]>` block, read as an element, which holds a list paragraph's marker.
 const MARKER: &str = "[if !supportlists]";
@@ -515,7 +506,7 @@ fn hidden(element: &Element) -> bool {
             ("display", "none") | ("mso-hide", "all")
         )
     };
-    DROPPED.contains(&element.name.as_str())
+    DROPPED.split(' ').any(|name| name == element.name)
         || element.attribute("hidden").is_some()
         || element.attribute("aria-hidden") == Some("true")
         || element.declarations().any(unshown)

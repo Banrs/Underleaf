@@ -152,10 +152,8 @@ pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Findi
 /// with no DOI can be the same as two whose DOIs differ. Entries with the same key are left to the check for keys
 /// defined twice.
 fn duplicates(entries: &[Entry], cited: impl Fn(&Entry) -> bool) -> Vec<Option<usize>> {
-    let works: Vec<Work> = entries
-        .iter()
-        .map(|entry| Work::of(&entry.fields))
-        .collect();
+    let works = entries.iter().map(|entry| Work::of(&entry.fields));
+    let works: Vec<Work> = works.collect();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         if entry.repeated {
@@ -169,10 +167,8 @@ fn duplicates(entries: &[Entry], cited: impl Fn(&Entry) -> bool) -> Vec<Option<u
     }
     let mut targets = vec![None; entries.len()];
     for group in groups {
-        let keep = *group
-            .iter()
-            .find(|&&i| cited(&entries[i]))
-            .unwrap_or(&group[0]);
+        let kept = group.iter().find(|&&i| cited(&entries[i]));
+        let keep = *kept.unwrap_or(&group[0]);
         for i in group {
             if i != keep && !points_to(&entries[keep], entries[i].key) {
                 targets[i] = Some(keep);
@@ -253,10 +249,8 @@ fn unlike_most<'e, 'a>(entries: &'e [Entry<'a>]) -> Vec<(&'e Entry<'a>, &'a str,
         return Vec::new();
     };
     let like = shaped(regex).next().expect("a key in the shape").key;
-    let mut taken: HashSet<String> = entries
-        .iter()
-        .map(|entry| entry.key.to_lowercase())
-        .collect();
+    let keys = entries.iter().map(|entry| entry.key.to_lowercase());
+    let mut taken: HashSet<String> = keys.collect();
     let unlike = entries
         .iter()
         .filter(|entry| !entry.repeated && !regex.is_match(entry.key));
@@ -291,10 +285,8 @@ fn in_shape(shape: usize, [surname, year, word]: [Option<String>; 3]) -> Option<
 pub fn mergeable(bibs: &[(String, String)], remove: &str, keep: &str) -> Result<String, Message> {
     let entries = entries(bibs);
     let entry = |key| {
-        let entry = entries
-            .iter()
-            .find(|entry| entry.key == key)
-            .ok_or_else(|| messages::no_citation(key))?;
+        let entry = entries.iter().find(|entry| entry.key == key);
+        let entry = entry.ok_or_else(|| messages::no_citation(key))?;
         if entry.repeated {
             return Err(messages::citation_defined_twice(
                 key, entry.line, entry.file,

@@ -125,18 +125,14 @@ impl LogItem {
         let short = flat.strip_prefix("LaTeX Error: ").unwrap_or(&flat);
         let command = undefined_command(short);
         let (explain, fix) = explained(short, command.as_deref());
-        let topic = (kind == Severity::Warning && UNDEFINED_REFERENCE.is_match(short))
-            .then_some(Topic::UndefinedReference);
+        let undefined = kind == Severity::Warning && UNDEFINED_REFERENCE.is_match(short);
         Self {
-            kind,
-            file,
-            line,
             short: messages::tex(short),
-            message: messages::tex(text),
             command,
             explain,
             fix,
-            topic,
+            topic: undefined.then_some(Topic::UndefinedReference),
+            ..Self::new(kind, file, line, messages::tex(text))
         }
     }
 
@@ -409,6 +405,16 @@ struct Diagnostic<'a> {
     end: usize,
 }
 
+impl Diagnostic<'_> {
+    fn kind(&self) -> Severity {
+        if self.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+}
+
 fn diagnostic<'a>(lines: &[&str], i: usize, m: &Captures<'a>) -> Diagnostic<'a> {
     let named = m.name("file").map(|m| m.as_str());
     let error = named.is_some() || lines[i].starts_with("! ");
@@ -540,17 +546,8 @@ fn parse(log: &str, main_file: &str, ours: Option<Ours>) -> (Vec<LogItem>, Vec<L
                 let message = &mut found.message;
                 let (file, line_no) =
                     locate(found.named, found.line, &open, main_file, message, &project);
-                let kind = if found.error {
-                    Severity::Error
-                } else {
-                    Severity::Warning
-                };
-                items.push(LogItem::read(
-                    kind,
-                    file,
-                    line_no,
-                    found.message.trim().into(),
-                ));
+                let message = found.message.trim().into();
+                items.push(LogItem::read(found.kind(), file, line_no, message));
             }
             Some((Entry::BadBox, end)) => {
                 quiet_until = end;
@@ -598,25 +595,20 @@ pub fn bad_box(message: &str) -> Option<BadBox> {
 }
 
 pub fn parse_blg(blg: &str) -> Vec<LogItem> {
+    let said = |kind, text: &str| LogItem::read(kind, None, None, text.trim().to_owned());
     let mut items: Vec<LogItem> = Vec::new();
     let mut above = "";
     for line in blg.lines() {
         if let Some(m) = BIBTEX_ERROR.captures(line) {
             let file = project_path(m[3].trim());
             let message = if m[1].trim().is_empty() { above } else { &m[1] };
-            items.push(LogItem::read(
-                Severity::Error,
-                file.clone(),
-                file.and(m[2].parse().ok()),
-                message.trim().to_string(),
-            ));
+            items.push(LogItem {
+                line: file.as_ref().and(m[2].parse().ok()),
+                file,
+                ..said(Severity::Error, message)
+            });
         } else if let Some(message) = line.strip_prefix("Warning--") {
-            items.push(LogItem::read(
-                Severity::Warning,
-                None,
-                None,
-                message.trim().to_string(),
-            ));
+            items.push(said(Severity::Warning, message));
         } else if let Some(m) = BIBTEX_WARNING_PLACE.captures(line)
             && above.starts_with("Warning--")
             && let Some(warning) = items.last_mut()
@@ -629,7 +621,7 @@ pub fn parse_blg(blg: &str) -> Vec<LogItem> {
             } else {
                 Severity::Error
             };
-            items.push(LogItem::read(kind, None, None, m[2].trim().to_string()));
+            items.push(said(kind, &m[2]));
         }
         above = line;
     }
