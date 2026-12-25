@@ -141,6 +141,21 @@ fn return_after_begin_closes_the_environment() {
 }
 
 #[test]
+fn return_after_a_begin_inside_one_of_its_name_leaves_the_outer_its_end() {
+    let list =
+        |inner: &str| format!("\\begin{{itemize}}\n\\begin{{itemize}}{inner}\n\\end{{itemize}}\n");
+    let inserted = |text: &str| {
+        let mut doc = SourceDocument::new(text);
+        let answer = run(&mut doc, "InsertNewline", json!({ "selection": caret(31) }));
+        answer["edit"]["text"].clone()
+    };
+    assert_eq!(inserted(&list("")), "\n  \n\\end{itemize}");
+    let document = format!("{}\\end{{document}}", list(""));
+    assert_eq!(inserted(&document), "\n  \n\\end{itemize}");
+    assert_eq!(inserted(&list("\n\\end{itemize}")), "\n  ");
+}
+
+#[test]
 fn return_after_begin_keeps_an_existing_end_beyond_the_mirroring_limit() {
     let text = format!(
         "\\begin{{itemize}}\n{}\\end{{itemize}}",

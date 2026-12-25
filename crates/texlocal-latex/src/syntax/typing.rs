@@ -329,17 +329,32 @@ impl SourceDocument {
         }
     }
 
+    /// The `\end` of the `\begin` at `at`, or the `\begin` of the `\end` there. An `\end` that would leave one around
+    /// it of the same name without its own is that one's, as when the `\begin` at `at` was just typed inside it.
     pub(super) fn environment_partner(&mut self, at: usize, until: usize) -> Option<usize> {
         let mut scanner = self.scans.resume(&self.text, at, at).scanner;
         let units = &self.text.units;
         let until = until.min(units.len());
-        let mut partner = Partner { at, found: None };
+        let mut partner = Partner {
+            at,
+            found: None,
+            outermost: at,
+            closed: false,
+        };
         scanner.run(units, at + 1, &mut partner);
-        while partner.found.is_none() && scanner.i < until && scanner.groups().any(|g| g.open == at)
+        let Some(begun) = scanner.groups().find(|g| g.open == at) else {
+            return partner.found;
+        };
+        let name = begun.environment();
+        let same = scanner.groups().filter(|g| g.environment() == name);
+        partner.outermost = same.last()?.open;
+        while !partner.closed
+            && scanner.i < until
+            && scanner.groups().any(|g| g.open == partner.outermost)
         {
             scanner.run(units, (scanner.i + 1024).min(until), &mut partner);
         }
-        partner.found
+        partner.found.filter(|_| partner.closed)
     }
 
     pub(crate) fn partner(&self, at: u32) -> Option<u32> {
@@ -382,6 +397,8 @@ impl SourceDocument {
 struct Partner {
     at: usize,
     found: Option<usize>,
+    outermost: usize,
+    closed: bool,
 }
 
 impl Visit for Partner {
@@ -391,6 +408,7 @@ impl Visit for Partner {
         } else if close.start == self.at {
             self.found = Some(group.open);
         }
+        self.closed |= group.open == self.outermost;
     }
 }
 

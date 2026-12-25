@@ -475,6 +475,21 @@ fn renaming_an_environment_renames_its_end() {
 }
 
 #[test]
+fn renaming_a_begin_without_an_end_leaves_the_end_of_the_one_around_it() {
+    let mut doc = SourceDocument::new("\\begin{itemize}\n\\begin{itemize}\n\\end{itemize}");
+    let inside = TextRange {
+        start: 30,
+        length: 0,
+    };
+    doc.select(inside, false);
+    typed(&mut doc, 23, 7, "enumerate");
+    assert_eq!(
+        doc.text(),
+        "\\begin{itemize}\n\\begin{enumerate}\n\\end{itemize}"
+    );
+}
+
+#[test]
 fn renaming_an_environment_looks_for_its_end_only_so_far_ahead() {
     let text = format!(
         "\\begin{{itemize}}\n{}\\end{{itemize}}",
