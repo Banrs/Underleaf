@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
-use std::fmt::Write;
 
 use serde_json::Value;
 
-use crate::ir::{Def, Field, Ir, PAYLOAD, Request, Shape, Ty, case};
+use crate::ir::{Def, Field, Ir, PAYLOAD, Shape, Ty, case};
 
 const PREAMBLE: &str = r#"import Foundation
 import Observation
@@ -24,23 +23,40 @@ nonisolated struct Done: Decodable, Hashable, Sendable {
 }
 "#;
 
+const DECODING: &str = "    init(from decoder: any Decoder) throws {
+        let wire = try decoder.container(keyedBy: CodingKeys.self)
+        switch try wire.decode(String.self, forKey: .type) {
+";
+const DECODED: &str = r#"        case let type: throw DecodingError.dataCorruptedError(forKey: .type, in: wire, debugDescription: "No case \(type)")
+        }
+    }
+"#;
+const ENCODING: &str = "    func encode(to encoder: any Encoder) throws {
+        var wire = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+";
+
 pub fn file(ir: &Ir) -> String {
     let mut out = PREAMBLE.to_owned();
     let mut seen = BTreeSet::new();
     let groups = ir.requests.iter().map(|r| r.group.as_str());
     for group in groups.filter(|group| seen.insert(*group)) {
-        writeln!(
-            out,
-            "\nnonisolated protocol {group}Request: WireRequest {{}}"
-        )
-        .unwrap();
+        out += &format!("\nnonisolated protocol {group}Request: WireRequest {{}}\n");
     }
     let generic = ir.holding_payload();
-    out += &types(ir, &generic);
-    for sections in &ir.stores {
-        store(&mut out, sections, ir, &generic);
+    let mut swift = Swift { ir, generic, out };
+    for (name, def) in &ir.defs {
+        swift.out.push('\n');
+        match &def.shape {
+            Shape::Struct(fields) => swift.structure(name, def, fields),
+            Shape::Units(units) => swift.enumeration(name, def, units),
+            Shape::Union(cases) => swift.union(name, def, cases),
+        }
     }
-    out
+    for sections in &ir.stores {
+        swift.store(sections);
+    }
+    swift.out
 }
 
 // Strings in Swift, as macOS asks the user before the test host reads ~/Documents.
@@ -58,40 +74,6 @@ fn raw(text: &str) -> String {
     let most = runs.map(|after| after.len() - after.trim_start_matches('#').len());
     let hashes = "#".repeat(most.max().unwrap_or(0) + 1);
     format!("{hashes}\"{text}\"{hashes}")
-}
-
-fn types(ir: &Ir, generic: &BTreeSet<&str>) -> String {
-    let mut out = String::new();
-    for (name, def) in &ir.defs {
-        let request = ir.requests.iter().find(|r| r.name == *name);
-        out.push('\n');
-        match &def.shape {
-            Shape::Struct(fields) => structure(&mut out, name, def, fields, request, generic),
-            Shape::Units(units) => {
-                let packed = ir.packed.contains(name);
-                enumeration(&mut out, name, def, units, packed);
-            }
-            Shape::Union(cases) => union(&mut out, name, def, cases, generic),
-        }
-    }
-    out
-}
-
-fn swift(ty: &Ty, generic: &BTreeSet<&str>) -> String {
-    match ty {
-        Ty::Bool => "Bool".into(),
-        Ty::Int => "Int".into(),
-        Ty::UInt64 => "UInt64".into(),
-        Ty::Double => "Double".into(),
-        Ty::String => "String".into(),
-        Ty::Data => "Data".into(),
-        Ty::Done => "Done".into(),
-        Ty::List(ty) => format!("[{}]", swift(ty, generic)),
-        Ty::Map(ty) => format!("[String: {}]", swift(ty, generic)),
-        Ty::Optional(ty) => format!("{}?", swift(ty, generic)),
-        Ty::Named(name) if generic.contains(name.as_str()) => format!("{name}<{PAYLOAD}>"),
-        Ty::Named(name) => name.clone(),
-    }
 }
 
 fn ident(name: &str) -> String {
@@ -114,164 +96,150 @@ fn conformances(def: &Def) -> &'static str {
     }
 }
 
-fn declared(name: &str, def: &Def, generic: &BTreeSet<&str>) -> String {
-    if generic.contains(name) {
-        format!("{name}<{PAYLOAD}: Decodable & Sendable>: Decodable, Sendable")
-    } else {
-        format!("{name}: {}", conformances(def))
-    }
+/// The Swift written so far.
+struct Swift<'a> {
+    ir: &'a Ir,
+    generic: BTreeSet<&'a str>,
+    out: String,
 }
 
-fn structure(
-    out: &mut String,
-    name: &str,
-    def: &Def,
-    fields: &[Field],
-    request: Option<&Request>,
-    generic: &BTreeSet<&str>,
-) {
-    match request {
-        Some(request) => {
-            writeln!(
-                out,
-                "nonisolated struct {name}: {}Request {{",
-                request.group
-            )
-            .unwrap();
-            let reply = swift(&request.reply, generic);
-            writeln!(out, "    typealias Reply = {reply}").unwrap();
-            writeln!(out, "    static let command = \"{name}\"").unwrap();
+impl Swift<'_> {
+    fn ty(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Bool => "Bool".into(),
+            Ty::Int => "Int".into(),
+            Ty::UInt64 => "UInt64".into(),
+            Ty::Double => "Double".into(),
+            Ty::String => "String".into(),
+            Ty::Data => "Data".into(),
+            Ty::Done => "Done".into(),
+            Ty::List(ty) => format!("[{}]", self.ty(ty)),
+            Ty::Map(ty) => format!("[String: {}]", self.ty(ty)),
+            Ty::Optional(ty) => format!("{}?", self.ty(ty)),
+            Ty::Named(name) if self.generic.contains(name.as_str()) => {
+                format!("{name}<{PAYLOAD}>")
+            }
+            Ty::Named(name) => name.clone(),
+        }
+    }
+
+    fn declared(&self, name: &str, def: &Def) -> String {
+        if self.generic.contains(name) {
+            format!("{name}<{PAYLOAD}: Decodable & Sendable>: Decodable, Sendable")
+        } else {
+            format!("{name}: {}", conformances(def))
+        }
+    }
+
+    fn structure(&mut self, name: &str, def: &Def, fields: &[Field]) {
+        if let Some(request) = self.ir.requests.iter().find(|r| r.name == name) {
+            let (group, reply) = (&request.group, self.ty(&request.reply));
+            self.out += &format!("nonisolated struct {name}: {group}Request {{\n");
+            self.out += &format!("    typealias Reply = {reply}\n");
+            self.out += &format!("    static let command = \"{name}\"\n");
             if !fields.is_empty() {
-                out.push('\n');
+                self.out.push('\n');
             }
+        } else {
+            let declared = self.declared(name, def);
+            self.out += &format!("nonisolated struct {declared} {{\n");
         }
-        None => {
-            let declared = declared(name, def, generic);
-            writeln!(out, "nonisolated struct {declared} {{").unwrap();
+        for field in fields {
+            self.out += &format!("    var {}: {}\n", ident(&field.name), self.ty(&field.ty));
         }
+        self.out += "}\n";
     }
-    for field in fields {
-        let ty = swift(&field.ty, generic);
-        writeln!(out, "    var {}: {ty}", ident(&field.name)).unwrap();
-    }
-    out.push_str("}\n");
-}
 
-fn store(out: &mut String, sections: &str, ir: &Ir, generic: &BTreeSet<&str>) {
-    let Shape::Union(cases) = &ir.defs[sections].shape else {
-        unreachable!("a store's sections are checked")
-    };
-    let name = sections.trim_end_matches("Section");
-    writeln!(out, "\n@Observable\nfinal class {name}Store {{").unwrap();
-    for (case, ty) in cases {
-        let ty = ty.as_ref().expect("a store's sections are checked");
-        let (ty, initial) = match ty {
-            Ty::List(_) => (swift(ty, generic), " = []"),
-            Ty::Optional(_) => (swift(ty, generic), ""),
-            _ => (format!("{}?", swift(ty, generic)), ""),
+    fn store(&mut self, sections: &str) {
+        let Shape::Union(cases) = &self.ir.defs[sections].shape else {
+            unreachable!("a store's sections are checked")
         };
-        writeln!(out, "    private(set) var {}: {ty}{initial}", ident(case)).unwrap();
-    }
-    writeln!(out, "\n    func apply(_ section: {sections}) {{").unwrap();
-    out.push_str("        switch section {\n");
-    for (case, _) in cases {
-        writeln!(out, "        case .{case}(let value): self.{case} = value").unwrap();
-    }
-    out.push_str("        }\n    }\n}\n");
-}
-
-fn enumeration(
-    out: &mut String,
-    name: &str,
-    def: &Def,
-    units: &[(String, Option<String>)],
-    packed: bool,
-) {
-    let declared = if packed {
-        "UInt32, CaseIterable, Hashable, Sendable".to_owned()
-    } else {
-        let codable = conformances(def).replace(", Hashable", ", CaseIterable, Hashable");
-        format!("String, {codable}")
-    };
-    writeln!(out, "nonisolated enum {name}: {declared} {{").unwrap();
-    let cases: Vec<String> = (units.iter().enumerate())
-        .map(|(place, (unit, _))| match case(unit, name) {
-            case if packed => format!("{} = {place}", ident(&case)),
-            case if case != *unit => format!("{} = \"{unit}\"", ident(&case)),
-            case => ident(&case),
-        })
-        .collect();
-    let valued = cases.iter().any(|case| case.contains(" = "));
-    let between = if valued { "\n    case " } else { ", " };
-    writeln!(out, "    case {}", cases.join(between)).unwrap();
-    if units.iter().all(|(_, title)| title.is_some()) {
-        out.push_str("\n    var title: String {\n        switch self {\n");
-        for (unit, title) in units {
-            let title = title.as_deref().unwrap_or_default();
-            writeln!(out, "        case .{unit}: \"{title}\"").unwrap();
+        let name = sections.trim_end_matches("Section");
+        self.out += &format!("\n@Observable\nfinal class {name}Store {{\n");
+        for (case, ty) in cases {
+            let ty = ty.as_ref().expect("a store's sections are checked");
+            let rest = match ty {
+                Ty::List(_) => " = []",
+                Ty::Optional(_) => "",
+                _ => "?",
+            };
+            let (case, ty) = (ident(case), self.ty(ty));
+            self.out += &format!("    private(set) var {case}: {ty}{rest}\n");
         }
-        out.push_str("        }\n    }\n");
+        self.out += &format!("\n    func apply(_ section: {sections}) {{\n");
+        self.out += "        switch section {\n";
+        for (case, _) in cases {
+            self.out += &format!("        case .{case}(let value): self.{case} = value\n");
+        }
+        self.out += "        }\n    }\n}\n";
     }
-    out.push_str("}\n");
-}
 
-fn union(
-    out: &mut String,
-    name: &str,
-    def: &Def,
-    cases: &[(String, Option<Ty>)],
-    generic: &BTreeSet<&str>,
-) {
-    let declared = declared(name, def, generic);
-    writeln!(out, "nonisolated enum {declared} {{").unwrap();
-    for (case, value) in cases {
-        let value = value
-            .as_ref()
-            .map(|ty| format!("({})", swift(ty, generic)))
-            .unwrap_or_default();
-        writeln!(out, "    case {}{value}", ident(case)).unwrap();
-    }
-    out.push_str("\n    enum CodingKeys: String, CodingKey { case type, value }\n}\n");
-    writeln!(out, "\nnonisolated extension {name} {{").unwrap();
-    if def.decoded {
-        out.push_str("    init(from decoder: any Decoder) throws {\n");
-        out.push_str("        let wire = try decoder.container(keyedBy: CodingKeys.self)\n");
-        out.push_str("        switch try wire.decode(String.self, forKey: .type) {\n");
-        for (case, value) in cases {
-            match value {
-                Some(ty) => writeln!(
-                    out,
-                    "        case \"{case}\": self = .{case}(try wire.decode({}.self, forKey: .value))",
-                    swift(ty, generic)
-                ),
-                None => writeln!(out, "        case \"{case}\": self = .{case}"),
+    fn enumeration(&mut self, name: &str, def: &Def, units: &[(String, Option<String>)]) {
+        let packed = self.ir.packed.iter().any(|kind| kind == name);
+        let declared = if packed {
+            "UInt32, CaseIterable, Hashable, Sendable".to_owned()
+        } else {
+            let codable = conformances(def).replace(", Hashable", ", CaseIterable, Hashable");
+            format!("String, {codable}")
+        };
+        self.out += &format!("nonisolated enum {name}: {declared} {{\n");
+        let cases: Vec<String> = (units.iter().enumerate())
+            .map(|(place, (unit, _))| match case(unit, name) {
+                case if packed => format!("{} = {place}", ident(&case)),
+                case if case != *unit => format!("{} = \"{unit}\"", ident(&case)),
+                case => ident(&case),
+            })
+            .collect();
+        let valued = cases.iter().any(|case| case.contains(" = "));
+        let between = if valued { "\n    case " } else { ", " };
+        self.out += &format!("    case {}\n", cases.join(between));
+        if units.iter().all(|(_, title)| title.is_some()) {
+            self.out += "\n    var title: String {\n        switch self {\n";
+            for (unit, title) in units {
+                let title = title.as_deref().unwrap_or_default();
+                self.out += &format!("        case .{unit}: \"{title}\"\n");
             }
-            .unwrap();
+            self.out += "        }\n    }\n";
         }
-        out.push_str(concat!(
-            "        case let type: throw DecodingError.dataCorruptedError(",
-            "forKey: .type, in: wire, debugDescription: \"No case \\(type)\")\n",
-        ));
-        out.push_str("        }\n    }\n");
+        self.out += "}\n";
     }
-    if def.encoded {
+
+    fn union(&mut self, name: &str, def: &Def, cases: &[(String, Option<Ty>)]) {
+        let declared = self.declared(name, def);
+        self.out += &format!("nonisolated enum {declared} {{\n");
+        for (case, value) in cases {
+            let value = value.as_ref().map(|ty| format!("({})", self.ty(ty)));
+            self.out += &format!("    case {}{}\n", ident(case), value.unwrap_or_default());
+        }
+        self.out += "\n    enum CodingKeys: String, CodingKey { case type, value }\n}\n";
+        self.out += &format!("\nnonisolated extension {name} {{\n");
         if def.decoded {
-            out.push('\n');
-        }
-        out.push_str("    func encode(to encoder: any Encoder) throws {\n");
-        out.push_str("        var wire = encoder.container(keyedBy: CodingKeys.self)\n");
-        out.push_str("        switch self {\n");
-        for (case, value) in cases {
-            match value {
-                Some(_) => writeln!(
-                    out,
-                    "        case .{case}(let value):\n            try wire.encode(\"{case}\", forKey: .type)\n            try wire.encode(value, forKey: .value)"
-                ),
-                None => writeln!(out, "        case .{case}: try wire.encode(\"{case}\", forKey: .type)"),
+            self.out += DECODING;
+            for (case, value) in cases {
+                let value = value
+                    .as_ref()
+                    .map(|ty| format!("(try wire.decode({}.self, forKey: .value))", self.ty(ty)));
+                let value = value.unwrap_or_default();
+                self.out += &format!("        case \"{case}\": self = .{case}{value}\n");
             }
-            .unwrap();
+            self.out += DECODED;
         }
-        out.push_str("        }\n    }\n");
+        if def.encoded {
+            if def.decoded {
+                self.out.push('\n');
+            }
+            self.out += ENCODING;
+            for (case, value) in cases {
+                let encode = format!("try wire.encode(\"{case}\", forKey: .type)");
+                self.out += &match value {
+                    Some(_) => format!(
+                        "        case .{case}(let value):\n            {encode}\n            try wire.encode(value, forKey: .value)\n"
+                    ),
+                    None => format!("        case .{case}: {encode}\n"),
+                };
+            }
+            self.out += "        }\n    }\n";
+        }
+        self.out += "}\n";
     }
-    out.push_str("}\n");
 }

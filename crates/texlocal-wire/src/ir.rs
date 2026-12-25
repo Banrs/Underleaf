@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 pub const PAYLOAD: &str = "Payload";
 
@@ -174,27 +174,22 @@ impl Ty {
     }
 }
 
+/// Whether a name is letters and digits, the first of them as `first` asks.
+fn plain(name: &str, first: fn(&char) -> bool) -> bool {
+    name.starts_with(|c| first(&c)) && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 fn type_name(name: &str, defs: &Map<String, Value>) {
-    let mut chars = name.chars();
-    assert!(
-        chars.next().is_some_and(|c| c.is_ascii_uppercase())
-            && chars.all(|c| c.is_ascii_alphanumeric()),
-        "{name} isn't a plain type name"
-    );
+    let plain = plain(name, char::is_ascii_uppercase);
+    assert!(plain, "{name} isn't a plain type name");
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    assert!(
-        base == name || !defs.contains_key(base),
-        "two types are named {base}"
-    );
+    let alone = base == name || !defs.contains_key(base);
+    assert!(alone, "two types are named {base}");
 }
 
 fn member_name(name: &str, of: &str) -> String {
-    let mut chars = name.chars();
-    assert!(
-        chars.next().is_some_and(|c| c.is_ascii_lowercase())
-            && chars.all(|c| c.is_ascii_alphanumeric()),
-        "{of}.{name} isn't camelCase"
-    );
+    let plain = plain(name, char::is_ascii_lowercase);
+    assert!(plain, "{of}.{name} isn't camelCase");
     name.into()
 }
 
@@ -205,116 +200,81 @@ pub fn case(unit: &str, of: &str) -> String {
     member_name(&(first + &rest.collect::<String>()), of)
 }
 
-fn object(schema: &Value) -> &Map<String, Value> {
-    let Value::Object(schema) = schema else {
+/// Checks that a schema has only what is read here, so that nothing is passed over.
+fn checked(schema: &Value) {
+    let Value::Object(fields) = schema else {
         panic!("an untyped value: {schema}")
     };
-    const KNOWN: &[&str] = &[
-        "$ref",
-        "additionalProperties",
-        "anyOf",
-        "const",
-        "contentEncoding",
-        "default",
-        "enum",
-        "format",
-        "items",
-        "maximum",
-        "minimum",
-        "oneOf",
-        "properties",
-        "required",
-        "title",
-        "type",
-        "uniqueItems",
-    ];
-    if let Some(key) = schema.keys().find(|key| !KNOWN.contains(&key.as_str())) {
-        panic!(
-            "a shape Swift isn't written for ({key}): {}",
-            Value::Object(schema.clone())
-        )
+    const KNOWN: &str = "$ref additionalProperties anyOf const contentEncoding default enum format items maximum \
+        minimum oneOf properties required title type uniqueItems";
+    let known = |key: &&String| KNOWN.split_whitespace().any(|known| known == *key);
+    if let Some(key) = fields.keys().find(|key| !known(key)) {
+        panic!("a shape Swift isn't written for ({key}): {schema}")
     }
-    schema
 }
 
 fn ty(schema: &Value) -> Ty {
-    let schema = object(schema);
-    if let Some(Value::String(reference)) = schema.get("$ref") {
-        let name = reference
-            .strip_prefix("#/$defs/")
-            .expect("a local reference");
-        return Ty::Named(name.into());
+    checked(schema);
+    if let Some(reference) = schema["$ref"].as_str() {
+        let name = reference.strip_prefix("#/$defs/");
+        return Ty::Named(name.expect("a local reference").into());
     }
-    if let Some(Value::Array(options)) = schema.get("anyOf") {
-        let [some, none] = options.as_slice() else {
-            panic!("an untagged union: {options:?}")
-        };
-        assert!(
-            none == &serde_json::json!({ "type": "null" }),
-            "an untagged union: {options:?}"
-        );
-        return optional(ty(some));
+    match schema["anyOf"].as_array().map(Vec::as_slice) {
+        Some([some, none]) if *none == json!({ "type": "null" }) => return optional(ty(some)),
+        Some(options) => panic!("an untagged union: {options:?}"),
+        None => {}
     }
-    let kind = match schema.get("type") {
-        Some(Value::Array(kinds)) => match kinds.as_slice() {
-            [Value::String(kind), Value::String(null)] if null == "null" => {
+    let kind = match &schema["type"] {
+        Value::Array(kinds) => match kinds.as_slice() {
+            [kind, null] if null == "null" => {
                 let mut one = schema.clone();
-                one.insert("type".into(), kind.as_str().into());
-                return optional(ty(&Value::Object(one)));
+                one["type"] = kind.clone();
+                return optional(ty(&one));
             }
             _ => panic!("a value of several types: {kinds:?}"),
         },
-        Some(Value::String(kind)) => kind.as_str(),
-        _ => panic!("a value of no type: {}", Value::Object(schema.clone())),
+        Value::String(kind) => kind.as_str(),
+        _ => panic!("a value of no type: {schema}"),
     };
-    assert!(
-        !schema.contains_key("enum")
-            && !schema.contains_key("const")
-            && !schema.contains_key("oneOf"),
-        "an enum that isn't named"
-    );
+    let named = ["enum", "const", "oneOf"]
+        .iter()
+        .all(|key| schema[key].is_null());
+    assert!(named, "an enum that isn't named");
     match kind {
         "boolean" => Ty::Bool,
-        "integer" if schema.get("format") == Some(&"uint64".into()) => Ty::UInt64,
+        "integer" if schema["format"] == "uint64" => Ty::UInt64,
         "integer" => Ty::Int,
         "number" => Ty::Double,
-        "string" => match schema.get("contentEncoding") {
-            None => Ty::String,
-            Some(base64) if base64 == "base64" => Ty::Data,
-            Some(other) => panic!("a string encoded as {other}"),
+        "string" => match &schema["contentEncoding"] {
+            Value::Null => Ty::String,
+            base64 if base64 == "base64" => Ty::Data,
+            other => panic!("a string encoded as {other}"),
         },
         "null" => Ty::Done,
         "array" => Ty::List(Box::new(ty(&schema["items"]))),
-        "object" if !schema.contains_key("properties") => {
-            match schema.get("additionalProperties") {
-                Some(Value::Bool(_)) | None => panic!("a map of untyped values"),
-                Some(values) => Ty::Map(Box::new(ty(values))),
-            }
-        }
-        _ => panic!(
-            "a nested struct that isn't named: {}",
-            Value::Object(schema.clone())
-        ),
+        "object" if schema["properties"].is_null() => match &schema["additionalProperties"] {
+            Value::Bool(_) | Value::Null => panic!("a map of untyped values"),
+            values => Ty::Map(Box::new(ty(values))),
+        },
+        _ => panic!("a nested struct that isn't named: {schema}"),
     }
 }
 
 fn optional(ty: Ty) -> Ty {
-    assert!(
-        !matches!(ty, Ty::Optional(_) | Ty::Done),
-        "an optional that is optional again"
-    );
+    let once = !matches!(ty, Ty::Optional(_) | Ty::Done);
+    assert!(once, "an optional that is optional again");
     Ty::Optional(Box::new(ty))
 }
 
 fn shape(name: &str, schema: &Value, way: Way) -> Shape {
-    let schema = object(schema);
-    if let Some(Value::Array(options)) = schema.get("oneOf") {
+    checked(schema);
+    if let Some(options) = schema["oneOf"].as_array() {
         return choices(name, options);
     }
-    assert!(!schema.contains_key("anyOf"), "{name} is an untagged union");
-    match schema.get("type") {
-        Some(kind) if kind == "string" => {
-            let Some(Value::Array(units)) = schema.get("enum") else {
+    assert!(schema["anyOf"].is_null(), "{name} is an untagged union");
+    match schema["type"].as_str() {
+        Some("string") => {
+            let Some(units) = schema["enum"].as_array() else {
                 panic!("{name} is a string, not a struct or an enum")
             };
             let units: Vec<_> = units.iter().map(|unit| unit.as_str().unwrap()).collect();
@@ -322,80 +282,58 @@ fn shape(name: &str, schema: &Value, way: Way) -> Shape {
             assert!(cases.len() == units.len(), "{name} has a case twice");
             Shape::Units(units.into_iter().map(|unit| (unit.into(), None)).collect())
         }
-        Some(kind) if kind == "object" => fields(name, schema, way),
+        Some("object") => fields(name, schema, way),
         _ => panic!("{name} is neither a struct nor an enum"),
     }
 }
 
-fn fields(name: &str, schema: &Map<String, Value>, way: Way) -> Shape {
-    match schema.get("additionalProperties") {
-        Some(Value::Bool(false)) => {}
-        None => assert!(
+fn fields(name: &str, schema: &Value, way: Way) -> Shape {
+    match schema["additionalProperties"] {
+        Value::Bool(false) => {}
+        Value::Null => assert!(
             way == Way::Out,
             "{name} is read by the core without deny_unknown_fields"
         ),
-        Some(_) => panic!("{name} keeps unknown fields"),
+        _ => panic!("{name} keeps unknown fields"),
     }
-    let empty = Map::new();
-    let properties = match schema.get("properties") {
-        Some(Value::Object(properties)) => properties,
-        _ => &empty,
-    };
-    let required = |field: &str| {
-        let required = schema.get("required").and_then(Value::as_array);
-        required.is_some_and(|required| required.iter().any(|r| r == field))
-    };
-    let fields = properties.iter().map(|(field, schema)| {
+    let properties = schema["properties"].as_object().into_iter().flatten();
+    let required = schema["required"].as_array();
+    let fields = properties.map(|(field, schema)| {
         assert!(field != "type", "{name} has a field named type");
-        let required = required(field);
-        let field = Field {
-            name: member_name(field, name),
-            ty: ty(schema),
-        };
-        assert!(field.ty != Ty::Done, "{name}.{} is always null", field.name);
+        let required = required.is_some_and(|required| required.iter().any(|r| r == field));
+        let (field, ty) = (member_name(field, name), ty(schema));
+        assert!(ty != Ty::Done, "{name}.{field} is always null");
         assert!(
-            required || matches!(field.ty, Ty::Optional(_)),
-            "{name}.{} can be left out but isn't optional",
-            field.name
+            required || matches!(ty, Ty::Optional(_)),
+            "{name}.{field} can be left out but isn't optional"
         );
-        field
+        Field { name: field, ty }
     });
     Shape::Struct(fields.collect())
 }
 
 fn choices(name: &str, options: &[Value]) -> Shape {
+    options.iter().for_each(checked);
     let unit = |option: &Value| {
-        let option = object(option);
-        let (Some(Value::String(unit)), true) = (
-            option.get("const"),
-            option.get("type") == Some(&"string".into()),
-        ) else {
-            return None;
-        };
-        let title = option
-            .get("title")
-            .map(|title| title.as_str().unwrap().to_owned());
-        Some((
-            member_name(unit, name),
-            Some(title.unwrap_or_else(|| panic!("{name} titles only some cases"))),
-        ))
+        let unit = option["const"]
+            .as_str()
+            .filter(|_| option["type"] == "string")?;
+        let title = option["title"].as_str().map(str::to_owned);
+        assert!(title.is_some(), "{name} titles only some cases");
+        Some((member_name(unit, name), title))
     };
     if let Some(units) = options.iter().map(unit).collect::<Option<Vec<_>>>() {
         return Shape::Units(units);
     }
     let case = |option: &Value| {
-        let option = object(option);
-        let properties = option.get("properties").and_then(Value::as_object);
-        let properties = properties.unwrap_or_else(|| panic!("{name} isn't a tagged union"));
-        let tag = properties
-            .get("type")
-            .and_then(|tag| tag.get("const"))
-            .and_then(Value::as_str);
+        let Some(properties) = option["properties"].as_object() else {
+            panic!("{name} isn't a tagged union")
+        };
+        let tag = properties.get("type").and_then(|tag| tag["const"].as_str());
         let tag = tag.unwrap_or_else(|| panic!("{name} isn't tagged by type"));
         let value = properties.get("value").map(ty);
         let keys = properties.len() == 1 + usize::from(value.is_some());
-        let required = option.get("required").and_then(Value::as_array);
-        let required = required.map_or(0, Vec::len) == properties.len();
+        let required = option["required"].as_array().map_or(0, Vec::len) == properties.len();
         assert!(
             keys && required,
             "{name} isn't adjacently tagged as type and value"
