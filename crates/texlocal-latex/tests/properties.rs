@@ -2,7 +2,7 @@ mod common;
 
 use std::ops::RangeInclusive;
 
-use common::run;
+use common::{Asked, edits, range};
 use serde_json::{Value, json};
 use texlocal_latex::syntax::{Source, SourceDocument, TextRange};
 use texlocal_latex::utf16;
@@ -98,7 +98,7 @@ impl Rng {
         } else {
             self.below(12) as u32
         };
-        json!({ "start": start, "length": length })
+        range(start, length)
     }
 
     /// Selections as the editor gives them, in order and apart, though now and then out of order or past the end.
@@ -109,7 +109,7 @@ impl Rng {
         }
         let mut bounds: Vec<usize> = (0..2 * count).map(|_| self.below(len + 1)).collect();
         bounds.sort_unstable();
-        let range = |pair: &[usize]| json!({ "start": pair[0], "length": pair[1] - pair[0] });
+        let range = |pair: &[usize]| range(pair[0], pair[1] - pair[0]);
         Value::Array(bounds.chunks(2).map(range).collect())
     }
 }
@@ -150,16 +150,6 @@ fn selected_ends(answer: &Value) -> Vec<u64> {
     let mut ends: Vec<u64> = selections.chain(one).map(end).collect();
     ends.extend(answer["caret"].as_u64());
     ends
-}
-
-/// The edits an answer asks for, which the editor makes back to front.
-fn edits(call: &str, answer: &Value) -> Vec<Value> {
-    let edits = match call {
-        "ToggleComment" => answer,
-        _ if answer["edit"].is_object() => return vec![answer["edit"].clone()],
-        _ => &answer["edits"],
-    };
-    edits.as_array().cloned().unwrap_or_default()
 }
 
 fn args(rng: &mut Rng, call: &str, len: usize) -> Value {
@@ -328,27 +318,24 @@ fn answers(doc: &mut SourceDocument, rng: &mut Rng) -> Vec<Value> {
         runs.map(|h| json!([h.start, h.length, format!("{:?}", h.kind)]))
             .collect()
     };
-    let whole = json!({ "start": 0, "length": len });
+    let whole = range(0, len);
     let mut found = vec![highlights(doc, window), highlights(doc, (0, len as u32))];
+    let mut ask = |call: &str, args: Value| found.push(doc.ask(call, args));
     for checker in ["spelling", "writingTools"] {
-        found.push(run(
-            doc,
+        ask(
             "CodeRanges",
             json!({ "selection": whole, "checker": checker }),
-        ));
+        );
     }
-    found.push(run(doc, "Words", json!({ "selection": whole })));
+    ask("Words", json!({ "selection": whole }));
     for _ in 0..4 {
         let (caret, selection) = (rng.below(len + 1), rng.range(len));
-        found.push(run(doc, "MathAt", json!({ "caret": caret })));
-        found.push(run(
-            doc,
-            "InsertSymbol",
-            json!({ "command": "\\alpha", "selection": selection }),
-        ));
-        found.push(run(doc, "StylesAt", json!({ "selection": selection })));
+        ask("MathAt", json!({ "caret": caret }));
+        let symbol = json!({ "command": "\\alpha", "selection": selection });
+        ask("InsertSymbol", symbol);
+        ask("StylesAt", json!({ "selection": selection }));
     }
-    found.push(run(doc, "Folds", json!({})));
+    ask("Folds", json!({}));
     found
 }
 
