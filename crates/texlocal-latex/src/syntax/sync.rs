@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 use std::ops::{Range, RangeInclusive};
 
-use super::scan::{Group, Scanner, Visit, blank_line, tex_space};
+use super::headings::LEVELS;
+use super::scan::{Group, Scanner, Visit, blank_line, spaces_end};
 use super::{SourceDocument, Text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,13 +32,21 @@ fn kind(name: &str) -> Kind {
 }
 
 #[derive(Default)]
-struct Found {
+pub(super) struct Found {
     // An environment's name, empty for a verbatim one, and where its `\begin` and `\end` are.
-    environments: Vec<(String, usize, usize)>,
-    comments: Vec<usize>,
+    pub(super) environments: Vec<(String, usize, usize)>,
+    // Where a heading's command starts and its name ends, and how deep it is.
+    pub(super) headings: Vec<(usize, usize, usize)>,
+    pub(super) comments: Vec<usize>,
 }
 
 impl Visit for Found {
+    fn command(&mut self, name: &str, start: usize, name_end: usize) {
+        if let Some(depth) = LEVELS.iter().position(|level| level.0 == name) {
+            self.headings.push((start, name_end, depth));
+        }
+    }
+
     fn closed(&mut self, group: &Group, close: Range<usize>) {
         if let Some(name) = group.environment() {
             self.environments
@@ -68,7 +77,7 @@ pub fn labelled_lines(text: &str, line: u32) -> RangeInclusive<u32> {
     let text = Text::new(text);
     let mut found = Found::default();
     Scanner::whole(&text.units, &mut found);
-    let line_of = |at: usize| text.line_index(at as u32) as u32 + 1;
+    let line_of = |at: usize| text.line_of(at);
     let innermost = (found.environments.iter())
         .map(|(name, open, close)| {
             (
@@ -87,7 +96,7 @@ pub fn labelled_lines(text: &str, line: u32) -> RangeInclusive<u32> {
                 .saturating_sub(1)
                 .min(text.lines.len().saturating_sub(1));
             let own = text.line(index);
-            let start = own.iter().take_while(|&&u| tex_space(u)).count();
+            let start = spaces_end(own, 0);
             let label: Vec<u16> = "\\label".encode_utf16().collect();
             let before = (0..index).rev().find(|&i| !blank_line(text.line(i)));
             match before {
@@ -159,7 +168,7 @@ fn lines_at(text: &Text, mut found: Found, scanner: &Scanner, line: u32) -> Sync
     else {
         return SyncLines::Nowhere;
     };
-    let line_of = |at: usize| text.line_index(at as u32) as u32 + 1;
+    let line_of = |at: usize| text.line_of(at);
     let spans = found.environments.iter();
     let spans = spans.map(|(name, open, close)| (kind(name), line_of(*open)..=line_of(*close)));
     let document = spans.clone().find(|(kind, _)| *kind == Kind::Document);
@@ -167,9 +176,8 @@ fn lines_at(text: &Text, mut found: Found, scanner: &Scanner, line: u32) -> Sync
         lines.start() + 1..=lines.end().saturating_sub(1)
     });
     let blank = |line: u32| blank_line(text.line(line as usize - 1));
-    let start = text.lines[index] as usize;
-    let indent = units[start..].iter().take_while(|&&u| tex_space(u)).count();
-    let commented = found.comments.binary_search(&(start + indent)).is_ok();
+    let start = spaces_end(units, text.lines[index] as usize);
+    let commented = found.comments.binary_search(&start).is_ok();
     if !body.contains(&line) || blank(line) || commented {
         return SyncLines::Nowhere;
     }

@@ -22,7 +22,10 @@ pub(crate) struct Change {
 impl Change {
     /// One edit, with the selections moved through it.
     pub(crate) fn one(edit: TextEdit, selections: &[TextRange]) -> Self {
-        let edits = vec![edit];
+        Self::moving(vec![edit], selections)
+    }
+
+    fn moving(edits: Vec<TextEdit>, selections: &[TextRange]) -> Self {
         Self {
             selections: map_selections(&edits, selections),
             edits,
@@ -57,14 +60,9 @@ fn touched_lines(text: &Text, selections: &[TextRange]) -> BTreeSet<usize> {
 }
 
 fn runs(text: &Text, selections: &[TextRange]) -> Vec<(usize, usize)> {
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    for line in touched_lines(text, selections) {
-        match runs.last_mut() {
-            Some(run) if line == run.1 + 1 => run.1 = line,
-            _ => runs.push((line, line)),
-        }
-    }
-    runs
+    let lines: Vec<usize> = touched_lines(text, selections).into_iter().collect();
+    let runs = lines.chunk_by(|a, b| a + 1 == *b);
+    runs.map(|run| (run[0], run[run.len() - 1])).collect()
 }
 
 /// The lines from `first` to `last` taken out, with the line break after them, or before them at the end of the text.
@@ -152,8 +150,8 @@ impl SourceDocument {
         let (line, start) = (text.line(index), text.lines[index]);
         let length = line.len() as u32;
         let split = comment_start(line);
-        let code = &String::from_utf16_lossy(&line[..split]);
-        let comment = String::from_utf16_lossy(&line[split..]);
+        let code = &utf16::lossy(&line[..split]);
+        let comment = utf16::lossy(&line[split..]);
         let (before, marks, title, rest) = match HEADING
             .captures_iter(code)
             .find(|c| complete::unescaped(code, c.get_match().start()))
@@ -203,7 +201,7 @@ impl SourceDocument {
         if let Some((first, rest)) = fields.split_first_mut().filter(|_| selection.length > 0) {
             let (start, end) = selection.bounds();
             let at = utf16::byte_offset(&block, first.start as usize)?;
-            block.insert_str(at, &String::from_utf16_lossy(&text.units[start..end]));
+            block.insert_str(at, &text.string(start..end));
             first.length = selection.length;
             rest.iter_mut()
                 .for_each(|field| field.start += selection.length);
@@ -236,8 +234,8 @@ impl SourceDocument {
     pub(crate) fn cite(&self, key: &str, selection: TextRange) -> Insertion {
         let (start, end) = clamp(selection, self.text.len()).bounds();
         let units = &self.text.units;
-        let before = String::from_utf16_lossy(&units[start.saturating_sub(CITED)..start]);
-        let after = String::from_utf16_lossy(&units[end..(end + CITED).min(units.len())]);
+        let before = utf16::lossy(&units[start.saturating_sub(CITED)..start]);
+        let after = utf16::lossy(&units[end..(end + CITED).min(units.len())]);
         let blank = BLANK_LINE.find_iter(&before).last();
         let paragraph = blank.map_or(&before[..], |blank| &before[blank.end()..]);
         let open = complete::ARGUMENT.captures(paragraph).filter(|open| {
@@ -305,11 +303,7 @@ impl SourceDocument {
             } else {
                 whole.start + moved[0].len() + (lines[0].next - lines[0].end)
             };
-            edits.push(splice(
-                whole.start,
-                whole.len(),
-                String::from_utf16_lossy(&joined),
-            ));
+            edits.push(splice(whole.start, whole.len(), utf16::lossy(&joined)));
             moves.push((start, end, at));
         }
         let selections = selections
@@ -332,38 +326,30 @@ impl SourceDocument {
 
     pub(crate) fn duplicate_lines(&self, selections: &[TextRange]) -> Change {
         let text = &self.text;
-        let edits: Vec<TextEdit> = runs(text, selections)
-            .into_iter()
-            .map(|(first, last)| {
-                let start = text.bounds(first).start;
-                let Line { end, next, .. } = text.bounds(last);
-                let mut copy = String::from_utf16_lossy(&text.units[start..next]);
-                if end == next {
-                    copy.push_str(text.newline(last));
-                }
-                splice(start, 0, copy)
-            })
-            .collect();
-        Change {
-            selections: map_selections(&edits, selections),
-            edits,
-        }
+        let copies = runs(text, selections).into_iter().map(|(first, last)| {
+            let start = text.bounds(first).start;
+            let Line { end, next, .. } = text.bounds(last);
+            let mut copy = text.string(start..next);
+            if end == next {
+                copy.push_str(text.newline(last));
+            }
+            splice(start, 0, copy)
+        });
+        Change::moving(copies.collect(), selections)
     }
 
     pub(crate) fn delete_lines(&self, selections: &[TextRange]) -> Change {
         let text = &self.text;
-        let edits: Vec<TextEdit> = runs(text, selections)
-            .into_iter()
-            .map(|(first, last)| removal(text, first, last))
-            .collect();
-        let mut selections = map_selections(&edits, selections);
-        selections.dedup();
-        Change { edits, selections }
+        let removals = runs(text, selections).into_iter();
+        let removals = removals.map(|(first, last)| removal(text, first, last));
+        let mut change = Change::moving(removals.collect(), selections);
+        change.selections.dedup();
+        change
     }
 
     fn wrap_edit(&self, selection: TextRange, prefix: &str, suffix: &str) -> TextEdit {
         let (start, end) = selection.bounds();
-        let selected = String::from_utf16_lossy(&self.text.units[start..end]);
+        let selected = self.text.string(start..end);
         splice(start, end - start, format!("{prefix}{selected}{suffix}"))
     }
 

@@ -24,6 +24,10 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub(crate) fn symbols(&self) -> impl Iterator<Item = &Symbol> {
+        self.symbol_groups.iter().flat_map(|group| &group.symbols)
+    }
+
     /// Whether a command's arguments are names, such as a label, a citation key or a file, rather than prose.
     pub(crate) fn takes_names(&self, command: &str) -> bool {
         [&self.name_commands, &self.cite_commands, &self.ref_commands]
@@ -77,11 +81,11 @@ pub(crate) fn menus() -> Menus {
 pub static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     let mut catalog: Catalog =
         serde_json::from_str(include_str!("catalog.json")).expect("catalog.json is valid");
-    let symbols = catalog.symbol_groups.iter().flat_map(|g| &g.symbols);
-    let more: Vec<_> = symbols
-        .map(|s| s.command.clone())
-        .filter(|c| !c.contains('{') && !catalog.commands.iter().any(|(name, _)| name == c))
-        .map(|c| (c.clone(), c))
+    let known = |command: &str| catalog.commands.iter().any(|(name, _)| name == command);
+    let symbols = catalog.symbols().map(|symbol| &symbol.command);
+    let more = symbols.filter(|command| !command.contains('{') && !known(command));
+    let more: Vec<_> = more
+        .map(|command| (command.clone(), command.clone()))
         .collect();
     catalog.commands.extend(more);
     catalog

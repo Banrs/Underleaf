@@ -62,7 +62,7 @@ impl SourceDocument {
         let index = text.line_index(selection.start);
         let line = text.bounds(index);
         let before = &text.units[line.start..start];
-        let indent = String::from_utf16_lossy(&before[..indentation(before)]);
+        let indent = utf16::lossy(&before[..indentation(before)]);
         let after = &text.units[end..text.around(end).next];
         let blank = |units: &[u16]| {
             units

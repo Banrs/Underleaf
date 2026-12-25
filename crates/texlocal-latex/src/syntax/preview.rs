@@ -9,6 +9,7 @@ use serde::Serialize;
 use super::SourceDocument;
 use super::catalog::CATALOG;
 use super::scan::{End, Group, Visit, closing_brace, environment_name};
+use crate::utf16;
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct MathPreview {
@@ -82,7 +83,7 @@ impl SourceDocument {
         };
         let tex = preview_tex(
             environment(&group),
-            &String::from_utf16_lossy(&units[body..close.start]),
+            &utf16::lossy(&units[body..close.start]),
         );
         (!tex.is_empty()).then(|| MathPreview {
             start: group.open as u32,

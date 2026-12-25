@@ -1,10 +1,9 @@
-use std::ops::Range;
-
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::scan::{Group, Scanner, Visit, arguments, blank_line, tex_space};
-use super::{SourceDocument, TextRange, headings, is, span};
+use super::scan::{Scanner, arguments, blank_line, tex_space};
+use super::sync::Found;
+use super::{SourceDocument, TextRange, is, span};
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Fold {
@@ -13,44 +12,12 @@ pub(crate) struct Fold {
     pub(crate) hidden: TextRange,
 }
 
-#[derive(Default)]
-struct Found {
-    environments: Vec<(usize, usize)>,
-    headings: Vec<(usize, usize, usize)>,
-    document_end: Option<usize>,
-    comments: Vec<usize>,
-}
-
-impl Visit for Found {
-    fn command(&mut self, name: &str, start: usize, name_end: usize) {
-        if let Some(depth) = headings::LEVELS.iter().position(|level| level.0 == name) {
-            self.headings.push((start, name_end, depth));
-        }
-    }
-
-    fn closed(&mut self, group: &Group, close: Range<usize>) {
-        match group.environment() {
-            Some("document") => self.document_end = Some(close.start),
-            Some(_) => self.environments.push((group.open, close.start)),
-            None => {}
-        }
-    }
-
-    fn literal(&mut self, open: usize, close: Range<usize>) {
-        self.environments.push((open, close.start));
-    }
-
-    fn comment(&mut self, from: usize, _: usize) {
-        self.comments.push(from);
-    }
-}
-
 impl SourceDocument {
     pub(crate) fn folds(&self) -> Vec<Fold> {
         let units = &self.text.units;
         let mut found = Found::default();
         Scanner::whole(units, &mut found);
-        let line = |offset: usize| self.line_at(offset as u32);
+        let line = |offset: usize| self.text.line_of(offset);
         let blank = |line: u32| blank_line(self.text.line(line as usize - 1));
         let mut folds = Vec::new();
         let mut add = |line: u32, mut end: u32| {
@@ -66,8 +33,10 @@ impl SourceDocument {
                 });
             }
         };
-        for &(open, close) in &found.environments {
-            add(line(open), line(close) - 1);
+        for (name, open, close) in &found.environments {
+            if name != "document" {
+                add(line(*open), line(*close) - 1);
+            }
         }
         let headings: Vec<_> = found
             .headings
@@ -78,9 +47,9 @@ impl SourceDocument {
                     || arguments(units, name_end, |_, _| {}).1
             })
             .collect();
-        let last = found
-            .document_end
-            .map_or(self.line_count(), |end| line(end) - 1);
+        let mut ends = found.environments.iter();
+        let end = ends.rfind(|(name, ..)| name == "document");
+        let last = end.map_or(self.line_count(), |&(.., end)| line(end) - 1);
         for (i, &&(start, _, depth)) in headings.iter().enumerate() {
             let next = headings[i + 1..].iter().find(|heading| heading.2 <= depth);
             let end = next.map_or(last, |&&(next, _, _)| line(next) - 1);

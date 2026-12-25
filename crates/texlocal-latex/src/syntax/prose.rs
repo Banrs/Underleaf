@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use super::scan::{Visit, arguments, environment_name};
 use super::{Checker, SourceDocument, Text, TextRange, catalog::CATALOG, clamp, span};
+use crate::utf16;
 
 impl SourceDocument {
     pub(crate) fn words(&mut self, selection: TextRange) -> usize {
@@ -74,7 +75,7 @@ impl Names {
         let count = match name {
             _ if crate::facts::is_import(name) => 2,
             "begin" => match environment_name(&text.units[..end], name_end) {
-                Some((env, _)) => match String::from_utf16_lossy(env).trim() {
+                Some((env, _)) => match utf16::lossy(env).trim() {
                     "tabularx" | "tabular*" => 3,
                     "tabular" | "longtable" | "array" => 2,
                     _ => 1,

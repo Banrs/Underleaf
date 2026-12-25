@@ -184,14 +184,14 @@ pub fn add(text: &Text, line: u32, author: &str, date: &str, body: &str) -> Opti
         .last()
         .filter(|thread| thread.rows().1 == index)
         .map_or(index, |thread| thread.rows().0);
-    let note = written(&indent(text, index), "NOTE", author, date, body)?;
+    let note = written(&text.indent(index), "NOTE", author, date, body)?;
     Some(edit(text.lines[index], 0, note + text.newline(index)))
 }
 
 /// A `REPLY` line under the last line of the thread `line` is in, at the thread's indentation.
 pub fn reply(text: &Text, line: u32, author: &str, date: &str, body: &str) -> Option<TextEdit> {
     let (first, last) = thread_at(text, line)?.rows();
-    let reply = written(&indent(text, first), "REPLY", author, date, body)?;
+    let reply = written(&text.indent(first), "REPLY", author, date, body)?;
     let Line { end, next, .. } = text.bounds(last);
     let newline = text.newline(last);
     Some(match next > end {
@@ -213,7 +213,7 @@ pub fn todonotes(source: &str, line: u32) -> Option<(Place, String)> {
     let text = Text::new(source);
     let thread = thread_at(&text, line)?;
     let (first, last) = thread.rows();
-    let indent = indent(&text, first);
+    let indent = text.indent(first);
     let notes: Vec<String> = (thread.entries.iter())
         .map(|entry| {
             let author = (entry.author.as_deref())
@@ -230,14 +230,13 @@ pub fn without_threads(source: &str) -> Option<String> {
     let text = Text::new(source);
     let threads = grouped(&text, &starts(&text.units));
     threads.first()?;
-    let (mut units, mut from) = (Vec::new(), 0);
-    for run in threads.chunk_by(|a, b| a.line + a.lines == b.line) {
-        let removed = removal(&text, run[0].rows().0, run.last()?.rows().1);
-        units.extend_from_slice(&text.units[from..removed.start as usize]);
-        from = (removed.start + removed.length) as usize;
-    }
-    units.extend_from_slice(&text.units[from..]);
-    Some(utf16::lossy(&units))
+    let runs = threads.chunk_by(|a, b| a.line + a.lines == b.line);
+    let cuts = runs.map(|run| {
+        let cut = removal(&text, run[0].rows().0, run[run.len() - 1].rows().1);
+        let start = cut.start as usize;
+        (start..start + cut.length as usize, String::new())
+    });
+    Some(text.changed(0..text.units.len(), cuts))
 }
 
 /// A comment line, its text on one line and its author's name without the commas and parentheses that end it.
@@ -257,9 +256,4 @@ fn one_line(text: &str, breaks: &[char]) -> String {
         .filter(|part| !part.is_empty())
         .collect();
     parts.join(" ")
-}
-
-fn indent(text: &Text, index: usize) -> String {
-    let line = text.line(index);
-    utf16::lossy(&line[..indentation(line)])
 }

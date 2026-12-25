@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use super::stack::Stack;
 use super::{NAME, NEWLINE, ascii, catalog::CATALOG, is, letter};
+use crate::utf16;
 
 pub(crate) fn closing_brace(body: &str) -> Option<usize> {
     let (mut depth, mut slashes) = (1, 0);
@@ -22,11 +23,15 @@ pub(crate) fn tex_space(u: u16) -> bool {
     matches!(u, 0x09 | 0x0d | 0x20)
 }
 
+pub(crate) fn tex_blank(u: u16) -> bool {
+    tex_space(u) || u == NEWLINE
+}
+
 pub(crate) fn blank_line(line: &[u16]) -> bool {
     line.iter().all(|&u| tex_space(u))
 }
 
-fn spaces_end(src: &[u16], from: usize) -> usize {
+pub(crate) fn spaces_end(src: &[u16], from: usize) -> usize {
     from + src[from..].iter().take_while(|&&u| tex_space(u)).count()
 }
 
@@ -34,7 +39,7 @@ pub(super) fn paragraph_end(src: &[u16], at: usize) -> bool {
     src.get(spaces_end(src, at + 1)) == Some(&NEWLINE)
 }
 
-pub(super) fn find(src: &[u16], from: usize, needle: &[u16]) -> Option<usize> {
+pub(crate) fn find(src: &[u16], from: usize, needle: &[u16]) -> Option<usize> {
     let tail = src.get(from..)?;
     if needle.is_empty() {
         return Some(from);
@@ -93,7 +98,7 @@ pub(crate) fn braced(units: &[u16], name_end: usize) -> (Option<(String, Range<u
         }
     });
     let span = span.filter(|_| closed);
-    let found = span.map(|span| (String::from_utf16_lossy(&text), span));
+    let found = span.map(|span| (utf16::lossy(&text), span));
     (found, stop)
 }
 
@@ -106,10 +111,7 @@ const NAME_WINDOW: usize = 64;
 
 pub(crate) fn environment_name(src: &[u16], from: usize) -> Option<(&[u16], usize)> {
     let window = &src[from..(from + NAME_WINDOW).min(src.len())];
-    let leading = window
-        .iter()
-        .take_while(|&&u| tex_space(u) || u == NEWLINE)
-        .count();
+    let leading = window.iter().take_while(|&&u| tex_blank(u)).count();
     let rest = &window[leading..];
     if !rest.first().is_some_and(|&u| is(u, '{')) {
         return None;
@@ -410,7 +412,7 @@ impl Scanner {
         let Some((name, after)) = environment_name(src, self.i) else {
             return (false, read);
         };
-        let name = String::from_utf16_lossy(name);
+        let name = utf16::lossy(name);
         let name = name.trim();
         self.i = after;
         if end {
