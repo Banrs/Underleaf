@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// What changed in a file, read when the pane appears and at each `revision`. Give each file its own `id`, so another's lines never show under its name.
+/// What changed in a file, read when the pane appears and at each `revision`. Give each file its own `id`, so another's
+/// lines never show under its name.
 struct DiffPane: View {
     let name: String
     /// What an unchanged file is the same as, in a sentence.
