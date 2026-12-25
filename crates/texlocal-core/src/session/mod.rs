@@ -534,6 +534,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_text_the_editor_took_from_disk_counts_as_saved_before_the_session_hears_of_it() {
+        let (sessions, heard, dir) = opened().await;
+        let file = dir.path().join("P/main.tex");
+        let reloaded = move |actor: &mut actor::Actor| {
+            let doc = actor.docs["main.tex"].doc.clone();
+            fs::write(&file, format!("% new\n{}", doc.snapshot().0)).unwrap();
+            actor.docs.check_disk(&mut actor.core, "main.tex", true);
+            doc.edit(0, 0, "% new\n", None, false).unwrap();
+            assert!(actor.docs.dirty_paths().is_empty());
+            actor.text_to_edit().unwrap();
+            doc.edit(0, 0, "typed", None, false).unwrap();
+            assert_eq!(actor.docs.dirty_paths(), ["main.tex"]);
+        };
+        let on_actor = Msg::Snapshotted(Box::new(reloaded));
+        assert!(lock(&sessions.open)[&1].tx.send(on_actor).is_ok());
+        // Answered after both edits were made, so that what is asked next follows them.
+        sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
+        sessions.send_to(1, 1, "Save", json!({ "reporting": true }));
+        assert_eq!(replied(&heard, 1), Ok(json!(true)));
+        let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
+        assert!(saved.starts_with("typed% new\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_merge_cannot_remove_a_different_work_written_during_the_snapshot() {
         let (sessions, _heard, dir) = opened().await;
         let file = dir.path().join("P/refs.bib");

@@ -61,7 +61,15 @@ pub(crate) struct Doc {
 
 impl Doc {
     fn dirty(&self) -> bool {
-        self.force || self.doc.version() != self.saved
+        self.force || self.doc.version() != self.saved && !self.reloaded()
+    }
+
+    /// Whether the editor has taken the disk's text and nothing since, before the session has heard of that edit.
+    fn reloaded(&self) -> bool {
+        self.reloading.as_ref().is_some_and(|(base, _)| {
+            let (text, version) = self.doc.snapshot();
+            version == base + 1 && self.disk_text.as_ref() == Some(&text)
+        })
     }
 
     pub fn state(&self) -> DocumentState {
