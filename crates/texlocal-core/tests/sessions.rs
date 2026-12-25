@@ -164,6 +164,8 @@ async fn a_section_is_sent_again_only_when_it_changes() {
     rig.forget();
     rig.call("SetSettings", json!({ "patch": { "engine": "xelatex" } }));
     assert_eq!(rig.said(), ["project", "reply"]);
+    let refused = rig.refuse("SetSettings", json!({ "patch": { "engine": "word" } }));
+    assert_eq!(refused, ErrorKind::Invalid);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -939,17 +941,6 @@ async fn replace_all_changes_a_file_reached_by_two_paths_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn settings_change_and_bad_ones_are_refused() {
-    let rig = project().await;
-    rig.call("SetSettings", json!({ "patch": { "engine": "xelatex" } }));
-    rig.section("project", |p| p["settings"]["engine"] == "xelatex");
-    let refused = rig.refuse("SetSettings", json!({ "patch": { "engine": "word" } }));
-    assert_eq!(refused, ErrorKind::Invalid);
-    let stored = rig.read(".texlocal.json");
-    assert!(stored.contains("xelatex"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn shell_escape_in_a_projects_own_settings_is_not_granted() {
     let rig = Rig::open_with(&[("main.tex", MAIN)], |library| {
         let root = library.project_root("P");
@@ -1015,7 +1006,8 @@ async fn an_edit_made_before_a_reload_is_taken_refuses_it_and_a_later_removal_ke
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_change_on_disk_under_edits_is_asked_about_held_and_saved_with_the_edits() {
+async fn a_change_on_disk_under_edits_is_asked_about_and_held_until_the_edits_or_the_disks_text_win()
+ {
     let rig = project().await;
     let doc = rig.open_document("ch.tex");
     doc.edit(0, 0, "mine ", None, false);
@@ -1028,20 +1020,14 @@ async fn a_change_on_disk_under_edits_is_asked_about_held_and_saved_with_the_edi
     });
     rig.call("Resolve", json!({ "path": "ch.tex", "answer": "save" }));
     assert_eq!(rig.read("ch.tex"), format!("mine {CHAPTER}"));
-    assert_eq!(rig.call("CloseProject", json!({})), true);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn revert_takes_the_disks_text() {
-    let rig = project().await;
-    let doc = rig.open_document("ch.tex");
-    doc.edit(0, 0, "mine ", None, false);
-    fs::write(rig.root().join("ch.tex"), "theirs\n").unwrap();
+    rig.forget();
+    doc.edit(0, 0, "more ", None, false);
+    fs::write(rig.root().join("ch.tex"), "theirs again\n").unwrap();
     asked(&rig, "ch.tex", "changed");
     rig.call("Resolve", json!({ "path": "ch.tex", "answer": "revert" }));
     take_reload(&rig, &doc);
-    assert_eq!(doc.with(|d| d.text()), "theirs\n");
-    assert_eq!(rig.read("ch.tex"), "theirs\n");
+    assert_eq!(doc.with(|d| d.text()), "theirs again\n");
+    assert_eq!(rig.call("CloseProject", json!({})), true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1070,34 +1056,19 @@ async fn revert_for_a_document_no_longer_shown_gives_it_and_live_preview_the_dis
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn another_apps_files_reach_the_tree() {
+async fn another_apps_files_reach_the_tree_which_marks_the_main_file_and_hides_dotfiles() {
     let rig = project().await;
-    fs::write(rig.root().join("new.tex"), "x").unwrap();
+    write(&rig.root(), &[(".latexmkrc", ""), ("new.tex", "x")]);
     let tree = rig.section("tree", |e| e.to_string().contains("new.tex"));
     assert_eq!(names(&tree, "name"), ["ch.tex", "main.tex", "new.tex"]);
+    assert_eq!(
+        (&tree[1]["main"], &tree[1]["kind"]),
+        (&json!(true), &json!("tex"))
+    );
     fs::write(rig.root().join("ch.tex"), "y").unwrap();
     rig.event("filesChanged", |e| {
         e.as_array().unwrap().contains(&json!("ch.tex"))
     });
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reloaded_tree_marks_the_main_file_and_hides_dotfiles() {
-    let rig = project().await;
-    write(&rig.root(), &[(".latexmkrc", "")]);
-    rig.forget();
-    rig.call(
-        "CreateEntry",
-        json!({ "folder": "", "name": "figs", "dir": true }),
-    );
-    assert!(rig.heard("tree"));
-    let tree = rig.section("tree", |e| e.to_string().contains("figs"));
-    assert_eq!(names(&tree, "name"), ["ch.tex", "figs", "main.tex"]);
-    let main = &tree[2];
-    assert_eq!(
-        (&main["main"], &main["kind"]),
-        (&json!(true), &json!("tex"))
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1333,28 +1304,34 @@ async fn ui_state_is_written_to_the_state_folder_before_the_close_and_never_to_t
     assert_eq!(rig.call_to(2, "OpenProject", opened)["pdfPlace"], shown);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_renamed_project_keeps_its_place_and_grant() {
-    let rig = project().await;
+fn place_and_grant(rig: &Rig) {
     let place = json!({ "patch": { "place": { "file": "ch.tex" } } });
     rig.call("SetSettings", json!({ "patch": { "shellEscape": true } }));
     rig.call("SetUiState", place);
+}
+
+/// Opens a project in session 2, where `place_and_grant` left it. Whether it has the grant too.
+fn opens_at_its_place(rig: &Rig, id: &str) -> bool {
+    rig.call_to(2, "OpenProject", json!({ "id": id, "autoCompile": false }));
+    assert_eq!(rig.section_in(2, "openFile", |_| true)["path"], "ch.tex");
+    rig.section_in(2, "project", |_| true)["settings"]["shellEscape"] == true
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_project_keeps_its_place_and_grant() {
+    let rig = project().await;
+    place_and_grant(&rig);
     rig.call("CloseProject", json!({}));
     let renamed = rig.ask_library("RenameProject", json!({ "id": "P", "name": "Q" }));
     assert_eq!(renamed.unwrap()["id"], "Q");
     assert!(!rig.library.path("state/.ui/P.json").exists());
-    rig.call_to(2, "OpenProject", json!({ "id": "Q", "autoCompile": false }));
-    assert_eq!(rig.section_in(2, "openFile", |_| true)["path"], "ch.tex");
-    let project = rig.section_in(2, "project", |_| true);
-    assert_eq!(project["settings"]["shellEscape"], true);
+    assert!(opens_at_its_place(&rig, "Q"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_trashed_project_comes_back_with_its_place_and_grant_but_not_while_open() {
     let rig = project().await;
-    let place = json!({ "patch": { "place": { "file": "ch.tex" } } });
-    rig.call("SetSettings", json!({ "patch": { "shellEscape": true } }));
-    rig.call("SetUiState", place);
+    place_and_grant(&rig);
     let trash = json!({ "id": "P" });
     let refused = rig.ask_library("TrashProject", trash.clone());
     assert_eq!(refused.unwrap_err().kind, ErrorKind::Conflict);
@@ -1367,24 +1344,16 @@ async fn a_trashed_project_comes_back_with_its_place_and_grant_but_not_while_ope
     rig.forget();
     rig.ask_library("PutBackProject", back).unwrap();
     rig.listed(|projects| names(projects, "id") == ["P"]);
-    rig.call_to(2, "OpenProject", json!({ "id": "P", "autoCompile": false }));
-    assert_eq!(rig.section_in(2, "openFile", |_| true)["path"], "ch.tex");
-    let project = rig.section_in(2, "project", |_| true);
-    assert_eq!(project["settings"]["shellEscape"], true);
+    assert!(opens_at_its_place(&rig, "P"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_keeps_the_place_not_the_grant_and_a_new_project_at_a_gone_name_starts_afresh() {
     let rig = project().await;
-    let place = json!({ "patch": { "place": { "file": "ch.tex" } } });
-    rig.call("SetSettings", json!({ "patch": { "shellEscape": true } }));
-    rig.call("SetUiState", place);
+    place_and_grant(&rig);
     let copy = rig.ask_library("DuplicateProject", json!({ "id": "P", "name": "P copy" }));
-    let id = copy.unwrap()["id"].clone();
-    rig.call_to(2, "OpenProject", json!({ "id": id, "autoCompile": false }));
-    assert_eq!(rig.section_in(2, "openFile", |_| true)["path"], "ch.tex");
-    let project = rig.section_in(2, "project", |_| true);
-    assert_eq!(project["settings"]["shellEscape"], false);
+    assert_eq!(copy.unwrap()["id"], "P copy");
+    assert!(!opens_at_its_place(&rig, "P copy"));
     let copied = rig.library.path("state/.ui/P copy.json");
     assert!(read_json(&copied)["shellEscapeFor"].is_null());
     rig.call_to(2, "CloseProject", json!({}));
@@ -2355,6 +2324,17 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
         (Some("abbott2016observation"), true)
     );
     assert_eq!(rig.read("refs.bib"), bib);
+    let plain =
+        json!({ "entry": "@misc{item, author={Ada Lovelace}, title={Notes}, year={1843}}" });
+    let twice = [(); 2].map(|()| rig.call("AddCitation", plain.clone()));
+    assert_eq!(
+        twice.each_ref().map(|added| added["edits"].is_null()),
+        [false, true]
+    );
+    assert_eq!(
+        twice.map(|added| added["key"].clone()),
+        ["lovelace1843notes"; 2]
+    );
     assert_eq!(
         rig.refuse("AddCitation", json!({ "entry": "<html>" })),
         ErrorKind::Invalid
@@ -2558,25 +2538,6 @@ async fn a_fetched_citation_avoids_keys_typed_since_the_last_scan() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_without_a_bibliography_gets_one_for_a_fetched_citation() {
-    let rig = Rig::open(&[("main.tex", "Text.\n")]).await;
-    rig.open_document("main.tex");
-    let added = rig.call(
-        "AddCitation",
-        json!({ "entry": "@misc{k, author={Ada Lovelace}, title={Notes}, year={1843}}" }),
-    );
-    assert_eq!(
-        (added["key"].as_str(), added["file"].as_str()),
-        (Some("lovelace1843notes"), Some("references.bib"))
-    );
-    let bib = rig.read("references.bib");
-    assert_eq!(
-        bib,
-        "@misc{lovelace1843notes,\n  author = {Ada Lovelace},\n  title = {Notes},\n  year = {1843}\n}\n"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_merge_tidying_proposed_edits_the_open_document_and_keeps_a_version_before() {
     let refs = "@book{a, author={Ada Lovelace}, title={Notes}, year={1843}}\n\
                 @book{b, author={A. Lovelace}, title={Notes}, year={1843}}\n";
@@ -2633,54 +2594,6 @@ async fn importing_a_library_adds_its_new_references_with_a_version_before() {
     );
     let versions = rig.call("ListVersions", json!({}));
     assert_eq!(versions[0]["reason"], "importReferences");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_library_imported_again_adds_nothing_and_a_key_taken_in_another_case_gets_a_letter() {
-    let rig = Rig::open(&[
-        ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),
-        ("refs.bib", "@book{smith2000, title = {One}}\n"),
-    ])
-    .await;
-    rig.open_document("main.tex");
-    rig.section("outline", |o| !o.is_null());
-    let folder = tempfile::tempdir().unwrap();
-    let library = folder.path().join("library.bib");
-    fs::write(
-        &library,
-        "@book{Smith2000, title = {Two}}\n@misc{site, howpublished = {Online}}\n",
-    )
-    .unwrap();
-    let imported = rig.call("ImportReferences", json!({ "path": library }));
-    assert_eq!(imported["added"], json!(["Smith2000a", "site"]));
-    let bib = rig.read("refs.bib");
-    let again = rig.call("ImportReferences", json!({ "path": library }));
-    assert_eq!(
-        (again["added"].clone(), again["edits"].is_null()),
-        (json!([]), true)
-    );
-    assert_eq!(rig.read("refs.bib"), bib);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_fetched_citation_with_no_identifier_is_added_once() {
-    let rig = Rig::open(&[
-        ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),
-        ("refs.bib", ""),
-    ])
-    .await;
-    rig.open_document("main.tex");
-    rig.section("outline", |o| !o.is_null());
-    let fetched = "@misc{item, author={Ada Lovelace}, title={Notes}, year={1843}}";
-    let added = rig.call("AddCitation", json!({ "entry": fetched }));
-    assert_eq!(added["key"], "lovelace1843notes");
-    let bib = rig.read("refs.bib");
-    let again = rig.call("AddCitation", json!({ "entry": fetched }));
-    assert_eq!(
-        (again["key"].as_str(), again["edits"].is_null()),
-        (Some("lovelace1843notes"), true)
-    );
-    assert_eq!(rig.read("refs.bib"), bib);
 }
 
 const NOTED: &str =

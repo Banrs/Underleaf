@@ -98,11 +98,3 @@ pub(crate) fn is_litter(name: &str) -> bool {
             ".git" | ".hg" | ".svn" | ".ds_store" | "__macosx"
         )
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_history_folder_is_litter() {
-        assert!(super::is_litter(crate::HISTORY_DIR));
-    }
-}

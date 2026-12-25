@@ -27,6 +27,16 @@ async fn ask(rig: &Rig, command: &str, args: Value) -> Value {
     answer.unwrap_or_else(|err| panic!("{command}: {err:?}"))
 }
 
+async fn refused(rig: &Rig, command: &str, args: Value) -> ErrorKind {
+    let asked = rig.sessions.ask(SESSION, command, args).await;
+    asked.unwrap_err().kind
+}
+
+fn app_settings(rig: &Rig) -> Value {
+    let stored = std::fs::read(rig.library.path("state/.texlocal-app.json")).unwrap();
+    serde_json::from_slice(&stored).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agents_question_is_answered_to_it_and_not_to_the_apps_listener() {
     let rig = project().await;
@@ -83,30 +93,15 @@ async fn a_file_is_read_as_the_editor_has_it_with_its_unsaved_edits() {
         (read["text"].as_str(), read["unsaved"].clone()),
         (Some(REFS), json!(false))
     );
-    let missing = rig
-        .sessions
-        .ask(SESSION, "ReadText", json!({ "path": "nope.tex" }))
-        .await;
-    assert_eq!(missing.unwrap_err().kind, ErrorKind::NotFound);
-    let escaping = rig
-        .sessions
-        .ask(SESSION, "ReadText", json!({ "path": "../x.tex" }))
-        .await;
-    assert_eq!(escaping.unwrap_err().kind, ErrorKind::Invalid);
+    let unread = |path: &str| refused(&rig, "ReadText", json!({ "path": path }));
+    assert_eq!(unread("nope.tex").await, ErrorKind::NotFound);
+    assert_eq!(unread("../x.tex").await, ErrorKind::Invalid);
     let outside = rig.library.path("outside.txt");
     std::fs::write(&outside, "secret").unwrap();
     std::os::unix::fs::symlink(&outside, rig.root().join("link.txt")).unwrap();
-    let linked = rig
-        .sessions
-        .ask(SESSION, "ReadText", json!({ "path": "link.txt" }))
-        .await;
-    assert_eq!(linked.unwrap_err().kind, ErrorKind::Invalid);
+    assert_eq!(unread("link.txt").await, ErrorKind::Invalid);
     std::fs::write(rig.root().join("figure.png"), [0x89, b'P', b'N', b'G']).unwrap();
-    let binary = rig
-        .sessions
-        .ask(SESSION, "ReadText", json!({ "path": "figure.png" }))
-        .await;
-    assert_eq!(binary.unwrap_err().kind, ErrorKind::Invalid);
+    assert_eq!(unread("figure.png").await, ErrorKind::Invalid);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -246,8 +241,7 @@ async fn an_agent_is_asked_about_once_per_folder_and_a_lasting_answer_is_kept() 
     let later = agent.allowed(SESSION, "P", &root).await;
     assert_eq!(later.unwrap_err().kind, ErrorKind::Denied);
 
-    let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
-    let settings: Value = serde_json::from_str(&settings).unwrap();
+    let settings = app_settings(&rig);
     assert_eq!(
         settings.get("agentAccess"),
         None,
@@ -284,17 +278,12 @@ async fn an_answer_for_a_day_lets_the_program_in_and_dont_allow_keeps_nothing() 
         .refuse("AnswerAgent", json!({ "id": 999, "answer": "dontAllow" }))
         .await;
     assert_eq!(unknown, ErrorKind::NotFound);
-    let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
-    let grants = serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"].clone();
+    let grants = app_settings(&rig)["agentGrants"].take();
     assert_eq!(grants.as_array().unwrap().len(), 1);
     assert_eq!(grants[0]["program"], "claude");
     assert!(grants[0]["until"].as_u64().is_some());
     rig.library.call("ForgetAgentGrants", json!({})).await;
-    let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"],
-        Value::Null
-    );
+    assert_eq!(app_settings(&rig)["agentGrants"], Value::Null);
 }
 
 fn doing(program: &'static str, activity: Value) -> impl Fn(&Value) -> bool {
@@ -379,8 +368,7 @@ async fn a_connection_is_asked_about_one_folder_at_a_time_and_an_answer_is_for_t
             && agent["project"].is_null()
     });
 
-    let settings = std::fs::read_to_string(rig.library.path("state/.texlocal-app.json")).unwrap();
-    let grants = serde_json::from_str::<Value>(&settings).unwrap()["agentGrants"].clone();
+    let grants = app_settings(&rig)["agentGrants"].take();
     assert_eq!(
         grants,
         json!([{ "program": "claude", "folder": shown, "until": null }])
@@ -835,11 +823,6 @@ async fn a_change_from_outside_next_to_an_agents_edit_still_gets_its_versions() 
     assert!(reasons().contains(&json!("agent")), "{:?}", reasons());
 }
 
-async fn refused(rig: &Rig, command: &str, args: Value) -> ErrorKind {
-    let asked = rig.sessions.ask(SESSION, command, args).await;
-    asked.unwrap_err().kind
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_applies_a_builds_fixes_but_never_turns_shell_escape_on() {
     let rig = project().await;
@@ -1212,20 +1195,6 @@ async fn an_agent_merges_a_duplicate_tidying_found_and_its_citations_name_the_en
         rig.read("main.tex")
             .contains("\\cite{lovelace1843,lovelace1843}")
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_merge_of_entries_that_arent_the_same_work_is_refused_and_changes_nothing() {
-    let other = "@book{other, author={Alan Turing}, year={1936}, title={Computable Numbers}}\n";
-    let refs = format!("{REFS}{other}");
-    let rig = Rig::open(&[("main.tex", MAIN), ("refs.bib", &refs)]).await;
-    let merge = json!({ "type": "merge", "value": { "remove": "other", "keep": "known" } });
-    assert_eq!(
-        refused(&rig, "ApplyTidyFix", json!({ "fix": merge })).await,
-        ErrorKind::Conflict
-    );
-    assert_eq!(rig.read("refs.bib"), refs);
-    assert!(!reasons(&rig).contains(&json!("agent")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

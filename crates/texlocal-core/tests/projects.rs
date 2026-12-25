@@ -50,20 +50,14 @@ async fn a_built_project_lists_its_pdf() {
 }
 
 #[tokio::test]
-async fn a_taken_name_is_numbered() {
-    let library = Library::new();
-    library.create("Paper", "blank").await;
-    assert_eq!(library.create("Paper", "blank").await, "Paper 2");
-}
-
-#[tokio::test]
-async fn the_free_name_is_the_next_untitled() {
+async fn a_taken_name_is_numbered_and_the_free_name_is_the_next_untitled() {
     let library = Library::new();
     let free = library.call("FreeProjectName", json!({})).await;
     assert_eq!(free, "Untitled");
     library.create("Untitled", "blank").await;
     let free = library.call("FreeProjectName", json!({})).await;
     assert_eq!(free, "Untitled 2");
+    assert_eq!(library.create("Untitled", "blank").await, "Untitled 2");
 }
 
 #[tokio::test]
@@ -100,29 +94,12 @@ async fn a_project_is_renamed_unless_the_name_is_taken() {
 }
 
 #[tokio::test]
-async fn a_duplicate_copies_the_sources_but_not_the_build() {
-    let library = Library::new();
-    library.create("Paper", "article").await;
-    write(
-        &library.project_root("Paper"),
-        &[("build/main.pdf", "pdf"), ("ch/one.tex", "x")],
-    );
-    let copy = library
-        .call(
-            "DuplicateProject",
-            json!({ "id": "Paper", "name": "Paper copy" }),
-        )
-        .await;
-    let root = library.project_root(copy["id"].as_str().unwrap());
-    assert!(root.join("main.tex").is_file() && root.join("ch/one.tex").is_file());
-    assert!(!root.join("build").exists());
-}
-
-#[tokio::test]
-async fn a_duplicate_copies_a_linked_folder_once_even_when_a_link_loops() {
+async fn a_duplicate_copies_the_sources_and_a_linked_folder_once_even_when_a_link_loops_but_not_the_build()
+ {
     let library = Library::new();
     library.create("Paper", "article").await;
     let root = library.project_root("Paper");
+    write(&root, &[("build/main.pdf", "pdf"), ("ch/one.tex", "x")]);
     write(&library.path("shared"), &[("figs/plot.png", "png")]);
     std::os::unix::fs::symlink(library.path("shared/figs"), root.join("figs")).unwrap();
     std::os::unix::fs::symlink(".", root.join("here")).unwrap();
@@ -137,7 +114,8 @@ async fn a_duplicate_copies_a_linked_folder_once_even_when_a_link_loops() {
         fs::read_to_string(root.join("figs/plot.png")).unwrap(),
         "png"
     );
-    assert!(!root.join("here").exists());
+    assert!(root.join("main.tex").is_file() && root.join("ch/one.tex").is_file());
+    assert!(!root.join("here").exists() && !root.join("build").exists());
 }
 
 #[tokio::test]
