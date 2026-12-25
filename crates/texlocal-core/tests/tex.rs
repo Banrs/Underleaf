@@ -280,10 +280,13 @@ async fn a_main_file_written_for_xelatex_or_lualatex_compiles_there_with_its_let
 async fn a_pdf_of_what_changed_since_a_version_marks_what_was_added_and_taken_out() {
     let main = "\\documentclass{article}\n\\pdfcompresslevel=0\n\\begin{document}\n\\input{part}\n\\end{document}\n";
     let rig = Rig::open(&[
-        ("main.tex", main),
+        ("paper/main.tex", main),
         ("part.tex", "The first draft of a paragraph.\n"),
     ])
     .await;
+    // A build reads inputs from the project's folder, whichever folder the main file is in.
+    let main_file = json!({ "patch": { "mainFile": "paper/main.tex" } });
+    rig.call("SetSettings", main_file);
     let version = rig.call("SaveVersion", json!({ "name": "Submitted" }));
     write(
         &rig.root(),
