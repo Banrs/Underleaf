@@ -243,8 +243,7 @@ static L_NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^l\.(\d+)").unwrap(
 static LAST_CS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\\(?:[A-Za-z@]+|.))\s*$").unwrap());
 static WARNING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:LaTeX(?: Font| NFSS)?|Package \S+|Class \S+) Warning:\s*(?P<message>.*)$")
-        .unwrap()
+    Regex::new(r"^(?:LaTeX(?: \w+)?|Package \S+|Class \S+) Warning:\s*(?P<message>.*)$").unwrap()
 });
 static UNDEFINED_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Reference|Citation) `.*' on page \S+ undefined|^There were undefined (?:references|citations)")
@@ -352,8 +351,8 @@ fn continuation_tag(text: &str) -> Option<&str> {
     let mut words = text.split_whitespace();
     match (words.next()?, words.next()?) {
         ("Package" | "Class", name) => Some(name),
-        ("LaTeX", "Font") => Some("Font"),
-        ("LaTeX", word) if word.ends_with(':') => Some("LaTeX"),
+        ("LaTeX", part) if !part.ends_with(':') => Some(part),
+        ("LaTeX", _) => Some("LaTeX"),
         _ => None,
     }
 }
@@ -802,6 +801,20 @@ mod tests {
             (Some("main.tex"), Some(4))
         );
         assert_eq!(found[0].message.text, "attempt to call a nil value");
+    }
+
+    #[test]
+    fn a_warning_from_a_part_of_latex_is_read_with_its_continuation() {
+        let log = "(./main.tex\nLaTeX hooks Warning: Cannot remove chunk 'x' from hook 'begindocument'\n\
+            (hooks)               because it is undefined on input line 2.\n)";
+        let found = found(log, Severity::Warning);
+        assert_eq!(found[0].line, Some(2));
+        assert!(
+            found[0]
+                .message
+                .text
+                .ends_with("'begindocument' because it is undefined on input line 2.")
+        );
     }
 
     #[test]
