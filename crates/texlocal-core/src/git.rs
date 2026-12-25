@@ -892,6 +892,16 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_is_on_this_computer_unless_its_url_names_a_host() {
+        for here in ["/srv/a:b.git", "../paper.git", "paper.git", "file:///srv/p"] {
+            assert!(is_here(here), "{here}");
+        }
+        for there in ["https://host/p.git", "ssh://host/p", "git@host:p.git"] {
+            assert!(!is_here(there), "{there}");
+        }
+    }
+
+    #[test]
     fn credentials_are_taken_out_of_a_remotes_url_and_a_name_out_of_a_clones() {
         let url = "https://name:token@git.overleaf.com/6512";
         assert_eq!(without_credentials(url), "https://git.overleaf.com/6512");
