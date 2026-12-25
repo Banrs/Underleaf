@@ -98,6 +98,18 @@ impl GitState {
     fn conflicted(&self) -> bool {
         (self.files.iter()).any(|file| file.unstaged == Some(GitChange::Conflicted))
     }
+
+    /// The paths chosen that changed, a renamed file's with the one it was renamed from.
+    fn changed(&self, chosen: &[RelPath]) -> BTreeSet<&str> {
+        let chosen: BTreeSet<_> = chosen.iter().map(|path| path.0.as_str()).collect();
+        let files = self.files.iter();
+        let files = files.filter(|file| chosen.contains(file.path.as_str()));
+        let both = files.flat_map(|file| {
+            let renamed = file.staged == Some(GitChange::Renamed);
+            [Some(&file.path), file.from.as_ref().filter(|_| renamed)]
+        });
+        both.flatten().map(String::as_str).collect()
+    }
 }
 
 #[derive(Clone)]
@@ -296,43 +308,48 @@ impl Git {
     /// the file.
     pub async fn diff(&self, path: &str, staged: bool) -> Result<Vec<DiffLine>, CoreError> {
         let (top, _) = self.repository().await?;
-        let (head, index) = (format!("HEAD:./{path}"), format!(":./{path}"));
-        let (old, new) = match staged {
-            true => (
-                self.blob(&top, &head).await?,
-                self.blob(&top, &index).await?,
-            ),
-            false => (
-                self.blob(&top, &index).await?,
-                projects::read_for_diff(&self.root.join(path))?.unwrap_or_default(),
-            ),
+        let index = match self.blob(&top, &format!(":./{path}")).await? {
+            // In a conflict the index has each side's: the second is this branch's.
+            None => self.blob(&top, &format!(":2:./{path}")).await?,
+            index => index,
         };
-        projects::diff(path, old, new)
+        let (old, new) = match staged {
+            true => (self.blob(&top, &format!("HEAD:./{path}")).await?, index),
+            false => (index, projects::read_for_diff(&self.root.join(path))?),
+        };
+        projects::diff(path, old.unwrap_or_default(), new.unwrap_or_default())
     }
 
-    /// A file as the index or a commit has it, empty if it hasn't the file.
-    async fn blob(&self, top: &Path, name: &str) -> Result<Vec<u8>, CoreError> {
+    /// A file as the index or a commit has it, if it has the file.
+    async fn blob(&self, top: &Path, name: &str) -> Result<Option<Vec<u8>>, CoreError> {
         let ran = self.run(Some(top), ["cat-file", "blob", name], LOCAL);
         let ran = ran.await?;
-        Ok(if ran.code == 0 { ran.out } else { Vec::new() })
+        Ok((ran.code == 0).then_some(ran.out))
     }
 
     pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        self.on_paths("add --", paths).await
+        let (top, config) = self.repository().await?;
+        let state = self.state(&top, &config).await?;
+        // Git refuses to add a file whose deletion is staged already.
+        let settled = state.files.iter().filter(|file| file.unstaged.is_none());
+        let settled: BTreeSet<_> = settled.map(|file| file.path.as_str()).collect();
+        let paths = paths.iter().map(|path| path.0.as_str());
+        let paths: Vec<_> = paths.filter(|path| !settled.contains(path)).collect();
+        if !paths.is_empty() {
+            self.local(&top, ["add", "--"].into_iter().chain(paths))
+                .await?;
+        }
+        self.state(&top, &config).await
     }
 
     pub async fn unstage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        self.on_paths("reset --quiet --", paths).await
-    }
-
-    async fn on_paths(&self, command: &str, paths: &[RelPath]) -> Result<GitState, CoreError> {
         let (top, config) = self.repository().await?;
+        let state = self.state(&top, &config).await?;
+        let paths = state.changed(paths);
         // 'reset --' without paths unstages the entire repository.
         if !paths.is_empty() {
-            let args = command
-                .split(' ')
-                .chain(paths.iter().map(|path| path.0.as_str()));
-            self.local(&top, args).await?;
+            let reset = ["reset", "--quiet", "--"].into_iter();
+            self.local(&top, reset.chain(paths)).await?;
         }
         self.state(&top, &config).await
     }
@@ -341,25 +358,21 @@ impl Git {
     pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
         let (top, config) = self.repository().await?;
         let state = self.state(&top, &config).await?;
-        let chosen: BTreeSet<_> = paths.iter().map(|path| path.0.as_str()).collect();
-        let (mut committed, mut new) = (BTreeSet::new(), BTreeSet::new());
-        for file in state
-            .files
-            .iter()
-            .filter(|file| chosen.contains(file.path.as_str()))
-        {
-            let added = matches!(file.staged, Some(GitChange::Added | GitChange::Renamed));
-            if added || file.unstaged == Some(GitChange::Untracked) {
-                new.insert(file.path.as_str());
-            } else {
-                committed.insert(file.path.as_str());
-            }
-            if file.staged == Some(GitChange::Renamed) {
-                committed.extend(file.from.as_deref());
-            }
+        let changed = state.changed(paths);
+        if changed.is_empty() {
+            return Ok(state);
         }
-        // A staged deletion can also appear as an untracked replacement. Keep the restored copy.
-        new.retain(|path| !committed.contains(path));
+        let listed = "ls-tree -r -z --name-only HEAD --".split(' ');
+        let listed = listed.chain(changed.iter().copied());
+        let listed = self.run(Some(&top), listed, LOCAL).await?;
+        // Before the first commit there is nothing to go back to.
+        let listed = match String::from_utf8_lossy(&listed.err) {
+            err if err.contains("Not a valid object name HEAD") => String::new(),
+            _ => printed(listed)?,
+        };
+        let listed: BTreeSet<_> = listed.split('\0').collect();
+        let (committed, new): (Vec<_>, Vec<_>) =
+            changed.into_iter().partition(|path| listed.contains(path));
         if !committed.is_empty() {
             let restore = "restore --source=HEAD --staged --worktree --".split(' ');
             self.local(&top, restore.chain(committed)).await?;
@@ -474,7 +487,8 @@ impl Git {
         let ran = self.run(Some(&top), pull.split(' '), NETWORK).await?;
         let state = self.state(&top, &config).await?;
         if ran.code != 0 && !state.conflicted() {
-            return Err(failed(&lossy_string(ran.err)));
+            // Git names the files in conflict, here outside the project, in its output.
+            return Err(failed(&lossy_string([ran.err, ran.out].concat())));
         }
         Ok(state)
     }

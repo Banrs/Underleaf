@@ -324,6 +324,30 @@ async fn every_kind_of_change_is_listed_staged_and_not() {
     );
     let state = rig.call("GitUnstage", json!({ "paths": ["a.tex"] }));
     assert!(files(&state).contains(&"a.tex - modified".to_owned()));
+    // Both sides of the rename come out, so a commit can't take the deletion alone.
+    let state = rig.call("GitUnstage", json!({ "paths": ["new.tex"] }));
+    let listed = files(&state);
+    assert!(
+        listed.contains(&"old.tex - deleted".to_owned()),
+        "{listed:?}"
+    );
+    assert!(
+        listed.contains(&"new.tex - untracked".to_owned()),
+        "{listed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn staging_every_listed_file_passes_over_a_deletion_staged_already() {
+    let rig = open(&[("main.tex", MAIN), ("gone.tex", "g\n")]).await;
+    rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
+    git(&rig.library, &rig.root(), &["rm", "--quiet", "gone.tex"]);
+    fs::write(rig.root().join("main.tex"), "changed\n").unwrap();
+    let both = json!({ "paths": ["gone.tex", "main.tex"] });
+    let state = rig.call("GitStage", both.clone());
+    assert_eq!(files(&state), ["gone.tex deleted -", "main.tex modified -"]);
+    assert_eq!(files(&rig.call("GitStage", both)), files(&state));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -387,6 +411,49 @@ async fn discarding_a_new_file_that_was_already_removed_just_unstages_it() {
     fs::remove_file(rig.root().join("ch.tex")).unwrap();
     let discarded = rig.call("GitDiscard", paths);
     assert_eq!(files(&discarded), ["main.tex - untracked"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_in_conflict_compares_with_this_side_of_the_merge_and_is_discarded_to_it() {
+    let rig = open(&[("main.tex", "one\n"), ("gone.tex", "one\n")]).await;
+    rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
+    let root = rig.root();
+    let run = |args: &[&str]| git(&rig.library, &root, args);
+    run(&["checkout", "--quiet", "-b", "theirs"]);
+    fs::write(root.join("main.tex"), "theirs\n").unwrap();
+    fs::write(root.join("gone.tex"), "theirs\n").unwrap();
+    run(&["commit", "--quiet", "-am", "Theirs"]);
+    run(&["checkout", "--quiet", "main"]);
+    fs::write(root.join("main.tex"), "ours\n").unwrap();
+    run(&["rm", "--quiet", "gone.tex"]);
+    run(&["commit", "--quiet", "-am", "Ours"]);
+    run(&["branch", "--quiet", "--set-upstream-to", "theirs"]);
+    rig.call("GitPull", json!({}));
+    // Tracked without its content staged, which Git calls an intent to add.
+    fs::write(root.join("new.tex"), "new\n").unwrap();
+    run(&["add", "--intent-to-add", "new.tex"]);
+    let mut listed = files(&rig.call("GitStatus", json!({})));
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            "gone.tex - conflicted",
+            "main.tex - conflicted",
+            "new.tex - added"
+        ]
+    );
+
+    let diff = |staged: bool| rig.call("GitDiff", json!({ "path": "main.tex", "staged": staged }));
+    let same = json!({ "type": "same", "value": "ours" });
+    assert!(diff(false).as_array().unwrap().contains(&same));
+    assert_eq!(diff(true), json!([]));
+
+    let paths = json!({ "paths": ["main.tex", "gone.tex", "new.tex"] });
+    let state = rig.call("GitDiscard", paths);
+    assert_eq!(files(&state), [""; 0]);
+    assert_eq!(rig.read("main.tex"), "ours\n");
+    assert!(!root.join("gone.tex").exists() && !root.join("new.tex").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -483,6 +550,32 @@ async fn a_pull_reaches_the_open_document_and_a_conflict_is_left_to_resolve_or_a
         (&json!(false), &json!([]))
     );
     assert_eq!(rig.read("main.tex"), "ours\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_stopped_by_a_conflict_beside_the_project_names_the_file() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    let top = rig.root().parent().unwrap().to_owned();
+    let run = |dir: &Path, args: &[&str]| git(&rig.library, dir, args);
+    run(&top, &["init", "--quiet"]);
+    fs::write(top.join("beside.tex"), "one\n").unwrap();
+    run(&top, &["add", "beside.tex"]);
+    run(&top, &["commit", "--quiet", "-m", "First"]);
+    let there = rig.library.path("there");
+    run(&top, &["clone", "--quiet", ".", there.to_str().unwrap()]);
+    for (dir, text) in [(&there, "theirs\n"), (&top, "ours\n")] {
+        fs::write(dir.join("beside.tex"), text).unwrap();
+        run(dir, &["commit", "--quiet", "-am", text]);
+    }
+    run(&top, &["remote", "add", "origin", there.to_str().unwrap()]);
+    run(&top, &["fetch", "--quiet", "origin"]);
+    run(
+        &top,
+        &["branch", "--quiet", "--set-upstream-to", "origin/main"],
+    );
+    let stopped = refused(&rig, "GitPull", json!({}));
+    let said = stopped.message["text"].as_str().unwrap();
+    assert!(said.contains("Merge conflict in beside.tex"), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
