@@ -103,11 +103,9 @@ protocol AppWindow: AnyObject {
 
 nonisolated enum WorkspaceLayout: String { case source, split, pdf }
 
-struct NewProjectDraft: Identifiable {
+struct NewProjectDraft {
     var template: ProjectTemplate
     var name: String
-
-    var id: ProjectTemplate { template }
 }
 
 @Observable

@@ -98,7 +98,7 @@ enum MenuCommand {
         switch self {
         case .editBold, .editItalic, .editUnderline, .editMath, .editComment, .editShiftRight, .editShiftLeft, .editMoveLineUp,
              .editMoveLineDown, .editDuplicateLine, .editDeleteLine, .jumpToDefinition, .findUsages, .quickHelp, .editRename,
-             .editFold, .editUnfold, .editFoldAll, .editUnfoldAll, .editPasteTable, .editPasteLaTeX, .insertCitation, .insertFigure, .insertTable: true
+             .editFold, .editUnfold, .editFoldAll, .editUnfoldAll, .editPasteTable, .editPasteLaTeX: true
         default: false
         }
     }
