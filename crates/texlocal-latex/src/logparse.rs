@@ -250,6 +250,10 @@ static UNDEFINED_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Reference|Citation) `.*' on page \S+ undefined|^There were undefined (?:references|citations)")
         .unwrap()
 });
+/// What follows a `(`: a file's path, which can hold spaces before its extension, or else a word.
+static OPENED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:([^\s()]*/[^()]*?\.[A-Za-z]+)(?:[\s()]|$)|[^\s()]*)").unwrap()
+});
 static ON_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"on input line (\d+)").unwrap());
 static BAD_BOX_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:at lines|detected at line) (\d+)(?:--(\d+))?").unwrap());
@@ -311,10 +315,10 @@ fn track<'a>(open: &mut Vec<Option<&'a str>>, line: &'a str, opens: &dyn Fn(&str
         }
         let (token, after) = match rest.strip_prefix('"') {
             Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
-            None => rest.split_at(
-                rest.find(|c: char| c.is_whitespace() || c == '(' || c == ')')
-                    .unwrap_or(rest.len()),
-            ),
+            None => {
+                let name = OPENED.captures(rest).expect("any text matches");
+                rest.split_at(name.get(1).map_or(name[0].len(), |path| path.len()))
+            }
         };
         open.push(opens(token).then_some(token));
         rest = after;
@@ -417,8 +421,10 @@ struct Diagnostic<'a> {
 }
 
 fn diagnostic<'a>(lines: &[&str], i: usize, m: &Captures<'a>) -> Diagnostic<'a> {
+    // An error in Lua names its chunk, `[\directlua]`, and the line there.
     let named = m.name("file").map(|m| m.as_str());
     let error = named.is_some() || lines[i].starts_with("! ");
+    let named = named.filter(|name| !name.starts_with('['));
     let mut message = m["message"].to_string();
     let echo = if error { echo_of(lines, i) } else { None };
     let tag = continuation_tag(if error { &m["message"] } else { lines[i] });
@@ -450,7 +456,7 @@ fn diagnostic<'a>(lines: &[&str], i: usize, m: &Captures<'a>) -> Diagnostic<'a> 
     let line = if summary && named.is_some() {
         None
     } else if error {
-        m.name("line")
+        (m.name("line").filter(|_| named.is_some()))
             .or_else(|| echo.and_then(|j| L_NO.captures(lines[j])?.get(1)))
             .and_then(|line| line.as_str().parse().ok())
     } else {
@@ -772,6 +778,30 @@ mod tests {
                 (Some("main.tex"), Some(10)),
             ]
         );
+    }
+
+    #[test]
+    fn a_warning_in_a_file_with_spaces_in_its_name_names_that_file() {
+        let log = "(./main.tex (./my chapter.tex\n\n\
+            LaTeX Warning: Reference `a' on page 1 undefined on input line 7.\n\n) (./parts/one two.tex [1])\n\
+            LaTeX Warning: Reference `b' on page 1 undefined on input line 9.\n)";
+        let files = found(log, Severity::Warning).into_iter();
+        let files: Vec<_> = files.filter_map(|item| item.file).collect();
+        assert_eq!(files, ["my chapter.tex", "main.tex"]);
+    }
+
+    #[test]
+    fn a_lua_error_is_on_the_line_that_ran_the_lua() {
+        let log = "(./main.tex\n[\\directlua]:1: attempt to call a nil value\nstack traceback:\n\
+            \t[\\directlua]:1: in main chunk.\nl.4 \\directlua{x()}\n                  \n\
+            The lua interpreter ran into a problem, so the\nremainder of this lua chunk will be ignored.\n)";
+        let found = errors(log);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].file.as_deref(), found[0].line),
+            (Some("main.tex"), Some(4))
+        );
+        assert_eq!(found[0].message.text, "attempt to call a nil value");
     }
 
     #[test]
