@@ -45,18 +45,20 @@ impl Deref for Tree {
 }
 
 impl Tree {
-    pub fn new(
+    /// Watches the project from before its files are listed, so that no change falls between the two. What its links
+    /// lead to is watched once `show` is given the files.
+    pub fn open(
         project: &Project,
-        tree: &[TreeNode],
         tx: Option<mpsc::UnboundedSender<Msg>>,
-    ) -> Self {
-        let index = TreeIndex::of(tree);
-        let watcher = tx.and_then(|tx| watch(project, &index, tx));
-        Self {
-            index,
+    ) -> Result<(Self, Vec<TreeNode>), CoreError> {
+        let watcher = tx.and_then(|tx| watch(project, tx));
+        let nodes = projects::file_tree(project)?;
+        let tree = Self {
+            index: TreeIndex::of(&nodes),
             watcher,
             ..Self::default()
-        }
+        };
+        Ok((tree, nodes))
     }
 
     pub fn show(&mut self, cx: &mut Core, tree: Vec<TreeNode>) -> bool {
@@ -147,11 +149,11 @@ struct Watching {
     links: Arc<Mutex<BTreeMap<PathBuf, PathBuf>>>,
 }
 
-fn watch(project: &Project, index: &TreeIndex, tx: mpsc::UnboundedSender<Msg>) -> Option<Watching> {
+fn watch(project: &Project, tx: mpsc::UnboundedSender<Msg>) -> Option<Watching> {
     let base = project.clone();
     let links = Arc::new(Mutex::new(BTreeMap::new()));
     let aliases = Arc::clone(&links);
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let changes = match event {
             Ok(event) if !event.need_rescan() => changes(event, &base, &lock(&aliases)),
             _ => vec![Change {
@@ -164,16 +166,13 @@ fn watch(project: &Project, index: &TreeIndex, tx: mpsc::UnboundedSender<Msg>) -
         }
     })
     .ok()?;
-    let mut watching = Watching {
+    watcher.watch(&project.root, Recursive).ok()?;
+    let paths = BTreeMap::from([(project.root.clone(), true)]);
+    Some(Watching {
         watcher,
-        paths: BTreeMap::new(),
+        paths,
         links,
-    };
-    watching.refresh(project, index);
-    watching
-        .paths
-        .contains_key(&project.root)
-        .then_some(watching)
+    })
 }
 
 impl Watching {

@@ -40,7 +40,7 @@ use crate::import::{ImportConflict, Imported};
 use crate::messages;
 use crate::pageimage::{Region, RenderedPage};
 use crate::paths::{Project, RelPath};
-use crate::projects::{self, Job, Reason, RenameResult, SearchGroup, Snapshot};
+use crate::projects::{Job, Reason, RenameResult, SearchGroup, Snapshot};
 use crate::protocol::requests;
 use crate::service::{InSession, Service};
 use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
@@ -327,8 +327,7 @@ impl Actor {
             auto_compile,
         } = opening;
         let (project, in_session) = sessions.service.in_session(&project_id)?;
-        let nodes = projects::file_tree(&project)?;
-        let tree = Tree::new(&project, &nodes, sessions.watch.then(|| tx.clone()));
+        let (tree, nodes) = Tree::open(&project, sessions.watch.then(|| tx.clone()))?;
         let pdf = Shown {
             built: built_pdf(&project),
             ..Shown::default()
