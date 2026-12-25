@@ -567,7 +567,11 @@ impl Actor {
         if is_text(path) {
             self.open_document(path)?;
         }
+        let shown = self.docs.open.clone();
+        let stale = shown.filter(|shown| self.docs.reloading(shown));
         if self.docs.show(&mut self.core, &self.tree, path) {
+            // Closed before the editor took the disk's text, it is still in Live Preview as the editor had it.
+            (self.live).disk_changed(&mut self.core, &stale.into_iter().collect());
             self.closed();
         }
         Ok(())

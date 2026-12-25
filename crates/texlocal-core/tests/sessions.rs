@@ -1054,6 +1054,18 @@ async fn revert_for_a_document_no_longer_shown_gives_it_and_live_preview_the_dis
     doc.edit(0, 0, "later ", None, false);
     assert_eq!(rig.call("Save", json!({ "reporting": true })), true);
     assert_eq!(rig.read("ch.tex"), "later theirs\r\n");
+
+    // One closed before the editor took the disk's text does too.
+    rig.forget();
+    doc.edit(0, 0, "mine ", None, false);
+    fs::write(rig.root().join("ch.tex"), "theirs again\n").unwrap();
+    asked(&rig, "ch.tex", "changed");
+    std::thread::sleep(Duration::from_millis(300));
+    rig.call("Resolve", json!({ "path": "ch.tex", "answer": "revert" }));
+    rig.open_document("main.tex");
+    wait_until("Live Preview takes the disk's text again", || {
+        preview.text("ch.tex").as_deref() == Some("theirs again\n")
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]
