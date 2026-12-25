@@ -204,10 +204,8 @@ private struct CaretPlace: View {
     let project: ProjectModel
     let detail: StatusBar.Detail
 
-    static func shows(_ project: ProjectModel, _ window: WindowModel) -> Bool { window.showSource && project.editsText }
-
     var body: some View {
-        if Self.shows(project, window) {
+        if window.showSource, project.editsText {
             Button { window.perform(.editGotoLine, on: project) } label: {
                 place(detail, "Line: \(String(project.cursorLine))  Col: \(String(project.shownColumn))",
                       short: "\(project.cursorLine):\(project.shownColumn)",

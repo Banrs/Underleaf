@@ -24,7 +24,7 @@ use crate::messages;
 use crate::paths::{self, within};
 use crate::projects;
 use crate::stamp::Stamp;
-use crate::{CoreError, lf, lock, newline};
+use crate::{CoreError, Result, lf, lock, newline};
 
 const MAX_EDITED: u64 = 64 << 20;
 
@@ -61,7 +61,15 @@ pub(crate) struct Doc {
 
 impl Doc {
     fn dirty(&self) -> bool {
-        self.force || self.doc.version() != self.saved
+        self.force || self.doc.version() != self.saved && !self.reloaded()
+    }
+
+    /// Whether the editor has taken the disk's text and nothing since, before the session has heard of that edit.
+    fn reloaded(&self) -> bool {
+        self.reloading.as_ref().is_some_and(|(base, _)| {
+            let (text, version) = self.doc.snapshot();
+            version == base + 1 && self.disk_text.as_ref() == Some(&text)
+        })
     }
 
     pub fn state(&self) -> DocumentState {
@@ -144,7 +152,7 @@ impl Docs {
         cx.publish(SessionSection::OpenFile(open));
     }
 
-    pub fn load(&mut self, cx: &mut Core, path: &str, tree: &Tree) -> Result<bool, CoreError> {
+    pub fn load(&mut self, cx: &mut Core, path: &str, tree: &Tree) -> Result<bool> {
         if self.docs.contains_key(path) {
             return Ok(false);
         }
@@ -277,7 +285,7 @@ impl Docs {
         path: &str,
         reporting: bool,
         autosave: bool,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<bool> {
         for _ in 0..2 {
             let Some(doc) = self.docs.get_mut(path) else {
                 return Ok(true);
@@ -336,17 +344,12 @@ impl Docs {
         Ok(false)
     }
 
-    pub fn flush_all(&mut self, cx: &mut Core, reporting: bool) -> Result<bool, CoreError> {
+    pub fn flush_all(&mut self, cx: &mut Core, reporting: bool) -> Result<bool> {
         cx.timers.remove(&Timer::Autosave);
         self.flush(cx, None, reporting)
     }
 
-    fn flush(
-        &mut self,
-        cx: &mut Core,
-        only: Option<&str>,
-        reporting: bool,
-    ) -> Result<bool, CoreError> {
+    fn flush(&mut self, cx: &mut Core, only: Option<&str>, reporting: bool) -> Result<bool> {
         let mut failure = None;
         for _ in 0..3 {
             let mut dirty = self.dirty_paths();
@@ -377,7 +380,7 @@ impl Docs {
             .all(|(path, doc)| only.is_some_and(|only| only != path) || !doc.dirty()))
     }
 
-    pub fn save_first(&mut self, cx: &mut Core) -> Result<(), CoreError> {
+    pub fn save_first(&mut self, cx: &mut Core) -> Result<()> {
         if self.save_edits(cx, true)? {
             Ok(())
         } else {
@@ -385,7 +388,7 @@ impl Docs {
         }
     }
 
-    pub fn save_edits(&mut self, cx: &mut Core, reporting: bool) -> Result<bool, CoreError> {
+    pub fn save_edits(&mut self, cx: &mut Core, reporting: bool) -> Result<bool> {
         let edited = !self.dirty_paths().is_empty();
         let saved = self.flush_all(cx, reporting)?;
         if saved && edited && cx.auto_compile {
@@ -413,12 +416,7 @@ impl Docs {
         }
     }
 
-    pub fn resolve(
-        &mut self,
-        cx: &mut Core,
-        path: &str,
-        answer: Resolution,
-    ) -> Result<bool, CoreError> {
+    pub fn resolve(&mut self, cx: &mut Core, path: &str, answer: Resolution) -> Result<bool> {
         let doc = self
             .docs
             .get_mut(path)
@@ -547,7 +545,7 @@ impl Docs {
 }
 
 impl Actor {
-    pub fn open(&mut self, path: &str) -> Result<Option<String>, CoreError> {
+    pub fn open(&mut self, path: &str) -> Result<Option<String>> {
         if self.docs.opens.fetch_sub(1, Ordering::Relaxed) > 1 {
             return Ok(None);
         }
@@ -563,11 +561,15 @@ impl Actor {
         Ok(Some(path))
     }
 
-    pub fn open_file(&mut self, path: &str) -> Result<(), CoreError> {
+    pub fn open_file(&mut self, path: &str) -> Result<()> {
         if is_text(path) {
             self.open_document(path)?;
         }
+        let shown = self.docs.open.clone();
+        let stale = shown.filter(|shown| self.docs.reloading(shown));
         if self.docs.show(&mut self.core, &self.tree, path) {
+            // Closed before the editor took the disk's text, it is still in Live Preview as the editor had it.
+            (self.live).disk_changed(&mut self.core, &stale.into_iter().collect());
             self.closed();
         }
         Ok(())
@@ -584,7 +586,7 @@ impl Actor {
         }
     }
 
-    pub fn open_document(&mut self, path: &str) -> Result<(), CoreError> {
+    pub fn open_document(&mut self, path: &str) -> Result<()> {
         if self.docs.load(&mut self.core, path, &self.tree)? {
             self.builds.publish(&mut self.core, &self.docs);
             self.live.opened(&mut self.core, &self.docs, path);
@@ -618,7 +620,7 @@ impl Actor {
 
     pub fn closed(&mut self) {
         self.builds.publish(&mut self.core, &self.docs);
-        self.live.publish(&mut self.core, &self.docs, false);
+        self.live.publish(&mut self.core, &self.docs);
         self.docs.publish_open(&mut self.core, &self.tree);
     }
 
@@ -634,7 +636,7 @@ impl Actor {
         }
     }
 
-    pub fn resolve(&mut self, path: &str, answer: Resolution) -> Result<(), CoreError> {
+    pub fn resolve(&mut self, path: &str, answer: Resolution) -> Result<()> {
         if self.docs.resolve(&mut self.core, path, answer)? {
             let paths = BTreeSet::from([path.to_owned()]);
             self.live.disk_changed(&mut self.core, &paths);
@@ -656,7 +658,7 @@ fn as_left(abs: &Path, stamp: Option<Stamp>, text: Option<&str>) -> bool {
     }
 }
 
-fn read_disk(path: &Path) -> Result<(Option<DiskText>, Option<Stamp>), CoreError> {
+fn read_disk(path: &Path) -> Result<(Option<DiskText>, Option<Stamp>)> {
     let stamp = Stamp::at(path).ok();
     let disk = String::from_utf8(fs::read(path)?).ok().map(|text| {
         let newline = newline(&text);
@@ -704,9 +706,7 @@ mod tests {
         actor.edited(doc, version, &edit);
         assert_eq!(actor.docs["main.tex"].conflict, Some(DiskConflict::Gone));
         actor.resolve("main.tex", Resolution::Save).unwrap();
-        assert_eq!(
-            fs::read_to_string(path).unwrap(),
-            format!("mine {original}")
-        );
+        let saved = fs::read_to_string(path).unwrap();
+        assert_eq!(saved, format!("mine {original}"));
     }
 }

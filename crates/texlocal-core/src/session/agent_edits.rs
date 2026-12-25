@@ -19,7 +19,7 @@ use super::history::Then;
 use crate::import::{self, ImportConflict, Imported};
 use crate::paths::{self, RelPath};
 use crate::projects::{self, Reason, RenameResult, Written};
-use crate::{CoreError, lf, messages, newline};
+use crate::{CoreError, Result, lf, messages, newline};
 
 /// How long after an agent's last edit its next one goes without a version of its own, unless the person saved or the
 /// disk changed from outside since.
@@ -46,7 +46,7 @@ impl Actor {
     /// Saves a version before the first of a burst of an agent's edits, then makes them.
     pub(super) fn as_agent<T: Serialize + 'static>(
         &mut self,
-        then: Result<Then<T>, CoreError>,
+        then: Result<Then<T>>,
         reply: Pending<T>,
     ) {
         let fresh = (self.core.agent_edited).is_none_or(|at| at.elapsed() >= BURST);
@@ -68,7 +68,7 @@ impl Actor {
         &mut self,
         agent: bool,
         reason: Option<Reason>,
-        then: Result<Then<T>, CoreError>,
+        then: Result<Then<T>>,
         reply: Pending<T>,
     ) {
         if agent {
@@ -80,7 +80,7 @@ impl Actor {
 
     /// Where an agent may change `rel`: a path in the project that isn't hidden or in a hidden folder, nor in the
     /// build folder, nor reached through a link that leads out of the project.
-    pub(super) fn agent_path(&self, rel: &str) -> Result<PathBuf, CoreError> {
+    pub(super) fn agent_path(&self, rel: &str) -> Result<PathBuf> {
         let project = &self.core.project;
         let key = paths::rel_key(rel)?;
         let hidden = key.split('/').any(|part| part.starts_with('.'));
@@ -96,7 +96,7 @@ impl Actor {
 
     /// Read the original bytes before *any* single-file edit, including a complete rewrite. A lossy
     /// conversion could destroy text, and History cannot recover an oversized original.
-    fn original(&self, path: &str) -> Result<Option<String>, CoreError> {
+    fn original(&self, path: &str) -> Result<Option<String>> {
         let abs = self.agent_text_path(path)?;
         match projects::read_capped(&abs, FILE_MAX as u64)? {
             Some(bytes) => String::from_utf8(bytes)
@@ -107,7 +107,7 @@ impl Actor {
         }
     }
 
-    pub(super) fn agent_text(&mut self, path: &str) -> Result<String, CoreError> {
+    pub(super) fn agent_text(&mut self, path: &str) -> Result<String> {
         self.text_to_edit()?;
         self.original(path)?
             .map(lf)
@@ -118,10 +118,10 @@ impl Actor {
     pub(super) fn change_file(
         &mut self,
         path: String,
-        change: impl FnOnce(Option<String>) -> Result<(String, usize), CoreError>,
+        change: impl FnOnce(Option<String>) -> Result<(String, usize)>,
         reply: Pending<ProjectEdits>,
     ) {
-        let plan = || -> Result<Then<ProjectEdits>, CoreError> {
+        let plan = || -> Result<Then<ProjectEdits>> {
             self.text_to_edit()?;
             let original = self.original(&path)?;
             let (text, count) = change(original.clone().map(lf))?;
@@ -206,13 +206,13 @@ impl Actor {
         self.as_agent(replace, reply);
     }
 
-    pub fn agent_move(&mut self, from: &str, to: &str) -> Result<Option<RenameResult>, CoreError> {
+    pub fn agent_move(&mut self, from: &str, to: &str) -> Result<Option<RenameResult>> {
         self.agent_path(from)?;
         self.agent_path(to)?;
         self.rename(from, to)
     }
 
-    pub fn agent_create_folder(&mut self, path: &str) -> Result<String, CoreError> {
+    pub fn agent_create_folder(&mut self, path: &str) -> Result<String> {
         self.agent_path(path)?;
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         self.create_entry(folder, name, true)
@@ -238,7 +238,7 @@ impl Actor {
         reply: Pending<AgentImported>,
     ) {
         let folder = folder.trim_matches('/').to_owned();
-        let checked = || -> Result<(), CoreError> {
+        let checked = || -> Result<()> {
             if !folder.is_empty() && self.agent_path(&folder)?.is_file() {
                 return Err(CoreError::bad_request(messages::not_a_folder(&folder)));
             }
@@ -256,12 +256,8 @@ impl Actor {
             let allowed = |rel: &str| actor.agent_path(rel).map(drop);
             let project = &actor.core.project;
             let imported = import::import_files(project, &folder, &paths, conflict, allowed)?;
-            let written: Vec<Written> = (imported.paths.iter())
-                .map(|file| Written {
-                    file: file.clone(),
-                    count: 0,
-                })
-                .collect();
+            let paths = imported.paths.iter().cloned();
+            let written: Vec<_> = paths.map(Written::whole).collect();
             actor.wrote(&written, true);
             actor.reload_tree();
             Ok(AgentImported { imported, snapshot })
@@ -277,7 +273,7 @@ impl Actor {
     /// Refuses an agent's export to a destination that isn't a full path ending in `extension`, or is where in the
     /// project an agent may not write. An agent's export goes to a new file, never over one: it is moved into place
     /// only if nothing is there by then.
-    pub(super) fn agent_destination(&self, dest: &Path, extension: &str) -> Result<(), CoreError> {
+    pub(super) fn agent_destination(&self, dest: &Path, extension: &str) -> Result<()> {
         let named = (dest.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
         let named = named && dest.is_absolute();
         let (Some(parent), Some(name), true) = (dest.parent(), dest.file_name(), named) else {

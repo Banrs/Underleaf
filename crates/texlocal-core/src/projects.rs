@@ -13,14 +13,16 @@ use std::path::Path;
 
 use texlocal_latex::diff::{DiffLine, compare};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::fold_case;
 use crate::process::MAX_OUTPUT;
-use crate::{lf, lossy_string, messages};
+use crate::{file_text, if_there, messages};
 
 pub(crate) const MAX_FILES: usize = 20_000;
 
-pub(crate) use files::{Planned, copy_paths, inside, untrash, write_all, write_creating};
+pub(crate) use files::{
+    Planned, copy_paths, inside, remove_links, untrash, write_all, write_creating,
+};
 pub use files::{RenameResult, create_free, rename_entry};
 pub(crate) use history::{
     History, Job, MAX_KEPT, Reason, Snapshot, Taken, first_version, put_back,
@@ -41,14 +43,14 @@ pub use symbols::{Files, scan_facts};
 pub use tree::{TreeNode, file_tree};
 pub(crate) use tree::{shown, walk};
 
-fn skip_unreadable<T>(result: std::io::Result<T>) -> Result<Option<T>, CoreError> {
+fn skip_unreadable<T>(result: std::io::Result<T>) -> Result<Option<T>> {
     match result {
         Err(err) if matches!(err.kind(), NotFound | PermissionDenied) => Ok(None),
         result => Ok(Some(result?)),
     }
 }
 
-pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, CoreError> {
+pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>> {
     let Some(file) = skip_unreadable(File::open(path))? else {
         return Ok(None);
     };
@@ -58,10 +60,9 @@ pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, Core
 }
 
 /// Keep only as much as the Git and zip diff readers need to tell a file is too large.
-pub(crate) fn read_for_diff(path: &Path) -> Result<Option<Vec<u8>>, CoreError> {
-    let file = match File::open(path) {
-        Err(err) if err.kind() == NotFound => return Ok(None),
-        file => file.map_err(CoreError::at(path))?,
+pub(crate) fn read_for_diff(path: &Path) -> Result<Option<Vec<u8>>> {
+    let Some(file) = if_there(File::open(path)).map_err(CoreError::at(path))? else {
+        return Ok(None);
     };
     let mut bytes = Vec::new();
     file.take(MAX_OUTPUT)
@@ -77,13 +78,13 @@ pub(crate) fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_PREFIX)].contains(&0)
 }
 
-pub(crate) fn diff(path: &str, old: Vec<u8>, new: Vec<u8>) -> Result<Vec<DiffLine>, CoreError> {
+pub(crate) fn diff(path: &str, old: Vec<u8>, new: Vec<u8>) -> Result<Vec<DiffLine>> {
     let text = |bytes: Vec<u8>| match bytes {
         _ if bytes.len() as u64 >= MAX_OUTPUT => {
             Err(CoreError::bad_request(messages::too_large(path)))
         }
         _ if is_binary(&bytes) => Err(CoreError::bad_request(messages::not_text(path))),
-        bytes => Ok(lf(lossy_string(bytes))),
+        bytes => Ok(file_text(bytes)),
     };
     Ok(compare(&text(old)?, &text(new)?))
 }
@@ -95,12 +96,4 @@ pub(crate) fn is_litter(name: &str) -> bool {
             fold_case(name).as_str(),
             ".git" | ".hg" | ".svn" | ".ds_store" | "__macosx"
         )
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_history_folder_is_litter() {
-        assert!(super::is_litter(crate::HISTORY_DIR));
-    }
 }

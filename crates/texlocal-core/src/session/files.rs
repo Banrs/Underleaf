@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Serialize;
 use texlocal_latex::{is_source, is_text, project};
 
 use super::Pending;
@@ -9,14 +10,13 @@ use crate::convert::{self, ExportedDocument};
 use crate::events::{Event, Renamed};
 use crate::import::{self, ImportConflict, Imported};
 use crate::messages;
-use crate::paths::{self, within};
+use crate::paths::{self, Project, within};
 use crate::projects::{self, RenameResult};
 use crate::settings::{self, SettingsPatch, UiPatch};
-use crate::zipexport::{self, ExportedSubmission};
-use crate::{CoreError, sys};
+use crate::{CoreError, Result, sys};
 
 impl Actor {
-    pub fn trash(&mut self, path: &str, agent: bool) -> Result<Option<PathBuf>, CoreError> {
+    pub fn trash(&mut self, path: &str, agent: bool) -> Result<Option<PathBuf>> {
         if agent {
             self.agent_path(path)?;
         }
@@ -47,7 +47,7 @@ impl Actor {
     }
 
     /// Puts `path` back from the Trash: for an agent only what is in the Trash, and only where it may write.
-    pub fn put_back(&mut self, path: &str, trashed: &Path, agent: bool) -> Result<(), CoreError> {
+    pub fn put_back(&mut self, path: &str, trashed: &Path, agent: bool) -> Result<()> {
         if agent {
             self.agent_path(path)?;
             if !sys::in_trash(trashed) {
@@ -61,12 +61,7 @@ impl Actor {
         Ok(())
     }
 
-    pub fn create_entry(
-        &mut self,
-        folder: &str,
-        name: &str,
-        dir: bool,
-    ) -> Result<String, CoreError> {
+    pub fn create_entry(&mut self, folder: &str, name: &str, dir: bool) -> Result<String> {
         let path = paths::in_folder(folder, name);
         let made = projects::create_free(&self.core.project, &path, dir)?;
         self.core.wrote(vec![made.clone()]);
@@ -131,7 +126,7 @@ impl Actor {
         dir: &str,
         paths: &[PathBuf],
         conflict: Option<ImportConflict>,
-    ) -> Result<Imported, CoreError> {
+    ) -> Result<Imported> {
         let imported = import::import_files(&self.core.project, dir, paths, conflict, |_| Ok(()))?;
         self.core.wrote(imported.paths.clone());
         self.reload_tree();
@@ -144,35 +139,28 @@ impl Actor {
         agent: bool,
         dest: &Path,
         extension: &str,
-    ) -> Result<(), CoreError> {
+    ) -> Result<()> {
         if agent {
             self.agent_destination(dest, extension)?;
         }
         self.docs.save_first(&mut self.core)
     }
 
-    /// Writes the project to a zip at `dest`, replacing a file there unless an agent asked.
-    pub fn export(&mut self, dest: PathBuf, for_arxiv: bool, agent: bool, reply: Pending<()>) {
-        if let Err(err) = self.before_export(agent, &dest, "zip") {
-            return reply.send(Err(err));
-        }
-        let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, !agent));
-    }
-
-    /// Writes a copy for a journal to a zip at `dest`, replacing a file there unless an agent asked.
-    pub fn export_submission(
+    /// Has `write` make a zip of the project at `dest`, replacing a file there unless an agent asked. `option` is what
+    /// the export asks of it: a copy for arXiv, or an anonymous one.
+    pub fn export<T: Serialize + 'static>(
         &mut self,
+        write: fn(&Project, &Path, bool, bool) -> Result<T>,
         dest: PathBuf,
-        anonymous: bool,
+        option: bool,
         agent: bool,
-        reply: Pending<ExportedSubmission>,
+        reply: Pending<T>,
     ) {
         if let Err(err) = self.before_export(agent, &dest, "zip") {
             return reply.send(Err(err));
         }
         let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_submission(&project, &dest, anonymous, !agent));
+        reply.spawn(move || write(&project, &dest, option, !agent));
     }
 
     /// Converts the project to a Word file at `to`, replacing a file there unless an agent asked.
@@ -194,19 +182,17 @@ impl Actor {
             Arc::clone(&self.core.service),
             self.core.project.root.clone(),
         );
-        let owner = Some(self.core.children);
-        tokio::spawn(async move {
-            let exported =
-                convert::export(&service, owner, &root, &main, &bibliographies, &to, !agent);
-            reply.send(exported.await);
+        let owner = self.core.children;
+        reply.run(async move {
+            convert::export(&service, owner, &root, &main, &bibliographies, &to, !agent).await
         });
     }
 
-    pub fn write_ui(&self, patch: UiPatch) -> Result<(), CoreError> {
+    pub fn write_ui(&self, patch: UiPatch) -> Result<()> {
         settings::write_ui(&self.core.project.ui, patch)
     }
 
-    pub fn rename(&mut self, from: &str, to: &str) -> Result<Option<RenameResult>, CoreError> {
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<Option<RenameResult>> {
         if !self.docs.save_edits(&mut self.core, true)? {
             return Ok(None);
         }
@@ -228,17 +214,17 @@ impl Actor {
         }
         self.docs.publish(&mut self.core);
         self.builds.publish(&mut self.core, &self.docs);
-        self.live.publish(&mut self.core, &self.docs, false);
+        self.live.publish(&mut self.core, &self.docs);
         self.core
             .wrote(vec![renamed.from.clone(), renamed.to.clone()]);
         self.reload_tree();
         if renamed.main_moved {
-            self.builds.main_changed(&mut self.core);
+            self.builds.main_changed(&mut self.core, &self.docs);
         }
         Ok(Some(renamed))
     }
 
-    pub fn set_settings(&mut self, patch: &SettingsPatch, build: bool) -> Result<(), CoreError> {
+    pub fn set_settings(&mut self, patch: &SettingsPatch, build: bool) -> Result<()> {
         let main = self.tree.main.clone();
         let project = &self.core.project;
         if !patch.is_shell_escape_only() {
@@ -263,7 +249,7 @@ impl Actor {
         }
         self.live.restart(&mut self.core);
         self.reload_tree();
-        self.builds.main_changed(&mut self.core);
+        self.builds.main_changed(&mut self.core, &self.docs);
         true
     }
 }

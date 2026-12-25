@@ -20,6 +20,7 @@ mod sync;
 pub(crate) mod table;
 mod typing;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -93,7 +94,17 @@ pub(crate) struct Insertion {
     pub(crate) fields: Vec<SnippetField>,
 }
 
-const NEWLINE: u16 = b'\n' as u16;
+impl Insertion {
+    fn plain(edit: TextEdit, caret: usize) -> Self {
+        Self {
+            edit,
+            caret: caret as u32,
+            fields: vec![],
+        }
+    }
+}
+
+pub(crate) const NEWLINE: u16 = b'\n' as u16;
 const CARRIAGE_RETURN: u16 = b'\r' as u16;
 
 #[derive(Clone, Copy)]
@@ -160,6 +171,39 @@ impl Text {
             [CARRIAGE_RETURN] => "\r",
             _ => "\n",
         }
+    }
+
+    pub(crate) fn string(&self, range: Range<usize>) -> String {
+        utf16::lossy(&self.units[range])
+    }
+
+    /// The text of `within` with changes made in the order given. One that starts before the end of the last, or ends
+    /// past `within`, isn't made.
+    pub(crate) fn changed(
+        &self,
+        within: Range<usize>,
+        changes: impl IntoIterator<Item = (Range<usize>, String)>,
+    ) -> String {
+        let (mut changed, mut at) = (String::new(), within.start);
+        for (range, with) in changes {
+            if range.start >= at && range.end <= within.end {
+                changed.push_str(&self.string(at..range.start));
+                changed.push_str(&with);
+                at = range.end;
+            }
+        }
+        changed + &self.string(at..within.end)
+    }
+
+    /// The spaces and tabs a line starts with.
+    pub(crate) fn indent(&self, index: usize) -> String {
+        let line = self.line(index);
+        utf16::lossy(&line[..indentation(line)])
+    }
+
+    /// The number, from 1, of the line `at` is on.
+    pub(crate) fn line_of(&self, at: usize) -> u32 {
+        self.line_index(at as u32) as u32 + 1
     }
 
     pub(crate) fn line(&self, index: usize) -> &[u16] {

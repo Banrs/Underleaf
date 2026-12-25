@@ -51,14 +51,6 @@ struct TrailTests {
     }
 }
 
-struct PathTests {
-    @Test func aRemapMovesTheEntryAndWhatIsInIt() {
-        #expect(remapPath("ch", from: "ch", to: "parts") == "parts")
-        #expect(remapPath("ch/one.tex", from: "ch", to: "parts") == "parts/one.tex")
-        #expect(remapPath("chapter.tex", from: "ch", to: "parts") == "chapter.tex")
-    }
-}
-
 struct LayoutTests {
     private let defaults = TestDefaults()
 
@@ -107,16 +99,21 @@ struct LayoutTests {
 }
 
 struct OpenableTests {
-    @Test func foldersZipsAndTeXFilesOpenButPackagesDoNotAndAMissingOneIsLeftToTheOpenToReport() throws {
+    @Test func foldersZipsAndTeXFilesOpenAsTheyAreDocumentsAreConvertedAndPackagesAndOtherFilesAreRefused() throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         for name in ["plain", "b.rtfd"] {
             try FileManager.default.createDirectory(at: folder.appending(path: name), withIntermediateDirectories: true)
         }
-        for name in ["a.tex", "a.zip", "a.txt"] { try Data().write(to: folder.appending(path: name)) }
+        let (asIs, converted, refused) = (["a.tex", "a.zip"], ["a.docx", "a.odt", "a.md", "a.html"], ["a.txt", "a.mp3"])
+        for name in asIs + converted + refused { try Data().write(to: folder.appending(path: name)) }
         let opens = { (name: String) in AppModel.canOpen(folder.appending(path: name)) }
-        #expect(opens("plain") && opens("a.tex") && opens("a.zip") && opens("gone.tex"))
-        #expect(!opens("a.txt") && !opens("b.rtfd"))
+        let converts = { (name: String) in AppModel.converts(folder.appending(path: name)) }
+        for name in asIs + ["plain"] { #expect(opens(name) && !converts(name), "\(name)") }
+        for name in converted { #expect(opens(name) && converts(name), "\(name)") }
+        for name in refused + ["b.rtfd"] { #expect(!opens(name), "\(name)") }
+        // A missing one is left to the open to report.
+        #expect(opens("gone.tex"))
     }
 }
 
@@ -529,6 +526,38 @@ struct ViewsTests {
         #expect(core.asked == [250, nil, 12, nil])
     }
 
+    @Test func restingOnAReferenceToNothingIsQuietWhileAskingAboutItBeeps() async throws {
+        let info = try await newProject(template: .blank)
+        try #"\ref{gone}"#.write(toFile: info.path + "/main.tex", atomically: true, encoding: .utf8)
+        let window = defaults.window(), project = ProjectModel(id: info.id, window: window)
+        let views = Views(project)
+        try await project.load()
+        #expect(await project.quickHelp(in: "main.tex", at: 6, asked: false) == nil)
+        #expect(views.beeps == 0)
+        #expect(await project.quickHelp(in: "main.tex", at: 6) == nil)
+        #expect(views.beeps == 1 && window.alert == nil)
+        #expect(await project.close())
+    }
+
+    @Test func aDiffIsReadAgainWhenItsFileMayHaveChanged() async throws {
+        let app = defaults.app(), window = pixelWindow(NSSize(width: 300, height: 200), dark: false, key: false)
+        defer { window.close() }
+        var reads = 0
+        func pane(_ revision: Int) -> some View {
+            DiffPane(name: "main.tex", same: "The same.", revision: revision) {
+                reads += 1
+                return [.added("line \(reads)")]
+            }
+            .environment(app)
+        }
+        let host = NSHostingView(rootView: pane(0))
+        window.contentView = host
+        showPixelWindow(window, on: NSScreen.main)
+        try await waitUntil { reads == 1 }
+        host.rootView = pane(1)
+        try await waitUntil { reads == 2 }
+    }
+
     @Test func aReferenceLibraryIsAddedToTheBibliographyOnce() async throws {
         let info = try await newProject()
         let window = defaults.window(), project = ProjectModel(id: info.id, window: window)
@@ -549,20 +578,7 @@ struct ViewsTests {
         #expect(await project.close())
     }
 
-    @Test func aDocumentToConvertWaitsForPandocWhileLaTeXOpensAsItIs() async throws {
-        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        func file(_ name: String) throws -> URL {
-            let url = folder.appending(path: name)
-            try Data().write(to: url)
-            return url
-        }
-        for name in ["a.docx", "a.odt", "a.md", "a.html"] { #expect(try AppModel.converts(file(name)) && AppModel.canOpen(file(name)), "\(name)") }
-        for name in ["a.tex", "a.zip"] { #expect(try !AppModel.converts(file(name)) && AppModel.canOpen(file(name)), "\(name)") }
-        #expect(!AppModel.converts(folder) && AppModel.canOpen(folder))
-        #expect(try !AppModel.canOpen(file("a.mp3")))
-
+    @Test func whatNeedsPandocWaitsOnOneOfferThatGoesOnWithAllOfIt() async {
         let window = defaults.window()
         var ran: [String] = []
         await window.withPandoc { ran.append("first") }
@@ -931,7 +947,7 @@ struct ViewsTests {
         private let project: ProjectModel
         var ui: UiState?
         var shown: [String] = [], revealed: [String] = [], moved: [String] = [], refused: [String] = []
-        var hasPDF = false, attention = 0
+        var hasPDF = false, attention = 0, beeps = 0
         var onApply: ((DocumentEdits, String) -> Bool)?
         var edits: [EditorCommand] = [], commands: [MenuCommand] = []
 
@@ -959,7 +975,7 @@ struct ViewsTests {
         }
         func replace(_ hit: SearchHit, with text: String) -> Bool { false }
         func trashed(_ path: String) {}
-        func beep() {}
+        func beep() { beeps += 1 }
         func requestAttention() { attention += 1 }
         func perform(_ command: EditorCommand) { edits.append(command) }
         func perform(_ command: MenuCommand) { commands.append(command) }

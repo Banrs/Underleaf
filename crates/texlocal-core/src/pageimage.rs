@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::service::Service;
-use crate::{CoreError, messages, sys};
+use crate::{CoreError, Result, messages, sys};
 
 /// The width a whole page is rendered at when no scale is asked for, in pixels.
 const PAGE_WIDTH: f64 = 1200.0;
@@ -61,11 +61,7 @@ pub(crate) type Drawn = (Vec<u8>, (f64, f64), Fit);
 
 /// The region asked for cut to the page, and the scale: the one asked for, else a page about 1200 pixels wide, at most
 /// 2000 pixels on the long side either way.
-pub(crate) fn fit(
-    page: (f64, f64),
-    region: Option<Region>,
-    scale: Option<f64>,
-) -> Result<Fit, CoreError> {
+pub(crate) fn fit(page: (f64, f64), region: Option<Region>, scale: Option<f64>) -> Result<Fit> {
     let (page_width, page_height) = page;
     let asked = region.unwrap_or(Region {
         x: 0.0,
@@ -115,16 +111,13 @@ pub(crate) async fn render(
     page: u32,
     region: Option<Region>,
     scale: Option<f64>,
-) -> Result<RenderedPage, CoreError> {
+) -> Result<RenderedPage> {
     if page < 1 {
         return Err(CoreError::bad_request(messages::no_page(page)));
     }
-    let path = service.tool_paths().0;
-    let rendered = sys::render_page(&service.processes, owner, &path, &pdf, page, move |size| {
-        fit(size, region, scale)
-    })
-    .await?;
-    let (png, (page_width, page_height), fit) = rendered;
+    let tools = service.tools(Some(owner));
+    let rendered = sys::render_page(&tools, &pdf, page, move |size| fit(size, region, scale));
+    let (png, (page_width, page_height), fit) = rendered.await?;
     Ok(RenderedPage {
         page,
         png: STANDARD.encode(png),
@@ -146,42 +139,24 @@ mod tests {
         let letter = (612.0, 792.0);
         let whole = fit(letter, None, None).unwrap();
         assert_eq!((whole.width, whole.height), (1200, 1553));
-        let corner = Region {
-            x: -10.0,
-            y: 700.0,
-            width: 110.0,
-            height: 200.0,
+        let region = |x, y, width, height| Region {
+            x,
+            y,
+            width,
+            height,
         };
+        let corner = region(-10.0, 700.0, 110.0, 200.0);
         let cut = fit(letter, Some(corner), Some(2.0)).unwrap();
-        let expected = Region {
-            x: 0.0,
-            y: 700.0,
-            width: 100.0,
-            height: 92.0,
-        };
+        let expected = region(0.0, 700.0, 100.0, 92.0);
         assert_eq!((cut.region, cut.width, cut.height), (expected, 200, 184));
         let huge = fit(letter, None, Some(100.0)).unwrap();
         assert_eq!(huge.height, 2000);
         assert!(huge.width < 2000);
-        let small = Region {
-            x: 10.0,
-            y: 10.0,
-            width: 5.0,
-            height: 5.0,
-        };
+        let small = region(10.0, 10.0, 5.0, 5.0);
         assert_eq!(fit(letter, Some(small), Some(100.0)).unwrap().width, 40);
         let away = Region { x: 700.0, ..small };
         assert!(fit(letter, Some(away), None).is_err());
-        assert!(
-            fit(
-                letter,
-                Some(Region {
-                    width: f64::NAN,
-                    ..small
-                }),
-                None
-            )
-            .is_err()
-        );
+        let width = f64::NAN;
+        assert!(fit(letter, Some(Region { width, ..small }), None).is_err());
     }
 }

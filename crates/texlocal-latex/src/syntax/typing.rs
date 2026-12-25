@@ -21,6 +21,16 @@ pub(crate) struct Keystroke {
     pub(crate) completions: Completing,
 }
 
+impl Keystroke {
+    fn of(edit: TextEdit, selection: TextRange) -> Self {
+        Self {
+            edit: Some(edit),
+            selection: Some(selection),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Completing {
@@ -91,11 +101,7 @@ impl SourceDocument {
             let empty = |g: &Group| g.end == End::Dollar && g.open + 1 == start;
             if dollar && next == Some(key) && innermost.is_some_and(empty) {
                 typing.pending = Some((start, start + 1));
-                return Keystroke {
-                    edit: Some(splice(start, 0, "$$")),
-                    selection: Some(span(start + 1, 0)),
-                    ..Keystroke::default()
-                };
+                return Keystroke::of(splice(start, 0, "$$"), span(start + 1, 0));
             }
             let escaped_closer =
                 next.is_some_and(|u| is(u, '\\')) && units.get(start + 1) == Some(&key);
@@ -124,17 +130,11 @@ impl SourceDocument {
                 ""
             };
             if length > 0 {
-                let selected = String::from_utf16_lossy(&units[start..end]);
+                let selected = utf16::lossy(&units[start..end]);
                 typing.pending = Some((start, end + 1));
-                return Keystroke {
-                    edit: Some(splice(
-                        start,
-                        length,
-                        format!("{typed}{selected}{slash}{close}"),
-                    )),
-                    selection: Some(span(start + 1, length)),
-                    ..Keystroke::default()
-                };
+                let wrapped = format!("{typed}{selected}{slash}{close}");
+                let edit = splice(start, length, wrapped);
+                return Keystroke::of(edit, span(start + 1, length));
             }
             let before = |c: char| c.is_whitespace() || CLOSE_BEFORE.contains(c);
             let literal = dollar
@@ -144,11 +144,10 @@ impl SourceDocument {
                         && !escaped(units, start - 1));
             if next.is_none_or(|n| char::from_u32(n.into()).is_some_and(before)) && !literal {
                 typing.pending = Some((start, start + 1));
+                let pair = splice(start, 0, format!("{typed}{slash}{close}"));
                 return Keystroke {
-                    edit: Some(splice(start, 0, format!("{typed}{slash}{close}"))),
-                    selection: Some(span(start + 1, 0)),
                     completions: Completing::Offer,
-                    ..Keystroke::default()
+                    ..Keystroke::of(pair, span(start + 1, 0))
                 };
             }
         }
@@ -195,13 +194,11 @@ impl SourceDocument {
         let groups = || scanner.iter().flat_map(Scanner::groups);
         let units = &self.text.units[..];
         let indent = indentation(&units[line.start..line.end]);
-        let indented = String::from_utf16_lossy(&units[line.start..line.start + indent]);
+        let indented = utf16::lossy(&units[line.start..line.start + indent]);
         let rest = units.get(start..line.end).unwrap_or_default();
         let key = |start: usize, length: usize, insert: String, caret: usize| Keystroke {
-            edit: Some(splice(start, length, insert)),
-            selection: Some(span(caret, 0)),
             completions: Completing::Close,
-            ..Keystroke::default()
+            ..Keystroke::of(splice(start, length, insert), span(caret, 0))
         };
         let begun = groups()
             .next()
@@ -231,14 +228,13 @@ impl SourceDocument {
             };
             return key(start, rest, inner + &close, caret);
         }
-        let end_tag =
-            |(name, _)| String::from_utf16_lossy(rest).starts_with(&format!("\\end{{{name}}}"));
+        let end_tag = |(name, _)| utf16::lossy(rest).starts_with(&format!("\\end{{{name}}}"));
         if begun.is_some_and(end_tag) || length == 0 && closer_after(units, start).is_some() {
             return key(start, 0, format!("{inner}\n{indented}"), caret);
         }
         let list = groups().find_map(Group::environment);
         let from = line.start + indent;
-        let content = String::from_utf16_lossy(units.get(from..start).unwrap_or_default());
+        let content = utf16::lossy(units.get(from..start).unwrap_or_default());
         let item = content.strip_prefix("\\item");
         if list.is_some_and(|list| LISTS.contains(&list))
             && blank_line(rest)
@@ -329,17 +325,32 @@ impl SourceDocument {
         }
     }
 
+    /// The `\end` of the `\begin` at `at`, or the `\begin` of the `\end` there. An `\end` that would leave one around
+    /// it of the same name without its own is that one's, as when the `\begin` at `at` was just typed inside it.
     pub(super) fn environment_partner(&mut self, at: usize, until: usize) -> Option<usize> {
         let mut scanner = self.scans.resume(&self.text, at, at).scanner;
         let units = &self.text.units;
         let until = until.min(units.len());
-        let mut partner = Partner { at, found: None };
+        let mut partner = Partner {
+            at,
+            found: None,
+            outermost: at,
+            closed: false,
+        };
         scanner.run(units, at + 1, &mut partner);
-        while partner.found.is_none() && scanner.i < until && scanner.groups().any(|g| g.open == at)
+        let Some(begun) = scanner.groups().find(|g| g.open == at) else {
+            return partner.found;
+        };
+        let name = begun.environment();
+        let same = scanner.groups().filter(|g| g.environment() == name);
+        partner.outermost = same.last()?.open;
+        while !partner.closed
+            && scanner.i < until
+            && scanner.groups().any(|g| g.open == partner.outermost)
         {
             scanner.run(units, (scanner.i + 1024).min(until), &mut partner);
         }
-        partner.found
+        partner.found.filter(|_| partner.closed)
     }
 
     pub(crate) fn partner(&self, at: u32) -> Option<u32> {
@@ -382,6 +393,8 @@ impl SourceDocument {
 struct Partner {
     at: usize,
     found: Option<usize>,
+    outermost: usize,
+    closed: bool,
 }
 
 impl Visit for Partner {
@@ -391,6 +404,7 @@ impl Visit for Partner {
         } else if close.start == self.at {
             self.found = Some(group.open);
         }
+        self.closed |= group.open == self.outermost;
     }
 }
 

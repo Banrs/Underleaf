@@ -19,6 +19,9 @@ pub enum ErrorKind {
     Internal,
 }
 
+/// What the core answers with, or its error.
+pub(crate) type Result<T, E = CoreError> = std::result::Result<T, E>;
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CoreError {
     pub kind: ErrorKind,
@@ -46,6 +49,11 @@ impl CoreError {
     }
     pub fn internal(message: Message) -> Self {
         Self::new(ErrorKind::Internal, message)
+    }
+
+    /// An error no message of ours is for, in its own words.
+    pub(crate) fn unexpected(err: impl fmt::Display) -> Self {
+        Self::internal(messages::unexpected(err))
     }
 
     pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {

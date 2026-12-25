@@ -16,7 +16,7 @@ use texlocal_latex::rich::{pandoc as tree, write};
 use texlocal_latex::{FileKind, file_kind};
 use zip::ZipArchive;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths;
 use crate::projects::{self, ProjectInfo, copy_paths};
@@ -49,7 +49,8 @@ pub struct LeftOut {
     pub count: usize,
 }
 
-fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
+/// A file the person or an agent named by its full path: its name, and what it is.
+pub(crate) fn source(path: &Path) -> Result<(&str, fs::Metadata)> {
     if !path.is_absolute() {
         return Err(CoreError::bad_request(messages::not_absolute(
             path.display(),
@@ -63,7 +64,7 @@ fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
 
 /// Makes a project of a document: its main file, its images in `figures`, its references in `references.bib`, and a
 /// first version named for it.
-pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDocument, CoreError> {
+pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDocument> {
     let (name, meta) = source(path)?;
     if file_kind(name) == FileKind::Tex {
         return Err(CoreError::bad_request(messages::latex_already(name)));
@@ -75,16 +76,16 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         return Err(CoreError::bad_request(messages::document_too_large(name)));
     }
     let pandoc = pandoc::found(service).await?;
-    let (processes, path_env) = (&service.processes, service.tool_paths().0);
+    let tools = service.tools(None);
     let temp = tempfile::tempdir()?;
     let mut input = path.to_path_buf();
     if extension(path) == "doc" {
         input = temp.path().join("converted.docx");
-        sys::docx_from_doc(processes, path, &input, &path_env).await?;
+        sys::docx_from_doc(&tools, path, &input).await?;
     }
     // A document read in a sandbox reads no other file, such as one an image names.
     let read = |to: &str, output: &Path| {
-        let mut command = pandoc::command(&pandoc, &path_env);
+        let mut command = tools.command(&pandoc.path);
         command.arg("--sandbox").arg(&input);
         if extension(&input) == "docx" {
             // Recovers citations that Zotero, Mendeley and EndNote left in their fields.
@@ -101,8 +102,8 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
     let mut reading = read("json", &json);
     reading.arg("--extract-media").arg(&media);
     let (read, referenced) = tokio::try_join!(
-        pandoc::run(processes, None, reading),
-        pandoc::run(processes, None, read("bibtex", &bib)),
+        pandoc::run(&tools, reading),
+        pandoc::run(&tools, read("bibtex", &bib)),
     )?;
     match read {
         (0, said) if !said.contains("Could not deduce format") => {}
@@ -188,11 +189,7 @@ fn engine(main: &write::MainFile) -> (Option<Engine>, Vec<Message>) {
 
 /// A reference manager's library as BibTeX, and whether its keys are its own: a `.bib` as it is, and a RIS file, an
 /// EndNote XML library or CSL JSON through Pandoc, which makes up keys for the first two.
-pub(crate) async fn library(
-    service: &Service,
-    owner: u64,
-    path: &Path,
-) -> Result<(String, bool), CoreError> {
+pub(crate) async fn library(service: &Service, owner: u64, path: &Path) -> Result<(String, bool)> {
     let (name, meta) = source(path)?;
     let from = match extension(path).as_str() {
         _ if !meta.is_file() => None,
@@ -210,12 +207,12 @@ pub(crate) async fn library(
         "bibtex" => crate::lf(crate::lossy_string(fs::read(path)?)),
         _ => {
             let pandoc = pandoc::found(service).await?;
-            let (temp, path_env) = (tempfile::tempdir()?, service.tool_paths().0);
+            let (temp, tools) = (tempfile::tempdir()?, service.tools(Some(owner)));
             let write = |to: &str| {
-                let mut command = pandoc::command(&pandoc, &path_env);
+                let mut command = tools.command(&pandoc.path);
                 command.arg("--sandbox").args(["--from", from, "--to", to]);
                 command.arg("--output").arg(temp.path().join(to)).arg(path);
-                pandoc::run(&service.processes, Some(owner), command)
+                pandoc::run(&tools, command)
             };
             let (bibtex, biblatex) = tokio::try_join!(write("bibtex"), write("biblatex"))?;
             if let Some((_, said)) = [bibtex, biblatex].iter().find(|(code, _)| *code != 0) {
@@ -245,19 +242,20 @@ pub struct ExportedDocument {
 /// it to `to`, over a file there only if `replace`.
 pub(crate) async fn export(
     service: &Service,
-    owner: Option<u64>,
+    owner: u64,
     root: &Path,
     main: &str,
     bibliographies: &[String],
     to: &Path,
     replace: bool,
-) -> Result<ExportedDocument, CoreError> {
+) -> Result<ExportedDocument> {
     let pandoc = pandoc::found(service).await?;
     let folder = to.parent().unwrap_or(Path::new("."));
     let (_, temp) = atomic::create_temp(folder).map_err(CoreError::at(to))?;
     // Not sandboxed: the main file's inputs, images and bibliographies are other files, and the Word writer reads
     // Pandoc's own data files.
-    let mut command = pandoc::command(&pandoc, &service.tool_paths().0);
+    let tools = service.tools(Some(owner));
+    let mut command = tools.command(&pandoc.path);
     command.current_dir(root);
     command.args(["--from", "latex", "--to", "docx", "--citeproc", "--verbose"]);
     command.arg("--resource-path").arg(root);
@@ -266,7 +264,7 @@ pub(crate) async fn export(
         command.arg("--bibliography").arg(root.join(bibliography));
     }
     command.arg("--").arg(main);
-    match pandoc::run(&service.processes, owner, command).await? {
+    match pandoc::run(&tools, command).await? {
         (0, said) => {
             zipexport::persist(temp, to, replace)?;
             Ok(ExportedDocument {
@@ -378,31 +376,19 @@ fn without_fallbacks(xml: &str) -> String {
     let mut parts = xml.split("<mc:Fallback");
     let mut kept = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        kept.push_str(
-            part.split_once("</mc:Fallback>")
-                .map_or("", |(_, after)| after),
-        );
+        if let Some((_, after)) = part.split_once("</mc:Fallback>") {
+            kept.push_str(after);
+        }
     }
     kept
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use texlocal_latex::rich::{Block, Document, Inline};
-    use zip::write::SimpleFileOptions;
 
     use super::*;
-
-    fn zipped(path: &Path, files: &[(&str, &str)]) {
-        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
-        for (name, text) in files {
-            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(text.as_bytes()).unwrap();
-        }
-        zip.finish().unwrap();
-    }
+    use crate::testing::write_zip;
 
     fn counted(path: &Path) -> Vec<(String, usize)> {
         let unread = unread(path).into_iter();
@@ -420,13 +406,8 @@ mod tests {
         );
         let comments = "<w:comments><w:comment w:id=\"0\"/><w:comment w:id=\"1\"/></w:comments>";
         let docx = dir.path().join("a.docx");
-        zipped(
-            &docx,
-            &[
-                ("word/document.xml", &document),
-                ("word/comments.xml", comments),
-            ],
-        );
+        let document = ("word/document.xml", document.as_str());
+        write_zip(&docx, &[document, ("word/comments.xml", comments)]);
         let expected = [
             ("Tracked changes, taken as accepted".to_owned(), 2),
             ("Comments".to_owned(), 2),
@@ -437,7 +418,7 @@ mod tests {
         let content = "<office:text><text:tracked-changes><text:changed-region text:id=\"c1\"/></text:tracked-changes>\
              <office:annotation><text:p/></office:annotation><office:annotation-end/></office:text>";
         let odt = dir.path().join("a.odt");
-        zipped(&odt, &[("content.xml", content)]);
+        write_zip(&odt, &[("content.xml", content)]);
         let expected = [
             ("Tracked changes, taken as accepted".to_owned(), 1),
             ("Comments".to_owned(), 1),
@@ -465,30 +446,20 @@ mod tests {
             (engine, notes)
         };
         assert_eq!(noted("Café “quoted”"), (None, vec![]));
-        assert_eq!(
-            noted("Għajn"),
-            (Some(Engine::Xelatex), vec!["imported_for_xelatex"])
-        );
-        assert_eq!(
-            noted("Ελληνικά"),
+        let (tried, needed) = ("imported_font_tried", "imported_font_needed");
+        let (xelatex, lualatex) = ("imported_for_xelatex", "imported_for_lualatex");
+        for (text, engine, notes) in [
+            ("Għajn", Engine::Xelatex, vec![xelatex]),
+            ("Ελληνικά", Engine::Xelatex, vec![xelatex, tried]),
+            ("日本語", Engine::Xelatex, vec![xelatex, needed]),
             (
-                Some(Engine::Xelatex),
-                vec!["imported_for_xelatex", "imported_font_tried"]
-            )
-        );
-        assert_eq!(
-            noted("日本語"),
-            (
-                Some(Engine::Xelatex),
-                vec!["imported_for_xelatex", "imported_font_needed"]
-            )
-        );
-        let said = vec![
-            "imported_for_lualatex",
-            "imported_font_tried",
-            "imported_font_needed",
-        ];
-        assert_eq!(noted("שלום and 한국어"), (Some(Engine::Lualatex), said));
+                "שלום and 한국어",
+                Engine::Lualatex,
+                vec![lualatex, tried, needed],
+            ),
+        ] {
+            assert_eq!(noted(text), (Some(engine), notes));
+        }
     }
 
     #[test]

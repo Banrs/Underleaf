@@ -133,14 +133,14 @@ pub(crate) fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'
     Some(value)
 }
 
-fn authors(fields: &[(String, String)], name: impl Fn(&str) -> Option<String>) -> Vec<String> {
+fn authors(fields: &[(String, String)]) -> Vec<String> {
     let Some(authors) = field(fields, "author") else {
         return Vec::new();
     };
     let authors = SPACES.replace_all(authors, " ");
     parted(&authors, " and ")
         .into_iter()
-        .filter_map(name)
+        .map(|name| name.trim().to_owned())
         .collect()
 }
 
@@ -149,20 +149,20 @@ pub(crate) fn year(fields: &[(String, String)]) -> Option<String> {
     field(fields, "year").or_else(date).and_then(plain_title)
 }
 
-pub(crate) fn surnames(fields: &[(String, String)]) -> Vec<String> {
-    authors(fields, |name| {
-        let name = name.trim();
-        let last = match parted(name, ",").as_slice() {
-            [last, _, ..] => *last,
-            _ => *parted(name, " ").last().expect("a part at least"),
-        };
-        plain_title(last)
-    })
+/// The authors' last names, as TeX.
+pub(crate) fn last_names(fields: &[(String, String)]) -> Vec<String> {
+    let last = |name: String| match parted(&name, ",").as_slice() {
+        [last, _, ..] => (*last).to_owned(),
+        _ => (*parted(&name, " ").last().expect("a part at least")).to_owned(),
+    };
+    authors(fields).into_iter().map(last).collect()
 }
 
 pub(crate) fn detail(fields: &[(String, String)]) -> Option<String> {
     let field = |name| field(fields, name);
-    let authors = match surnames(fields).as_slice() {
+    let surnames = last_names(fields).into_iter();
+    let surnames: Vec<String> = surnames.filter_map(|name| plain_title(&name)).collect();
+    let authors = match surnames.as_slice() {
         [] => None,
         [one] => Some(one.clone()),
         [one, two] => Some(format!("{one} and {two}")),
@@ -177,12 +177,13 @@ pub fn entry(source: &str, key: &str) -> Option<String> {
     let (_, record) = references(source).find(|(name, _)| name.as_str() == key)?;
     let fields = record.fields();
     let field = |name| field(&fields, name);
-    let author = |name: &str| match parted(name.trim(), ",").as_slice() {
+    let author = |name: String| match parted(&name, ",").as_slice() {
         [last, first, ..] => plain_title(&format!("{first} {last}")),
-        _ => plain_title(name),
+        _ => plain_title(&name),
     };
-    let authors = authors(&fields, author).join(", ");
-    let published = ["journal", "publisher", "booktitle"]
+    let authors: Vec<String> = authors(&fields).into_iter().filter_map(author).collect();
+    let authors = authors.join(", ");
+    let published = ["journal", "journaltitle", "publisher", "booktitle"]
         .into_iter()
         .find_map(field);
     let lines = [

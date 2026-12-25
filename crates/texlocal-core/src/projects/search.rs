@@ -12,10 +12,10 @@ use super::files::{Planned, write_all};
 use super::history::MAX_KEPT;
 use super::read_capped;
 use super::tree::{Entry, shown_files};
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths::Project;
-use crate::{lf, lossy_string, newline};
+use crate::{file_text, lf, newline};
 
 const SEARCH_FILE_MAX: u64 = 8 << 20;
 
@@ -43,6 +43,13 @@ pub struct Written {
     pub count: usize,
 }
 
+impl Written {
+    /// A file written whole.
+    pub(crate) fn whole(file: String) -> Self {
+        Self { file, count: 0 }
+    }
+}
+
 fn cap(rel: &str) -> u64 {
     match file_kind(rel) {
         FileKind::Tex | FileKind::Bib => u64::MAX,
@@ -56,7 +63,7 @@ pub fn search_project(
     chosen: &dyn Fn(&str) -> bool,
     found: &dyn Fn(&str, &str) -> Vec<Place>,
     limit: usize,
-) -> Result<Vec<SearchGroup>, CoreError> {
+) -> Result<Vec<SearchGroup>> {
     let mut groups = Vec::new();
     let mut count = 0;
     for entry in shown_files(project) {
@@ -67,7 +74,7 @@ pub fn search_project(
         let text = match open.get(&rel) {
             Some(text) => Cow::Borrowed(text.as_str()),
             None => match read_capped(&path, cap(&rel))? {
-                Some(bytes) => Cow::Owned(lf(lossy_string(bytes))),
+                Some(bytes) => Cow::Owned(file_text(bytes)),
                 None => continue,
             },
         };
@@ -130,19 +137,19 @@ pub(crate) fn replace_in_files(
     open: Option<&str>,
     chosen: &dyn Fn(&str) -> bool,
     found: &dyn Fn(&str, &str) -> Replacements,
-) -> Result<Vec<Written>, CoreError> {
-    let replace = |abs: &Path, rel: &str| -> Result<Option<(String, usize, String)>, CoreError> {
+) -> Result<Vec<Written>> {
+    let replace = |abs: &Path, rel: &str| -> Result<Option<Planned<Written>>> {
         let Some(bytes) = read_capped(abs, cap(rel))? else {
             return Ok(None);
         };
-        let (file, utf8) = match String::from_utf8(bytes) {
-            Ok(file) => (file, true),
+        let (was, utf8) = match String::from_utf8(bytes) {
+            Ok(was) => (was, true),
             Err(err) => (String::from_utf8_lossy(err.as_bytes()).into_owned(), false),
         };
-        let places = if file.contains('\r') {
-            found(rel, &lf(file.clone()))
+        let places = if was.contains('\r') {
+            found(rel, &lf(was.clone()))
         } else {
-            found(rel, &file)
+            found(rel, &was)
         };
         if places.is_empty() {
             return Ok(None);
@@ -150,11 +157,17 @@ pub(crate) fn replace_in_files(
         if !utf8 {
             return Err(CoreError::bad_request(messages::not_utf8_file(rel)));
         }
-        let now = replaced(&file, &places);
-        if file.len().max(now.len()) as u64 > MAX_KEPT {
+        let now = replaced(&was, &places);
+        if was.len().max(now.len()) as u64 > MAX_KEPT {
             return Err(CoreError::bad_request(messages::too_large_to_keep(rel)));
         }
-        Ok(Some((now, places.len(), file)))
+        let (file, count) = (rel.to_owned(), places.len());
+        Ok(Some(Planned {
+            abs: abs.to_owned(),
+            bytes: now.into_bytes(),
+            was: Some(was.into_bytes()),
+            done: Written { file, count },
+        }))
     };
     // A file reached by two paths is replaced once, and the open document's not at all: the editor takes its edits.
     let real = |abs: &Path| fs::canonicalize(abs).ok();
@@ -173,15 +186,7 @@ pub(crate) fn replace_in_files(
             edited.insert(rel, path);
         }
     }
-    write_all(edited, |(rel, abs)| {
-        let planned = replace(&abs, &rel)?.map(|(file, count, was)| Planned {
-            abs,
-            bytes: file.into_bytes(),
-            was: Some(was.into_bytes()),
-            done: Written { file: rel, count },
-        });
-        Ok(planned)
-    })
+    write_all(edited, |(rel, abs)| replace(&abs, &rel))
 }
 
 fn replaced(file: &str, places: &[(Place, String)]) -> String {
@@ -243,10 +248,8 @@ mod tests {
                 .into_iter()
                 .map(|place| (place, "x\ny".into()))
                 .collect();
-            assert_eq!(
-                replaced(&file, &edits),
-                file.replace('🐱', &format!("x{ending}y"))
-            );
+            let expected = file.replace('🐱', &format!("x{ending}y"));
+            assert_eq!(replaced(&file, &edits), expected);
         }
     }
 
@@ -262,58 +265,29 @@ mod tests {
             (place(3, 0, 7), String::new()),
             (place(5, 16, 1), "x".into()),
         ];
-        assert_eq!(
-            replaced(file, &edits),
-            "@a{x}\r\n\r\n@c{z, crossref={x}}\r\n"
-        );
+        let expected = "@a{x}\r\n\r\n@c{z, crossref={x}}\r\n";
+        assert_eq!(replaced(file, &edits), expected);
     }
 
     #[test]
     fn groups_are_sorted_after_the_global_limit_and_one_hit_per_line_are_applied() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir(root.join("a")).unwrap();
-        for (name, text) in [
+        let files = [
             ("a/b.tex", "🔎 cat cat\ncat"),
             ("a.tex", "cat"),
             ("z.tex", "cat"),
-        ] {
-            fs::write(root.join(name), text).unwrap();
-        }
-        let project = Project {
-            root: root.into(),
-            settings: root.join("settings"),
-            ui: root.join("ui"),
-            build: root.join("build"),
-            history: root.join("history"),
-        };
+        ];
+        let project = crate::testing::project(dir.path(), &files);
         let query = Query::new("cat", true, false);
         let find = |_: &str, text: &str| query.places(text);
-        let search = |limit| {
-            search_project(
-                &project,
-                &HashMap::new(),
-                &texlocal_latex::is_text,
-                &find,
-                limit,
-            )
-            .unwrap()
-        };
+        let (unsaved, is_text) = (HashMap::new(), texlocal_latex::is_text);
+        let search = |limit| search_project(&project, &unsaved, &is_text, &find, limit).unwrap();
         let groups = search(3);
-        assert_eq!(
-            groups
-                .iter()
-                .map(|group| group.file.as_str())
-                .collect::<Vec<_>>(),
-            ["a.tex", "a/b.tex"]
-        );
+        let files: Vec<_> = groups.iter().map(|group| group.file.as_str()).collect();
+        assert_eq!(files, ["a.tex", "a/b.tex"]);
         let hits = &groups[1].hits;
-        assert_eq!(
-            hits.iter()
-                .map(|hit| (hit.line, hit.column))
-                .collect::<Vec<_>>(),
-            [(1, 3), (2, 0)]
-        );
+        let places: Vec<_> = hits.iter().map(|hit| (hit.line, hit.column)).collect();
+        assert_eq!(places, [(1, 3), (2, 0)]);
         assert_eq!(hits[0].matched, "cat");
         assert_eq!(hits[0].file, groups[1].file);
         assert_eq!(search(1)[0].file, "a/b.tex");

@@ -52,10 +52,6 @@ struct Held<T> {
 }
 
 impl<T> Kept<T> {
-    pub(crate) const fn new() -> Self {
-        Self::holding(4)
-    }
-
     pub(crate) const fn holding(capacity: usize) -> Self {
         Self {
             capacity,
@@ -113,7 +109,7 @@ mod tests {
             fs::write(file, "a").unwrap();
         }
         let [one, two, ..] = &files;
-        let kept = Kept::new();
+        let kept = Kept::holding(4);
         let reads = std::cell::Cell::new(0);
         let get = |path: &Path| {
             let read = |path: &Path| {
@@ -150,7 +146,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file");
         fs::write(&file, "a").unwrap();
-        let (kept, reads) = (Kept::new(), AtomicUsize::new(0));
+        let (kept, reads) = (Kept::holding(4), AtomicUsize::new(0));
         let together = |path: &Path| {
             reads.fetch_add(1, SeqCst);
             let deadline = Instant::now() + Duration::from_secs(5);

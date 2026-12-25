@@ -5,10 +5,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use rmcp::RoleClient;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RunningService};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
+use rmcp::{RoleClient, ServiceError};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use texlocal_core::service::Service;
@@ -108,6 +108,14 @@ fn answer_agents(
 }
 
 impl App {
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.root.join(path)).unwrap()
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.root.join(path), text).unwrap();
+    }
+
     async fn open(access: &str, answer: Option<&'static str>) -> Self {
         Self::built(access, answer, None).await
     }
@@ -146,23 +154,20 @@ impl App {
         let opening = json!({ "id": id, "autoCompile": false });
         sessions.send_to(1, SESSION, "OpenProject", opening);
         wait_until("the project opens", || !sessions.open_projects().is_empty());
-        service
-            .call("SetAgentAccess", json!({ "access": access }))
-            .await
-            .unwrap();
         let folder = texlocal_mcp::folder(&state);
-        texlocal_mcp::start(Arc::clone(&sessions), folder.clone());
-        let socket = folder.join(texlocal_mcp::SOCKET_FILE);
-        if access != "never" {
-            wait_until("the app listens", || socket.exists());
-        }
-        App {
+        let app = App {
             _dir: dir,
             agents,
             sessions,
             root,
-            socket,
+            socket: folder.join(texlocal_mcp::SOCKET_FILE),
+        };
+        app.set_access(access).await;
+        texlocal_mcp::start(Arc::clone(&app.sessions), folder);
+        if access != "never" {
+            wait_until("the app listens", || app.socket.exists());
         }
+        app
     }
 
     async fn set_access(&self, access: &str) {
@@ -174,7 +179,7 @@ impl App {
     }
 }
 
-type Client = RunningService<RoleClient, ()>;
+struct Client(RunningService<RoleClient, ()>);
 
 /// Starts the helper as a client does, in the given folder, and connects to it with the given lifecycle.
 async fn agent(socket: &Path, cwd: &Path, modern: bool) -> Client {
@@ -192,13 +197,47 @@ async fn agent(socket: &Path, cwd: &Path, modern: bool) -> Client {
     } else {
         ClientLifecycleMode::Initialize
     };
-    ().serve_with_lifecycle(transport, lifecycle).await.unwrap()
+    Client(().serve_with_lifecycle(transport, lifecycle).await.unwrap())
 }
 
-async fn call(client: &Client, tool: &str, args: Value) -> CallToolResult {
-    let Value::Object(args) = args else { panic!() };
-    let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
-    client.call_tool(params).await.unwrap()
+/// The app with the project open and a client in its folder, which the person lets in.
+async fn connected() -> (App, Client) {
+    let app = App::open("whileOpen", Some("alwaysAllow")).await;
+    let client = agent(&app.socket, &app.root, false).await;
+    (app, client)
+}
+
+impl Client {
+    async fn call(&self, tool: &str, args: Value) -> Result<CallToolResult, ServiceError> {
+        let Value::Object(args) = args else { panic!() };
+        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
+        self.0.call_tool(params).await
+    }
+
+    /// Makes calls in turn, each with whether the tool "says" or "refuses", and what: `[…]` stands for any text.
+    /// Gives the last one's structured answer.
+    async fn converse(&self, calls: Value) -> Value {
+        let calls: Vec<(String, Value, String, String)> = serde_json::from_value(calls).unwrap();
+        let mut answer = Value::Null;
+        for (tool, args, how, expected) in calls {
+            let result = self.call(&tool, args).await.unwrap();
+            let said = text(&result);
+            let refused = result.is_error == Some(true);
+            assert_eq!(
+                if refused { "refuses" } else { "says" },
+                how,
+                "{tool}: {said}"
+            );
+            assert!(reads(&said, &expected), "{tool}: {said}\nisn't: {expected}");
+            answer = result.structured_content.unwrap_or_default();
+        }
+        answer
+    }
+
+    async fn tools(&self) -> Vec<String> {
+        let tools = self.0.list_all_tools().await.unwrap();
+        tools.iter().map(|tool| tool.name.to_string()).collect()
+    }
 }
 
 fn text(result: &CallToolResult) -> String {
@@ -208,20 +247,17 @@ fn text(result: &CallToolResult) -> String {
         .join("\n")
 }
 
-#[track_caller]
-fn ok(result: &CallToolResult) -> String {
-    assert_ne!(result.is_error, Some(true), "{}", text(result));
-    text(result)
-}
-
-#[track_caller]
-fn refused(result: &CallToolResult) -> String {
-    assert_eq!(result.is_error, Some(true), "{}", text(result));
-    text(result)
-}
-
-fn names(tools: &[rmcp::model::Tool]) -> Vec<String> {
-    tools.iter().map(|tool| tool.name.to_string()).collect()
+/// Whether a text is the one expected, where each `[…]` stands for any text.
+fn reads(said: &str, expected: &str) -> bool {
+    let Some((start, rest)) = expected.split_once("[…]") else {
+        return said == expected;
+    };
+    let after = said.strip_prefix(start);
+    let mut ends = after.into_iter().flat_map(|after| {
+        let places = after.char_indices().map(|(at, _)| at);
+        places.chain([after.len()]).map(|at| &after[at..])
+    });
+    ends.any(|after| reads(after, rest))
 }
 
 fn tools() -> Vec<Value> {
@@ -233,86 +269,38 @@ fn tools() -> Vec<Value> {
 async fn reads_the_project(modern: bool) {
     let app = App::open("whileOpen", Some("alwaysAllow")).await;
     let client = agent(&app.socket, &app.root, modern).await;
-    assert_eq!(names(&client.list_all_tools().await.unwrap()), tools());
-    let info = client.peer_info().unwrap();
+    assert_eq!(client.tools().await, tools());
+    let info = client.0.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "texlocal");
 
-    let project = ok(&call(&client, "project", json!({})).await);
-    assert!(project.starts_with("“P” at "), "{project}");
-    assert!(
-        project.contains("Main file main.tex, built with pdfLaTeX"),
-        "{project}"
-    );
-    let listed = ok(&call(&client, "projects", json!({})).await);
-    assert!(
-        listed.contains("used when no project is named)"),
-        "{listed}"
-    );
-
-    let read = call(
-        &client,
-        "read_file",
-        json!({ "path": "main.tex", "from": 3, "to": 3 }),
-    )
-    .await;
-    assert_eq!(
-        ok(&read),
-        "main.tex, lines 3–3 of 6:\n3\t\\section{Intro}\\label{intro}\nLines 4–6 follow: read on from line 4."
-    );
-    assert_eq!(read.structured_content.unwrap()["lines"], 6);
-    let labels = ok(&call(&client, "labels", json!({})).await);
-    assert_eq!(
-        labels,
-        "1 label:\nintro (Intro): defined at main.tex:3; referred to at main.tex:4"
-    );
-    let citations = ok(&call(&client, "citations", json!({ "key": "known" })).await);
-    assert!(
-        citations.contains("defined at refs.bib:1; cited at main.tex:4"),
-        "{citations}"
-    );
-    let outline = ok(&call(&client, "outline", json!({})).await);
-    assert!(
-        outline.ends_with("\nIntro (Section, main.tex:3)"),
-        "{outline}"
-    );
-    let found = ok(&call(&client, "search", json!({ "query": "intro", "limit": 1 })).await);
-    assert!(
-        found.starts_with("2 matches for “intro”:\nmain.tex:3:10: "),
-        "{found}"
-    );
-    assert!(
-        found.ends_with("Showing 1–1 of 2; call again with offset 1 for the rest."),
-        "{found}"
-    );
-    let issues = ok(&call(&client, "diagnostics", json!({})).await);
-    assert!(
-        issues.starts_with("Not built since the project opened."),
-        "{issues}"
-    );
-
-    // The project has no SyncTeX until it builds. A machine with TeX can answer this after compile.
-    refused(&call(&client, "page_lines", json!({ "page": 1 })).await);
-    let at = json!({ "file": "main.tex", "line": 3 });
-    let unbuilt = refused(&call(&client, "pdf_location", at).await);
-    assert_eq!(unbuilt, "No compiled PDF yet");
-    let at = json!({ "page": 1, "x": 10, "y": 10 });
-    let unbuilt = refused(&call(&client, "source_location", at).await);
-    assert_eq!(unbuilt, "No compiled PDF yet");
-    let built = call(&client, "compile", json!({ "wait_seconds": 120 })).await;
-    let built = ok(&built);
-    assert!(built.starts_with("The last build"), "{built}");
-    let stopped = ok(&call(&client, "stop_compile", json!({})).await);
-    assert_eq!(stopped, "Stopped the build, if one was going.");
-    let elsewhere = refused(&call(&client, "outline", json!({ "project": "Q" })).await);
-    assert_eq!(elsewhere, "“Q” isn’t open in TeXLocal. Open now: “P”.");
-    let bad = client
-        .call_tool(CallToolRequestParams::new("read_file"))
-        .await;
+    let read = client.converse(json!([
+        ["project", {}, "says", "“P” at […]Main file main.tex, built with pdfLaTeX[…]"],
+        ["projects", {}, "says", "[…]used when no project is named)[…]"],
+        ["read_file", { "path": "main.tex", "from": 3, "to": 3 }, "says",
+            "main.tex, lines 3–3 of 6:\n3\t\\section{Intro}\\label{intro}\nLines 4–6 follow: read on from line 4."],
+    ]));
+    assert_eq!(read.await["lines"], 6);
+    let calls = client.converse(json!([
+        ["labels", {}, "says", "1 label:\nintro (Intro): defined at main.tex:3; referred to at main.tex:4"],
+        ["citations", { "key": "known" }, "says", "[…]defined at refs.bib:1; cited at main.tex:4[…]"],
+        ["outline", {}, "says", "[…]\nIntro (Section, main.tex:3)"],
+        ["search", { "query": "intro", "limit": 1 }, "says",
+            "2 matches for “intro”:\nmain.tex:3:10: […]Showing 1–1 of 2; call again with offset 1 for the rest."],
+        ["diagnostics", {}, "says", "Not built since the project opened.[…]"],
+        // The project has no SyncTeX until it builds. A machine with TeX can answer this after compile.
+        ["page_lines", { "page": 1 }, "refuses", "[…]"],
+        ["pdf_location", { "file": "main.tex", "line": 3 }, "refuses", "No compiled PDF yet"],
+        ["source_location", { "page": 1, "x": 10, "y": 10 }, "refuses", "No compiled PDF yet"],
+        ["compile", { "wait_seconds": 120 }, "says", "The last build[…]"],
+        ["stop_compile", {}, "says", "Stopped the build, if one was going."],
+        ["outline", { "project": "Q" }, "refuses", "“Q” isn’t open in TeXLocal. Open now: “P”."],
+    ]));
+    calls.await;
+    let bad = client.call("read_file", json!({})).await;
     assert!(
         bad.is_err(),
         "a call without its arguments is the client's mistake"
     );
-    client.cancel().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -327,196 +315,102 @@ async fn an_agent_on_the_stateless_protocol_reads_it_too() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_changes_the_project_through_the_helper_with_a_version_before() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let tools = client.list_all_tools().await.unwrap();
+    let (app, client) = connected().await;
+    let tools = client.0.list_all_tools().await.unwrap();
     let annotated = |name: &str| {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
-        tool.annotations.clone().unwrap()
+        json!(tool.annotations)
     };
-    assert_eq!(annotated("versions").read_only_hint, Some(true));
+    assert_eq!(annotated("versions")["readOnlyHint"], true);
     let write = annotated("write_file");
-    assert_eq!(
-        (
-            write.read_only_hint,
-            write.destructive_hint,
-            write.idempotent_hint
-        ),
-        (Some(false), Some(true), Some(true))
-    );
-    assert_eq!(annotated("add_reference").open_world_hint, Some(true));
-    assert_eq!(annotated("create_folder").destructive_hint, Some(false));
+    let hints = ["readOnlyHint", "destructiveHint", "idempotentHint"].map(|hint| &write[hint]);
+    assert_eq!(hints, [false, true, true]);
+    assert_eq!(annotated("add_reference")["openWorldHint"], true);
+    assert_eq!(annotated("create_folder")["destructiveHint"], false);
 
-    let written = call(
-        &client,
-        "write_file",
-        json!({ "path": "notes/todo.tex", "text": "first\nsecond\n" }),
-    )
-    .await;
-    let said = ok(&written);
-    assert!(
-        said.starts_with("Wrote notes/todo.tex.\nVersion "),
-        "{said}"
-    );
-    assert!(
-        said.ends_with(" holds the files as they were; restore_version undoes this."),
-        "{said}"
-    );
-    let version = written.structured_content.unwrap()["snapshot"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let changes = json!({ "version": version, "path": app.root.join("changes.txt") });
-    let not_pdf = refused(&call(&client, "changes_pdf", changes).await);
-    assert!(not_pdf.ends_with("changes.txt” isn’t a full path ending in .pdf."));
-    let read = call(&client, "read_file", json!({ "path": "notes/todo.tex" })).await;
-    assert_eq!(
-        ok(&read),
-        "notes/todo.tex, lines 1–2 of 2:\n1\tfirst\n2\tsecond"
-    );
-
-    let project = ok(&call(&client, "project", json!({})).await);
-    assert!(project.contains("Shown: main.tex"), "{project}");
-    let edit =
-        |old: &str, new: &str| json!({ "path": "main.tex", "old_text": old, "new_text": new });
-    let edited = ok(&call(&client, "edit_file", edit("{Intro}", "{Introduction}")).await);
-    assert!(
-        edited.starts_with("Replaced 1 place in main.tex.\nPart of this agent's current burst"),
-        "{edited}"
-    );
-    let on_disk = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let written = client.converse(json!([
+        ["write_file", { "path": "notes/todo.tex", "text": "first\nsecond\n" }, "says",
+            "Wrote notes/todo.tex.\nVersion […] holds the files as they were; restore_version undoes this."],
+    ]));
+    let written = written.await;
+    let version = written["snapshot"].as_str().unwrap();
+    let edits = client.converse(json!([
+        ["changes_pdf", { "version": version, "path": app.root.join("changes.txt") }, "refuses",
+            "[…]changes.txt” isn’t a full path ending in .pdf."],
+        ["read_file", { "path": "notes/todo.tex" }, "says",
+            "notes/todo.tex, lines 1–2 of 2:\n1\tfirst\n2\tsecond"],
+        ["project", {}, "says", "[…]Shown: main.tex[…]"],
+        ["edit_file", { "path": "main.tex", "old_text": "{Intro}", "new_text": "{Introduction}" }, "says",
+            "Replaced 1 place in main.tex.\nPart of this agent's current burst[…]"],
+    ]));
+    edits.await;
+    let on_disk = app.read("main.tex");
     assert!(on_disk.contains("\\section{Introduction}"), "{on_disk}");
-    let read = call(
-        &client,
-        "read_file",
-        json!({ "path": "main.tex", "from": 3, "to": 3 }),
-    )
-    .await;
-    assert!(ok(&read).contains("\\section{Introduction}"));
-    let ambiguous = refused(&call(&client, "edit_file", edit("intro", "start")).await);
-    assert_eq!(
-        ambiguous,
-        "The text to replace is in “main.tex” 2 times. Give more of the text around it, or replace them all."
-    );
+    let restored = format!("Put back main.tex as version {version} has them.\nVersion […]");
+    let history = client.converse(json!([
+        ["read_file", { "path": "main.tex", "from": 3, "to": 3 }, "says", "[…]\\section{Introduction}[…]"],
+        ["edit_file", { "path": "main.tex", "old_text": "intro", "new_text": "start" }, "refuses",
+            "The text to replace is in “main.tex” 2 times. Give more of the text around it, or replace them all."],
+        ["compare_version", { "id": version, "path": "main.tex" }, "says",
+            "[…]\n- \\section{Intro}\\label{intro}\n+ \\section{Introduction}\\label{intro}[…]"],
+        ["versions", {}, "says", format!("[…]{version}: […]Before an Agent’s Edits[…]")],
+        ["restore_version", { "id": version, "paths": ["main.tex"] }, "says", restored],
+    ]));
+    history.await;
+    wait_until("main.tex is as it was", || app.read("main.tex") == MAIN);
 
-    let compared = call(
-        &client,
-        "compare_version",
-        json!({ "id": version, "path": "main.tex" }),
-    )
-    .await;
-    let compared = ok(&compared);
-    assert!(
-        compared.contains(
-            "\n- \\section{Intro}\\label{intro}\n+ \\section{Introduction}\\label{intro}"
-        ),
-        "{compared}"
-    );
-    let versions = ok(&call(&client, "versions", json!({})).await);
-    assert!(
-        versions.contains(&format!("{version}: ")) && versions.contains("Before an Agent’s Edits"),
-        "{versions}"
-    );
-    let restored = call(
-        &client,
-        "restore_version",
-        json!({ "id": version, "paths": ["main.tex"] }),
-    )
-    .await;
-    let restored = ok(&restored);
-    assert!(
-        restored.starts_with(&format!(
-            "Put back main.tex as version {version} has them.\nVersion "
-        )),
-        "{restored}"
-    );
-    wait_until("main.tex is as it was", || {
-        std::fs::read_to_string(app.root.join("main.tex")).unwrap() == MAIN
-    });
-
-    let Value::Object(shell) = json!({ "engine": "xelatex", "shell_escape": true }) else {
-        panic!()
-    };
-    let shell = CallToolRequestParams::new("settings").with_arguments(shell);
-    let shell = client.call_tool(shell).await;
+    let shell = json!({ "engine": "xelatex", "shell_escape": true });
+    let shell = client.call("settings", shell).await;
     assert!(shell.is_err(), "shell escape is no setting of an agent's");
-    let engine = ok(&call(&client, "settings", json!({ "engine": "xelatex" })).await);
-    assert_eq!(
-        engine,
-        "Changed. Main file main.tex, built with XeLaTeX; shell escape off; stopping at the first error off."
-    );
-
-    refused(&call(&client, "settings", json!({})).await);
-    let rename = json!({ "kind": "label", "from": "intro", "to": "start" });
-    let renamed = ok(&call(&client, "rename_symbol", rename).await);
-    assert!(
-        renamed.starts_with("Renamed the label “intro” to “start” in main.tex (2 places)."),
-        "{renamed}"
-    );
-    let nothing = json!({ "query": "absent", "replacement": "x" });
-    let nothing = ok(&call(&client, "replace_all", nothing).await);
-    assert_eq!(nothing, "Nothing matches “absent”, so nothing changed.");
-    let saved = ok(&call(&client, "save_version", json!({ "name": "Draft" })).await);
-    assert!(saved.ends_with(", “Draft”."), "{saved}");
-
-    let shown = ok(&call(&client, "show", json!({ "path": "refs.bib" })).await);
-    assert_eq!(shown, "TeXLocal shows refs.bib.");
-    let project = ok(&call(&client, "project", json!({})).await);
-    assert!(project.contains("Shown: refs.bib"), "{project}");
-    let made = ok(&call(&client, "create_folder", json!({ "path": "figures" })).await);
-    assert_eq!(made, "Made the folder figures.");
-    let moved = call(
-        &client,
-        "move",
-        json!({ "from": "notes/todo.tex", "to": "figures/todo.tex" }),
-    )
-    .await;
-    assert!(ok(&moved).starts_with("Moved notes/todo.tex to figures/todo.tex."));
+    let calls = client.converse(json!([
+        ["settings", { "engine": "xelatex" }, "says",
+            "Changed. Main file main.tex, built with XeLaTeX; shell escape off; stopping at the first error off."],
+        ["settings", {}, "refuses", "[…]"],
+        ["rename_symbol", { "kind": "label", "from": "intro", "to": "start" }, "says",
+            "Renamed the label “intro” to “start” in main.tex (2 places).[…]"],
+        ["replace_all", { "query": "absent", "replacement": "x" }, "says",
+            "Nothing matches “absent”, so nothing changed."],
+        ["save_version", { "name": "Draft" }, "says", "[…], “Draft”."],
+        ["show", { "path": "refs.bib" }, "says", "TeXLocal shows refs.bib."],
+        ["project", {}, "says", "[…]Shown: refs.bib[…]"],
+        ["create_folder", { "path": "figures" }, "says", "Made the folder figures."],
+        ["move", { "from": "notes/todo.tex", "to": "figures/todo.tex" }, "says",
+            "Moved notes/todo.tex to figures/todo.tex.[…]"],
+    ]));
+    calls.await;
     assert!(app.root.join("figures/todo.tex").is_file());
-    // Nothing is made or moved out of the project through a link.
     let outside = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(outside.path(), app.root.join("away")).unwrap();
-    let out = json!({ "from": "figures/todo.tex", "to": "away/todo.tex" });
-    assert_eq!(
-        refused(&call(&client, "move", out).await),
-        "“away/todo.tex” leads out of the project through a link, so it is out of an agent’s reach."
-    );
-    // Nor anything hidden.
-    let hidden = json!({ "path": ".git/config", "text": "[core]\n" });
-    let hidden = refused(&call(&client, "write_file", hidden).await);
-    assert_eq!(
-        hidden,
-        "“.git/config” isn’t among the project’s files, so it is out of an agent’s reach."
-    );
-    client.cancel().await.unwrap();
+    let calls = client.converse(json!([
+        // Nothing is made or moved out of the project through a link.
+        ["move", { "from": "figures/todo.tex", "to": "away/todo.tex" }, "refuses",
+            "“away/todo.tex” leads out of the project through a link, so it is out of an agent’s reach."],
+        // Nor anything hidden.
+        ["write_file", { "path": ".git/config", "text": "[core]\n" }, "refuses",
+            "“.git/config” isn’t among the project’s files, so it is out of an agent’s reach."],
+    ]));
+    calls.await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_the_person_doesnt_allow_is_told_so() {
     let app = App::open("whileOpen", Some("dontAllow")).await;
     let client = agent(&app.socket, &app.root, false).await;
-    let told = refused(&call(&client, "outline", json!({})).await);
-    assert!(
-        told.starts_with("TeXLocal didn’t allow this agent to use “P”."),
-        "{told}"
-    );
-    client.cancel().await.unwrap();
-}
-
-async fn closed(modern: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("agents/mcp.sock");
-    let client = agent(&socket, dir.path(), modern).await;
-    assert_eq!(names(&client.list_all_tools().await.unwrap()), tools());
-    let told = refused(&call(&client, "outline", json!({})).await);
-    assert_eq!(told, texlocal_mcp::CLOSED);
-    client.cancel().await.unwrap();
+    let told = "TeXLocal didn’t allow this agent to use “P”.[…]";
+    let calls = json!([["outline", {}, "refuses", told]]);
+    client.converse(calls).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn while_the_app_is_closed_the_helper_lists_the_tools_and_says_to_open_it() {
-    closed(false).await;
-    closed(true).await;
+    for modern in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("agents/mcp.sock");
+        let client = agent(&socket, dir.path(), modern).await;
+        assert_eq!(client.tools().await, tools());
+        let calls = json!([["outline", {}, "refuses", texlocal_mcp::CLOSED]]);
+        client.converse(calls).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -524,44 +418,38 @@ async fn the_helper_reaches_the_app_once_it_lets_agents_in_and_loses_it_when_it_
     let app = App::open("never", Some("alwaysAllow")).await;
     assert!(!app.socket.exists());
     let client = agent(&app.socket, &app.root, false).await;
-    assert_eq!(
-        refused(&call(&client, "outline", json!({})).await),
-        texlocal_mcp::CLOSED
-    );
+    let outline = |how, expected| client.converse(json!([["outline", {}, how, expected]]));
+    outline("refuses", texlocal_mcp::CLOSED).await;
 
     app.set_access("always").await;
     let always = app.socket.with_file_name(texlocal_mcp::ALWAYS_FILE);
     wait_until("the app listens and lets agents start it", || {
         app.socket.exists() && always.is_file()
     });
-    let outline = ok(&call(&client, "outline", json!({})).await);
-    assert!(
-        outline.ends_with("Intro (Section, main.tex:3)"),
-        "{outline}"
-    );
+    outline("says", "[…]Intro (Section, main.tex:3)").await;
 
     app.set_access("whileOpen").await;
     wait_until("agents may no longer start the app", || !always.exists());
-    ok(&call(&client, "outline", json!({})).await);
+    outline("says", "[…]").await;
 
     app.set_access("never").await;
     wait_until("the socket goes", || !app.socket.exists());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let told = call(&client, "outline", json!({})).await;
-        if text(&told) == texlocal_mcp::CLOSED {
+        // A call the app took as it stopped ends in an error.
+        let told = client.call("outline", json!({})).await;
+        if told.as_ref().map(text).ok().as_deref() == Some(texlocal_mcp::CLOSED) {
             break;
         }
-        assert!(Instant::now() < deadline, "{}", text(&told));
+        assert!(Instant::now() < deadline, "{told:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    client.cancel().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_goes_while_the_app_asks_about_it_is_no_longer_connected() {
     let app = App::open("whileOpen", None).await;
-    let client = agent(&app.socket, &app.root, false).await;
+    let client = agent(&app.socket, &app.root, false).await.0;
     let connected = || {
         app.agents.lock().unwrap()["connected"]
             .as_array()
@@ -583,65 +471,41 @@ async fn an_agent_that_goes_while_the_app_asks_about_it_is_no_longer_connected()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_lists_the_projects_and_opens_and_makes_them() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let listed = ok(&call(&client, "projects", json!({})).await);
-    assert!(
-        listed.starts_with("Projects TeXLocal knows:\n- “P” at ")
-            && listed.ends_with("(open now, used when no project is named)"),
-        "{listed}"
-    );
-    let made = call(
-        &client,
-        "new_project",
-        json!({ "name": "Q", "template": "article" }),
-    )
-    .await;
-    assert!(
-        ok(&made).starts_with("Made and opened “Q” at "),
-        "{}",
-        text(&made)
-    );
+    let (app, client) = connected().await;
+    let calls = client.converse(json!([
+        ["projects", {}, "says",
+            "Projects TeXLocal knows:\n- “P” at […](open now, used when no project is named)"],
+        ["new_project", { "name": "Q", "template": "article" }, "says", "Made and opened “Q” at […]"],
+    ]));
+    calls.await;
     assert_eq!(app.sessions.open_projects().len(), 2);
-    let again = ok(&call(&client, "open_project", json!({ "project": "Q" })).await);
-    assert_eq!(again, "“Q” is open in TeXLocal already.");
-    let unknown = refused(&call(&client, "open_project", json!({ "project": "Nope" })).await);
-    assert!(unknown.starts_with("No project in TeXLocal's library is named “Nope”."));
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("paper.tex"), MAIN).unwrap();
-    let zip = folder.path().join("paper.zip");
+    let (zip, link) = (
+        folder.path().join("paper.zip"),
+        folder.path().join("link.tex"),
+    );
     std::fs::write(&zip, "PK").unwrap();
-    let not_opened = refused(&call(&client, "open_project", json!({ "project": zip })).await);
-    assert!(
-        not_opened.ends_with("which is for the person using TeXLocal to do."),
-        "{not_opened}"
-    );
-    assert_eq!(app.sessions.open_projects().len(), 2);
-    let link = folder.path().join("link.tex");
     std::os::unix::fs::symlink(&zip, &link).unwrap();
-    let linked = refused(&call(&client, "open_project", json!({ "project": link })).await);
-    assert!(
-        linked.ends_with("which is for the person using TeXLocal to do."),
-        "{linked}"
-    );
-    let path = folder.path().to_string_lossy();
-    let opened = ok(&call(&client, "open_project", json!({ "project": path })).await);
-    assert!(opened.starts_with("Opened “"), "{opened}");
+    let not_opened = "[…]which is for the person using TeXLocal to do.";
+    let calls = client.converse(json!([
+        ["open_project", { "project": "Q" }, "says", "“Q” is open in TeXLocal already."],
+        ["open_project", { "project": "Nope" }, "refuses",
+            "No project in TeXLocal's library is named “Nope”.[…]"],
+        ["open_project", { "project": zip }, "refuses", not_opened],
+        ["open_project", { "project": link }, "refuses", not_opened],
+    ]));
+    calls.await;
+    assert_eq!(app.sessions.open_projects().len(), 2);
+    let calls = client.converse(json!([
+        ["open_project", { "project": folder.path() }, "says", "Opened “[…]"],
+        ["projects", {}, "says", "[…](opened where it is, open now)[…]"],
+        // A tool still works on the project the agent's folder is in.
+        ["outline", {}, "says", "[…]Intro (Section, main.tex:3)"],
+        ["outline", { "project": "Q" }, "says", "[…]Introduction[…]"],
+    ]));
+    calls.await;
     assert_eq!(app.sessions.open_projects().len(), 3);
-    let listed = ok(&call(&client, "projects", json!({})).await);
-    assert!(
-        listed.contains("(opened where it is, open now)"),
-        "{listed}"
-    );
-    // A tool still works on the project the agent's folder is in.
-    let outline = ok(&call(&client, "outline", json!({})).await);
-    assert!(
-        outline.ends_with("Intro (Section, main.tex:3)"),
-        "{outline}"
-    );
-    let made = ok(&call(&client, "outline", json!({ "project": "Q" })).await);
-    assert!(made.contains("Introduction"), "{made}");
-    client.cancel().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -653,98 +517,72 @@ async fn an_explicit_project_must_match_one_open_name_or_folder() {
     std::fs::create_dir_all(&chapter).unwrap();
     std::fs::write(other.join("main.tex"), MAIN).unwrap();
     let client = agent(&app.socket, &chapter, false).await;
-    ok(&call(&client, "open_project", json!({ "project": other })).await);
     let write =
         |project: Value| json!({ "project": project, "path": "notes.tex", "text": "draft" });
-    let why = refused(&call(&client, "write_file", write(json!("P"))).await);
-    assert!(why.contains("More than one project is named"), "{why}");
-    refused(&call(&client, "write_file", write(json!(chapter))).await);
+    let calls = client.converse(json!([
+        ["open_project", { "project": other }, "says", "[…]"],
+        ["write_file", write(json!("P")), "refuses", "[…]More than one project is named[…]"],
+        ["write_file", write(json!(chapter)), "refuses", "[…]"],
+    ]));
+    calls.await;
     assert!(!other.join("notes.tex").exists());
-    ok(&call(&client, "write_file", write(json!(other))).await);
-    let notes = ok(&call(&client, "read_file", json!({ "path": "notes.tex" })).await);
-    assert!(notes.ends_with("draft"));
+    let calls = client.converse(json!([
+        ["write_file", write(json!(other)), "says", "[…]"],
+        ["read_file", { "path": "notes.tex" }, "says", "[…]draft"],
+    ]));
+    calls.await;
     assert!(!app.root.join("notes.tex").exists());
 
     // A nested project cannot open alongside its parent. Report the conflict without waiting for a window.
     std::fs::write(chapter.join("main.tex"), "Nested project").unwrap();
-    let why = refused(&call(&client, "open_project", json!({ "project": chapter })).await);
-    assert!(why.contains("Close “P” first"), "{why}");
-    client.cancel().await.unwrap();
+    let nested =
+        json!([["open_project", { "project": chapter }, "refuses", "[…]Close “P” first[…]"]]);
+    client.converse(nested).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_fixes_looks_up_and_imports_but_never_turns_shell_escape_on() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let look = json!({ "path": "main.tex", "line": 4, "column": 10 });
-    let found = ok(&call(&client, "look_up", look).await);
-    assert!(
-        found.starts_with("The label “intro”, defined at main.tex:3"),
-        "{found}"
-    );
-
-    let shell = refused(&call(&client, "apply_fix", json!({ "id": "shellEscape" })).await);
-    assert_eq!(
-        shell,
-        "Shell escape lets a build run programs, so only the person using TeXLocal can turn it on."
-    );
-    let added = call(&client, "apply_fix", json!({ "id": "package:graphicx" })).await;
-    assert!(
-        ok(&added).starts_with("Applied package:graphicx in main.tex."),
-        "{}",
-        text(&added)
-    );
-
+    let (app, client) = connected().await;
     let from = tempfile::tempdir().unwrap();
-    let figure = from.path().join("plot.png");
+    let file = |name: &str| from.path().join(name);
+    let figure = file("plot.png");
     std::fs::write(&figure, "png").unwrap();
-    let import = |conflict: Option<&str>| json!({ "paths": [figure], "folder": "figures", "conflict": conflict });
-    let copied = ok(&call(&client, "import_files", import(None)).await);
-    assert_eq!(copied, "Copied figures/plot.png into the project.");
-    let clash = refused(&call(&client, "import_files", import(None)).await);
-    assert!(
-        clash.starts_with("Nothing was copied: the project has plot.png already."),
-        "{clash}"
-    );
-    let both = ok(&call(&client, "import_files", import(Some("keep_both"))).await);
-    assert_eq!(
-        both,
-        "Copied figures/plot-2.png into the project.\nNamed apart from files already there: plot.png as \
-         plot-2.png."
-    );
-
-    let trashed = call(&client, "trash", json!({ "path": "figures/plot-2.png" })).await;
-    let said = ok(&trashed);
-    let trashed = trashed.structured_content.unwrap()["trashed"].clone();
+    std::fs::write(file("plot.bib"), "@book{knuth, title={TeX}}\n").unwrap();
+    let calls = client.converse(json!([
+        ["look_up", { "path": "main.tex", "line": 4, "column": 10 }, "says",
+            "The label “intro”, defined at main.tex:3[…]"],
+        ["apply_fix", { "id": "shellEscape" }, "refuses",
+            "Shell escape lets a build run programs, so only the person using TeXLocal can turn it on."],
+        ["apply_fix", { "id": "package:graphicx" }, "says", "Applied package:graphicx in main.tex.[…]"],
+        ["import_files", { "paths": [figure], "folder": "figures" }, "says",
+            "Copied figures/plot.png into the project."],
+        ["import_files", { "paths": [figure], "folder": "figures", "conflict": null }, "refuses",
+            "Nothing was copied: the project has plot.png already.[…]"],
+        ["import_files", { "paths": [figure], "folder": "figures", "conflict": "keep_both" }, "says",
+            "Copied figures/plot-2.png into the project.\nNamed apart from files already there: plot.png as \
+             plot-2.png."],
+    ]));
+    calls.await;
+    let plot = json!({ "path": "figures/plot-2.png" });
+    let result = client.call("trash", plot).await.unwrap();
+    let said = text(&result);
+    let trashed = result.structured_content.unwrap()["trashed"].take();
     assert!(said.contains(trashed.as_str().unwrap()), "{said}");
-    let back = json!({ "path": "figures/plot-2.png", "trashed": trashed });
-    let back = ok(&call(&client, "put_back", back).await);
-    assert_eq!(back, "Put figures/plot-2.png back from the Trash.");
+    let calls = client.converse(json!([
+        ["put_back", { "path": "figures/plot-2.png", "trashed": trashed }, "says",
+            "Put figures/plot-2.png back from the Trash."],
+        ["export_zip", { "dest": file("P.zip"), "for_arxiv": true }, "says", "[…]"],
+        ["export_submission", { "path": file("sub.zip"), "anonymous": true }, "says",
+            "[…]sub.zip, holding main.tex and refs.bib.[…]"],
+        ["import_references", { "path": file("plot.bib") }, "says", "[…]keys: knuth.[…]"],
+        ["page_image", { "page": 1 }, "refuses", "No compiled PDF yet"],
+        ["reference_in_pdf", { "path": figure }, "refuses", "“plot.png” isn’t a PDF."],
+        ["find_reference", { "query": " " }, "refuses", "Give some words of the title or the authors to find."],
+        ["add_reference", { "id": " " }, "refuses", "“” isn’t a DOI or an arXiv identifier."],
+    ]));
+    calls.await;
     assert!(app.root.join("figures/plot-2.png").is_file());
-
-    let zip = json!({ "dest": from.path().join("P.zip"), "for_arxiv": true });
-    ok(&call(&client, "export_zip", zip).await);
-    assert!(from.path().join("P.zip").is_file());
-    let copy = json!({ "path": from.path().join("sub.zip"), "anonymous": true });
-    let copy = ok(&call(&client, "export_submission", copy).await);
-    assert!(copy.contains("sub.zip, holding main.tex and refs.bib."));
-    std::fs::write(figure.with_extension("bib"), "@book{knuth, title={TeX}}\n").unwrap();
-    let library = json!({ "path": figure.with_extension("bib") });
-    assert!(ok(&call(&client, "import_references", library).await).contains("keys: knuth."));
-    let unbuilt = refused(&call(&client, "page_image", json!({ "page": 1 })).await);
-    assert_eq!(unbuilt, "No compiled PDF yet");
-
-    let paper = json!({ "path": figure });
-    let not_pdf = refused(&call(&client, "reference_in_pdf", paper).await);
-    assert_eq!(not_pdf, "“plot.png” isn’t a PDF.");
-    let nothing = refused(&call(&client, "find_reference", json!({ "query": " " })).await);
-    assert_eq!(
-        nothing,
-        "Give some words of the title or the authors to find."
-    );
-    let no_id = refused(&call(&client, "add_reference", json!({ "id": " " })).await);
-    assert_eq!(no_id, "“” isn’t a DOI or an arXiv identifier.");
-    client.cancel().await.unwrap();
+    assert!(file("P.zip").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -752,229 +590,138 @@ async fn an_agent_tidies_the_bibliography_by_applying_a_fix_it_was_shown() {
     let app = App::open("whileOpen", Some("alwaysAllow")).await;
     let twice =
         "@article{notes, author={A. Lovelace}, year={1843}, title={Notes}, journal={Taylor}}\n";
-    std::fs::write(app.root.join("refs.bib"), format!("{REFS}{twice}")).unwrap();
+    app.write("refs.bib", &format!("{REFS}{twice}"));
     let main = MAIN.replace("\\cite{known}", "\\cite{known} and \\cite{notes}");
-    std::fs::write(app.root.join("main.tex"), &main).unwrap();
+    app.write("main.tex", &main);
     let client = agent(&app.socket, &app.root, false).await;
-    let tidied = call(&client, "tidy_bibliography", json!({})).await;
-    let said = ok(&tidied);
-    assert!(
-        said.contains(
-            "refs.bib:2: “notes” is the same work as “known”, on line 1 of refs.bib. Fix {\"type\":\"merge\",\"value\":\
-             {\"remove\":\"notes\",\"keep\":\"known\"}}: takes out “notes” and cites “known” in its place."
-        ),
-        "{said}"
-    );
-    let findings = tidied.structured_content.unwrap()["findings"].clone();
-    let duplicate = findings
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["kind"] == "duplicate");
-    let fix = json!({ "fix": duplicate.unwrap()["fix"] });
-    let merged = call(&client, "apply_bibliography_fix", fix).await;
-    let said = ok(&merged);
-    assert!(
-        said.starts_with("Took out “notes” and cited “known” in its place, in main.tex (1 place) and refs.bib (1 place).\nVersion "),
-        "{said}"
-    );
-    assert!(merged.structured_content.unwrap()["snapshot"].is_string());
-    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let tidied = client.converse(json!([
+        ["tidy_bibliography", {}, "says",
+            "[…]refs.bib:2: “notes” is the same work as “known”, on line 1 of refs.bib. Fix \
+             {\"type\":\"merge\",\"value\":{\"remove\":\"notes\",\"keep\":\"known\"}}: takes out “notes” and cites \
+             “known” in its place.[…]"],
+    ]));
+    let tidied = tidied.await;
+    let mut findings = tidied["findings"].as_array().unwrap().iter();
+    let duplicate = findings.find(|f| f["kind"] == "duplicate").unwrap();
+    let merged = client.converse(json!([
+        ["apply_bibliography_fix", { "fix": duplicate["fix"] }, "says",
+            "Took out “notes” and cited “known” in its place, in main.tex (1 place) and refs.bib (1 place).\n\
+             Version […]"],
+    ]));
+    assert!(merged.await["snapshot"].is_string());
+    let main = app.read("main.tex");
     assert!(main.contains("\\cite{known} and \\cite{known}"), "{main}");
-    assert_eq!(
-        std::fs::read_to_string(app.root.join("refs.bib")).unwrap(),
-        REFS
-    );
-    let versions = ok(&call(&client, "versions", json!({})).await);
-    assert!(versions.contains("Before an Agent’s Edits"), "{versions}");
-    client.cancel().await.unwrap();
+    assert_eq!(app.read("refs.bib"), REFS);
+    let versions = json!([["versions", {}, "says", "[…]Before an Agent’s Edits[…]"]]);
+    client.converse(versions).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_comments_replies_and_resolves_with_a_version_before() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let comment = |line, text: &str, reply| json!({ "path": "main.tex", "line": line, "text": text, "reply": reply });
-    let added = call(&client, "add_comment", comment(4, "Cite\nmore?", false)).await;
-    let said = ok(&added);
-    assert!(
-        said.starts_with("Added a comment above line 4 of main.tex.\nVersion "),
-        "{said}"
-    );
-    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let (app, client) = connected().await;
+    let comment = json!({ "path": "main.tex", "line": 4, "text": "Cite\nmore?", "reply": false });
+    let added = "Added a comment above line 4 of main.tex.\nVersion […]";
+    let calls = json!([["add_comment", comment, "says", added]]);
+    client.converse(calls).await;
+    let main = app.read("main.tex");
     let note = main.lines().nth(3).unwrap();
-    assert!(
-        note.starts_with("% NOTE(") && note.ends_with("): Cite more?"),
-        "{main}"
+    assert!(reads(note, "% NOTE([…]): Cite more?"), "{main}");
+    let author = &note["% NOTE(".len()..note.find(')').unwrap()];
+    let listed = format!(
+        "1 comment thread:\nmain.tex:4, about line 5: See \\ref{{intro}} and \\cite{{known}}.\n  NOTE {author}: Cite more?"
     );
-
-    let listed = ok(&call(&client, "comments", json!({})).await);
-    let author = note
-        .strip_prefix("% NOTE(")
-        .unwrap()
-        .split_once(')')
-        .unwrap()
-        .0;
-    assert_eq!(
-        listed,
-        format!(
-            "1 comment thread:\nmain.tex:4, about line 5: See \\ref{{intro}} and \\cite{{known}}.\n  NOTE {author}: Cite more?"
-        )
-    );
-    let replied = ok(&call(&client, "add_comment", comment(4, "Yes.", true)).await);
-    assert!(
-        replied.starts_with(
-            "Replied to the comment at main.tex:4.\nPart of this agent's current burst"
-        ),
-        "{replied}"
-    );
-    let listed = call(&client, "comments", json!({ "path": "main.tex" })).await;
-    let threads = listed.structured_content.unwrap()["threads"].clone();
-    assert_eq!(threads[0]["entries"][1]["text"], "Yes.");
-
-    let resolve = |line| json!({ "path": "main.tex", "line": line });
-    let wrong = refused(&call(&client, "resolve_comment", resolve(3)).await);
-    assert!(wrong.contains("has no comment at line 3"), "{wrong}");
-    ok(&call(&client, "resolve_comment", resolve(5)).await);
-    assert_eq!(
-        std::fs::read_to_string(app.root.join("main.tex")).unwrap(),
-        MAIN
-    );
-    assert_eq!(
-        ok(&call(&client, "comments", json!({})).await),
-        "No comments."
-    );
-    client.cancel().await.unwrap();
+    let listed = client.converse(json!([
+        ["comments", {}, "says", listed],
+        ["add_comment", { "path": "main.tex", "line": 4, "text": "Yes.", "reply": true }, "says",
+            "Replied to the comment at main.tex:4.\nPart of this agent's current burst[…]"],
+        ["comments", { "path": "main.tex" }, "says", "[…]"],
+    ]));
+    assert_eq!(listed.await["threads"][0]["entries"][1]["text"], "Yes.");
+    let calls = client.converse(json!([
+        ["resolve_comment", { "path": "main.tex", "line": 3 }, "refuses", "[…]has no comment at line 3[…]"],
+        ["resolve_comment", { "path": "main.tex", "line": 5 }, "says", "[…]"],
+        ["comments", {}, "says", "No comments."],
+    ]));
+    calls.await;
+    assert_eq!(app.read("main.tex"), MAIN);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_turns_a_comment_into_todo_notes_and_the_preamble_loads_the_package() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let comment = json!({ "path": "main.tex", "line": 4, "text": "Cite more?" });
-    ok(&call(&client, "add_comment", comment).await);
-    let at = json!({ "path": "main.tex", "line": 4 });
-    let turned = ok(&call(&client, "comment_as_todo", at.clone()).await);
-    assert!(
-        turned.starts_with(
-            "Turned the comment at main.tex:4 into todonotes notes and added \\usepackage{todonotes} to \
-             main.tex.\nPart of this agent's current burst"
-        ),
-        "{turned}"
-    );
-    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+    let (app, client) = connected().await;
+    let calls = client.converse(json!([
+        ["add_comment", { "path": "main.tex", "line": 4, "text": "Cite more?" }, "says", "[…]"],
+        ["comment_as_todo", { "path": "main.tex", "line": 4 }, "says",
+            "Turned the comment at main.tex:4 into todonotes notes and added \\usepackage{todonotes} to main.tex.\n\
+             Part of this agent's current burst[…]"],
+        ["comment_as_todo", { "path": "main.tex", "line": 4 }, "refuses", "[…]has no comment at line 4[…]"],
+    ]));
+    calls.await;
+    let main = app.read("main.tex");
     let lines: Vec<&str> = main.lines().collect();
     assert_eq!(lines[1], "\\usepackage{todonotes}");
-    assert!(
-        lines[4].starts_with("\\todo[author={") && lines[4].ends_with("]{Cite more?}%"),
-        "{main}"
-    );
-    let gone = refused(&call(&client, "comment_as_todo", at).await);
-    assert!(gone.contains("has no comment at line 4"), "{gone}");
-    client.cancel().await.unwrap();
+    let note = "\\todo[author={[…]]{Cite more?}%";
+    assert!(reads(lines[4], note), "{main}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_sets_limits_and_reads_the_counts_against_them() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let limits = json!({ "word_limit": 2, "page_limit": 10 });
-    let set = ok(&call(&client, "settings", limits).await);
-    assert_eq!(
-        set,
-        "Changed. Main file main.tex, built with pdfLaTeX; shell escape off; stopping at the first error off. \
-         Limited to 2 words and 10 pages."
-    );
-    let outline = call(&client, "outline", json!({})).await;
-    let said = ok(&outline);
-    assert!(
-        said.starts_with("3 words, 1 over the limit of 2.\n"),
-        "{said}"
-    );
-    assert_eq!(
-        outline.structured_content.unwrap()["wordLimit"],
-        json!({ "limit": 2, "over": 1 })
-    );
-    let project = ok(&call(&client, "project", json!({})).await);
-    assert!(
-        project.contains("\n3 words, 1 over the limit of 2.\n"),
-        "{project}"
-    );
-    let cleared = ok(&call(&client, "settings", json!({ "word_limit": 0 })).await);
-    assert!(
-        cleared.ends_with("stopping at the first error off. Limited to 10 pages."),
-        "{cleared}"
-    );
-    let outline = ok(&call(&client, "outline", json!({})).await);
-    assert!(outline.starts_with("3 words.\n"), "{outline}");
-    client.cancel().await.unwrap();
+    let (_app, client) = connected().await;
+    let outline = client.converse(json!([
+        ["settings", { "word_limit": 2, "page_limit": 10 }, "says",
+            "Changed. Main file main.tex, built with pdfLaTeX; shell escape off; stopping at the first error off. \
+             Limited to 2 words and 10 pages."],
+        ["outline", {}, "says", "3 words, 1 over the limit of 2.\n[…]"],
+    ]));
+    let limit = json!({ "limit": 2, "over": 1 });
+    assert_eq!(outline.await["wordLimit"], limit);
+    let calls = client.converse(json!([
+        ["project", {}, "says", "[…]\n3 words, 1 over the limit of 2.\n[…]"],
+        ["settings", { "word_limit": 0 }, "says",
+            "[…]stopping at the first error off. Limited to 10 pages."],
+        ["outline", {}, "says", "3 words.\n[…]"],
+    ]));
+    calls.await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_turns_tagging_on_and_reads_what_it_doesnt_cover() {
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
-    let off = ok(&call(&client, "tagging", json!({})).await);
-    assert!(
-        off.starts_with("Tagging is off: `set_tagging` turns it on in the main file.\n"),
-        "{off}"
-    );
-    assert!(
-        off.ends_with("\nEvery graphic has alternative text or is marked as decoration."),
-        "{off}"
-    );
+    let (app, client) = connected().await;
     let figure = json!({
         "path": "main.tex",
         "old_text": "\\begin{document}\n",
         "new_text": "\\usepackage{graphicx,caption}\n\\begin{document}\n\\includegraphics{plot}\n",
     });
-    ok(&call(&client, "edit_file", figure).await);
-    let on = ok(&call(&client, "set_tagging", json!({ "on": true })).await);
-    assert!(
-        on.starts_with(
-            "Turned tagging on in main.tex: its \\DocumentMetadata, above \\documentclass, now has tagging=on."
-        ),
-        "{on}"
-    );
-    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
-    assert!(
-        main.starts_with("\\DocumentMetadata{tagging=on}\n\\documentclass{article}\n"),
-        "{main}"
-    );
-    let report = call(&client, "tagging", json!({})).await;
-    let said = ok(&report);
-    assert!(
-        said.starts_with(
+    let calls = client.converse(json!([
+        ["tagging", {}, "says",
+            "Tagging is off: `set_tagging` turns it on in the main file.\n[…]\nEvery graphic has alternative text or \
+             is marked as decoration."],
+        ["edit_file", figure, "says", "[…]"],
+        ["set_tagging", { "on": true }, "says",
+            "Turned tagging on in main.tex: its \\DocumentMetadata, above \\documentclass, now has tagging=on.[…]"],
+    ]));
+    calls.await;
+    let tagged = "\\DocumentMetadata{tagging=on}\n\\documentclass{article}\n";
+    let main = app.read("main.tex");
+    assert!(main.starts_with(tagged), "{main}");
+    let report = client.converse(json!([
+        ["tagging", {}, "says",
             "Tagging is on: the main file asks LaTeX to tag the PDF.\n1 package the document loads doesn’t work \
              with tagging, by TeXLocal’s copy of the LaTeX Project’s tagging-status list, read on 2026-12-10:\n  \
-             caption (main.tex:3): not compatible yet; an update is expected\n"
-        ),
-        "{said}"
-    );
-    assert!(
-        said.ends_with(
-            "\n1 graphic has no alternative text. Give each `alt={…}` in its options, or `artifact` if it is \
-             decoration:\n  main.tex:5: \\includegraphics"
-        ),
-        "{said}"
-    );
-    let figures = report.structured_content.unwrap()["figures"].take();
-    assert_eq!(
-        figures,
-        json!([{ "kind": "image", "file": "main.tex", "line": 5 }])
-    );
-    let again = ok(&call(&client, "set_tagging", json!({ "on": true })).await);
-    assert_eq!(again, "Tagging is on already, so nothing changed.");
-    let off = ok(&call(&client, "set_tagging", json!({ "on": false })).await);
-    assert!(
-        off.starts_with(
-            "Turned tagging off in main.tex, taking tagging=on out of its \\DocumentMetadata."
-        ),
-        "{off}"
-    );
-    let main = std::fs::read_to_string(app.root.join("main.tex")).unwrap();
+             caption (main.tex:3): not compatible yet; an update is expected\n[…]\n1 graphic has no alternative \
+             text. Give each `alt={…}` in its options, or `artifact` if it is decoration:\n  main.tex:5: \
+             \\includegraphics"],
+    ]));
+    let figures = json!([{ "kind": "image", "file": "main.tex", "line": 5 }]);
+    assert_eq!(report.await["figures"], figures);
+    let calls = client.converse(json!([
+        ["set_tagging", { "on": true }, "says", "Tagging is on already, so nothing changed."],
+        ["set_tagging", { "on": false }, "says",
+            "Turned tagging off in main.tex, taking tagging=on out of its \\DocumentMetadata.[…]"],
+    ]));
+    calls.await;
+    let main = app.read("main.tex");
     assert!(main.starts_with("\\documentclass{article}\n"), "{main}");
-    client.cancel().await.unwrap();
 }
 
 /// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
@@ -999,42 +746,30 @@ async fn an_agent_imports_a_document_as_a_project_and_exports_one_to_word() {
     if !pandoc() {
         return;
     }
-    let app = App::open("whileOpen", Some("alwaysAllow")).await;
-    let client = agent(&app.socket, &app.root, false).await;
+    let (app, client) = connected().await;
     let folder = tempfile::tempdir().unwrap();
     let notes = folder.path().join("Notes.html");
     let html =
         "<h1>Notes</h1><p>Some <em>text</em> and <img src=\"elsewhere.png\" alt=\"a plot\">.</p>";
     std::fs::write(&notes, html).unwrap();
-    let relative =
-        refused(&call(&client, "import_document", json!({ "path": "Notes.html" })).await);
-    assert_eq!(relative, "“Notes.html” isn’t a full path.");
-    let imported = call(&client, "import_document", json!({ "path": notes })).await;
-    let said = ok(&imported);
-    assert!(
-        said.starts_with("Made and opened “Notes” at ")
-            && said.ends_with(
-                "Left out of the conversion:\n- Images not stored in the document (1)\nRead `main.tex` and \
-                 compile to check the rest."
-            ),
-        "{said}"
-    );
-    let left_out = &imported.structured_content.unwrap()["leftOut"];
-    let expected = json!([{ "what": "Images not stored in the document", "count": 1 }]);
-    assert_eq!(left_out, &expected);
+    let imported = client.converse(json!([
+        ["import_document", { "path": "Notes.html" }, "refuses", "“Notes.html” isn’t a full path."],
+        ["import_document", { "path": notes }, "says",
+            "Made and opened “Notes” at […]Left out of the conversion:\n- Images not stored in the document (1)\n\
+             Read `main.tex` and compile to check the rest."],
+    ]));
+    let left_out = json!([{ "what": "Images not stored in the document", "count": 1 }]);
+    assert_eq!(imported.await["leftOut"], left_out);
     assert_eq!(app.sessions.open_projects().len(), 2);
 
     let to = folder.path().join("P.docx");
-    let export = json!({ "project": "P", "path": to });
-    let exported = ok(&call(&client, "export_docx", export.clone()).await);
-    assert_eq!(
-        exported,
-        format!("Wrote the project to {} as a Word file.", to.display())
-    );
+    let exported = format!("Wrote the project to {} as a Word file.", to.display());
+    let calls = client.converse(json!([
+        ["export_docx", { "project": "P", "path": to }, "says", exported],
+        ["export_docx", { "project": "P", "path": to }, "refuses", "[…]already exists"],
+    ]));
+    calls.await;
     assert!(std::fs::read(&to).unwrap().starts_with(b"PK"));
-    let again = refused(&call(&client, "export_docx", export).await);
-    assert!(again.ends_with("already exists"), "{again}");
-    client.cancel().await.unwrap();
 }
 
 /// A one-page PDF, 200 by 100 points.
@@ -1071,14 +806,15 @@ async fn an_agent_sees_a_page_as_an_image() {
         });
     let app = App::built("whileOpen", Some("alwaysAllow"), Some(&blank_pdf())).await;
     let client = agent(&app.socket, &app.root, false).await;
-    let page = call(&client, "page_image", json!({ "page": 1, "scale": 1 })).await;
+    let whole = json!({ "page": 1, "scale": 1 });
     if !renders {
-        assert!(refused(&page).contains("Poppler"));
-        client.cancel().await.unwrap();
+        let calls = json!([["page_image", whole, "refuses", "[…]Poppler[…]"]]);
+        client.converse(calls).await;
         return;
     }
+    let page = client.call("page_image", whole).await.unwrap();
     assert_eq!(
-        ok(&page),
+        text(&page),
         "Page 1, 200 by 100 points, as a 200 by 100 pixel image, 1.00 pixels to a point."
     );
     let image = page.content.iter().find_map(|block| block.as_image());
@@ -1088,15 +824,13 @@ async fn an_agent_sees_a_page_as_an_image() {
     let structured = page.structured_content.unwrap();
     assert_eq!(structured["width"], 200);
     assert!(structured.get("png").is_none());
-    let region = json!({ "page": 1, "x": 150, "y": 50 });
-    let corner = ok(&call(&client, "page_image", region).await);
-    assert!(
-        corner.starts_with("The region of page 1 at x 150.0, y 50.0, 50.0 wide and 50.0 high"),
-        "{corner}"
-    );
-    ok(&call(&client, "clean", json!({})).await);
+    let calls = client.converse(json!([
+        ["page_image", { "page": 1, "x": 150, "y": 50 }, "says",
+            "The region of page 1 at x 150.0, y 50.0, 50.0 wide and 50.0 high[…]"],
+        ["clean", {}, "says", "[…]"],
+    ]));
+    calls.await;
     assert!(!app.root.join("build/main.pdf").exists());
-    client.cancel().await.unwrap();
 }
 
 /// Runs git in `dir` with only the test's config.
@@ -1127,81 +861,70 @@ async fn an_agent_commits_pushes_clones_and_pulls_through_a_conflict() {
     app.sessions.service().use_git_config(config.clone());
     git(dir, &config, &["init", "--quiet", "--bare", "paper.git"]);
     let client = agent(&app.socket, &app.root, true).await;
-    let ask = async |tool: &str, args: Value| ok(&call(&client, tool, args).await);
-    let main = || std::fs::read_to_string(app.root.join("main.tex")).unwrap();
-    // Commits `text` as main.tex of a project.
-    let commit = async |project: &str, text: &str| {
-        let file = json!({ "project": project, "path": "main.tex", "text": text });
-        ask("write_file", file).await;
-        let paths = json!({ "project": project, "paths": ["main.tex"] });
-        ask("git_stage", paths).await;
-        let message = json!({ "project": project, "message": "Change it" });
-        ask("git_commit", message).await
+    let titled = |title: &str| MAIN.replace("Intro", title);
+    // Commits main.tex of a project with its section given a title.
+    let commit = async |project: &str, title: &str| {
+        let calls = client.converse(json!([
+            ["write_file", { "project": project, "path": "main.tex", "text": titled(title) }, "says", "[…]"],
+            ["git_stage", { "project": project, "paths": ["main.tex"] }, "says", "[…]"],
+            ["git_commit", { "project": project, "message": "Change it" }, "says", "[…]"],
+        ]));
+        calls.await;
     };
 
-    let none = ask("git_status", json!({})).await;
-    assert!(none.contains("isn't in a Git repository"), "{none}");
-    let made = ask("git_init", json!({})).await;
-    assert_eq!(
-        made,
-        "On the branch main.\n2 files changed:\n- main.tex: untracked not staged\n- refs.bib: untracked not staged"
-    );
-    let staged = ask("git_stage", json!({ "paths": ["main.tex", "refs.bib"] })).await;
-    assert!(staged.contains("- main.tex: added staged"), "{staged}");
-    let back = json!({ "paths": ["refs.bib"], "unstage": true });
-    let unstaged = ask("git_stage", back).await;
-    assert!(unstaged.contains("- refs.bib: untracked"), "{unstaged}");
-    ask("git_stage", json!({ "paths": ["refs.bib"] })).await;
-    let committed = ask("git_commit", json!({ "message": "First" })).await;
-    assert!(committed.starts_with("Committed as "), "{committed}");
+    let calls = client.converse(json!([
+        ["git_status", {}, "says", "[…]isn't in a Git repository[…]"],
+        ["git_init", {}, "says",
+            "On the branch main.\n2 files changed:\n- main.tex: untracked not staged\n- refs.bib: untracked not staged"],
+        ["git_stage", { "paths": ["main.tex", "refs.bib"] }, "says", "[…]- main.tex: added staged[…]"],
+        ["git_stage", { "paths": ["refs.bib"], "unstage": true }, "says", "[…]- refs.bib: untracked[…]"],
+        ["git_stage", { "paths": ["refs.bib"] }, "says", "[…]"],
+        ["git_commit", { "message": "First" }, "says", "Committed as […]"],
+    ]));
+    calls.await;
     let url = remote.to_str().unwrap();
     git(&app.root, &config, &["remote", "add", "origin", url]);
-    ask("git_push", json!({})).await;
+    let calls = client.converse(json!([
+        ["git_push", {}, "says", "[…]"],
+        ["clone_project", { "url": url, "name": "Copy" }, "says", "Made and opened “Copy”[…]"],
+    ]));
+    calls.await;
+    commit("Copy", "Theirs").await;
+    let calls = client.converse(json!([
+        ["git_push", { "project": "Copy" }, "says", "[…]"],
+        ["git_pull", {}, "says",
+            "On the branch main, 0 commits to push to origin/main and 0 commits to pull. Its remote is […]No files \
+             changed since the last commit."],
+    ]));
+    calls.await;
+    assert_eq!(app.read("main.tex"), titled("Theirs"));
 
-    let cloned = ask("clone_project", json!({ "url": url, "name": "Copy" })).await;
-    assert!(cloned.starts_with("Made and opened “Copy”"), "{cloned}");
-    commit("Copy", &MAIN.replace("Intro", "Theirs")).await;
-    ask("git_push", json!({ "project": "Copy" })).await;
-    let pulled = ask("git_pull", json!({})).await;
-    assert!(
-        pulled.starts_with("On the branch main, 0 commits to push to origin/main and 0 commits to pull. Its remote is ")
-            && pulled.ends_with("No files changed since the last commit."),
-        "{pulled}"
-    );
-    assert_eq!(main(), MAIN.replace("Intro", "Theirs"));
-
-    commit("Copy", &MAIN.replace("Intro", "Theirs again")).await;
-    ask("git_push", json!({ "project": "Copy" })).await;
-    commit("P", &MAIN.replace("Intro", "Ours")).await;
-    let behind = refused(&call(&client, "git_push", json!({})).await);
-    assert!(behind.contains("Pull first"), "{behind}");
-    let conflicts = ask("git_pull", json!({})).await;
-    assert!(
-        conflicts.contains("A merge is under way") && conflicts.contains("- main.tex: conflicted"),
-        "{conflicts}"
-    );
-    ask("git_abort_merge", json!({})).await;
-    assert_eq!(main(), MAIN.replace("Intro", "Ours"));
-    ask("git_pull", json!({})).await;
-    commit("P", &MAIN.replace("Intro", "Both")).await;
-    ask("git_push", json!({})).await;
-
-    ask("write_file", json!({ "path": "main.tex", "text": MAIN })).await;
-    let diff = ask("git_diff", json!({ "path": "main.tex" })).await;
-    assert!(
-        diff.contains("- \\section{Both}") && diff.contains("+ \\section{Intro}"),
-        "{diff}"
-    );
-    let staged = json!({ "path": "main.tex", "staged": true });
-    assert_eq!(
-        ask("git_diff", staged).await,
-        "Nothing is staged of main.tex."
-    );
-    let clean = ask("git_discard", json!({ "paths": ["main.tex"] })).await;
-    assert!(
-        clean.ends_with("No files changed since the last commit."),
-        "{clean}"
-    );
-    assert_eq!(main(), MAIN.replace("Intro", "Both"));
-    client.cancel().await.unwrap();
+    commit("Copy", "Theirs again").await;
+    let pushed = json!([["git_push", { "project": "Copy" }, "says", "[…]"]]);
+    client.converse(pushed).await;
+    commit("P", "Ours").await;
+    let calls = client.converse(json!([
+        ["git_push", {}, "refuses", "[…]Pull first[…]"],
+        [
+            "git_pull",
+            {},
+            "says",
+            "[…]A merge is under way[…]- main.tex: conflicted[…]"
+        ],
+        ["git_abort_merge", {}, "says", "[…]"],
+    ]));
+    calls.await;
+    assert_eq!(app.read("main.tex"), titled("Ours"));
+    let pulled = json!([["git_pull", {}, "says", "[…]"]]);
+    client.converse(pulled).await;
+    commit("P", "Both").await;
+    let calls = client.converse(json!([
+        ["git_push", {}, "says", "[…]"],
+        ["write_file", { "path": "main.tex", "text": MAIN }, "says", "[…]"],
+        ["git_diff", { "path": "main.tex" }, "says", "[…]- \\section{Both}[…]+ \\section{Intro}[…]"],
+        ["git_diff", { "path": "main.tex", "staged": true }, "says", "Nothing is staged of main.tex."],
+        ["git_discard", { "paths": ["main.tex"] }, "says", "[…]No files changed since the last commit."],
+    ]));
+    calls.await;
+    assert_eq!(app.read("main.tex"), titled("Both"));
 }

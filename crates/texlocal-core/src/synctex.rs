@@ -12,7 +12,7 @@ use texlocal_latex::utf16;
 use texlocal_latex::wordmatch::find_in_source;
 use tokio::task::JoinHandle;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths::{Project, disk_spelling, source_rel};
 use crate::stamp::Kept;
@@ -58,7 +58,7 @@ pub(crate) fn synctex_file(pdf: &Path) -> Option<PathBuf> {
 }
 
 /// A session's parsed SyncTeX: its build's and its live revision's, each kept apart so that forgetting one leaves the
-/// other, and both gone with the session. A 400-page book's is 62 MB.
+/// other, and both gone with the session. A 400-page book's is 38 MB.
 ///
 /// A job on another thread reads through a clone the session makes on its own thread before the job starts. Forgetting
 /// puts an empty cache in place of the old one, so what a job from before then reads goes when the job ends.
@@ -97,7 +97,7 @@ impl Parsed {
     }
 
     /// The SyncTeX of the live PDF given, else of the project's built one.
-    pub fn of(&self, project: &Project, live: Option<&Path>) -> Result<Arc<SyncTex>, CoreError> {
+    pub fn of(&self, project: &Project, live: Option<&Path>) -> Result<Arc<SyncTex>> {
         let parsed = match live {
             Some(live) => beside(&self.live, live),
             None => {
@@ -136,7 +136,7 @@ pub(crate) fn forward(
     project: &Project,
     file: &str,
     lines: &SyncLines,
-) -> Result<ForwardLoc, CoreError> {
+) -> Result<ForwardLoc> {
     let tag = tagged(sync, project, file)?;
     let mut matches: Vec<_> = (sync.forward(tag, lines).into_iter())
         .filter(|shown| shown.page >= 1)
@@ -184,7 +184,7 @@ pub(crate) fn areas(
     }
 }
 
-fn tagged(sync: &SyncTex, project: &Project, file: &str) -> Result<i32, CoreError> {
+fn tagged(sync: &SyncTex, project: &Project, file: &str) -> Result<i32> {
     sync.inputs()
         .find(|(_, name)| source_file(project, name).as_deref() == Some(file))
         .map(|(tag, _)| tag)
@@ -213,11 +213,7 @@ pub struct PageSpan {
 
 /// The project's source lines on a page, by file in the order the page reaches them. Files outside the project, such
 /// as a class or a package, are left out.
-pub(crate) fn page_lines(
-    sync: &SyncTex,
-    project: &Project,
-    page: u32,
-) -> Result<Vec<PageSpan>, CoreError> {
+pub(crate) fn page_lines(sync: &SyncTex, project: &Project, page: u32) -> Result<Vec<PageSpan>> {
     let page = i32::try_from(page).ok().filter(|page| *page >= 1);
     let lines = page.and_then(|page| sync.page_lines(page));
     let lines = lines.ok_or_else(|| CoreError::bad_request(messages::no_such_page()))?;
@@ -243,7 +239,7 @@ pub(crate) fn inverse(
     y: f64,
     click: Option<PageClick>,
     typeset: &dyn Fn(&str) -> Option<String>,
-) -> Result<InverseLoc, CoreError> {
+) -> Result<InverseLoc> {
     if !(page.is_finite() && x.is_finite() && y.is_finite()) || page < 1.0 {
         return Err(CoreError::bad_request(messages::invalid_pdf_place()));
     }
@@ -254,28 +250,24 @@ pub(crate) fn inverse(
         .ok_or_else(|| CoreError::not_found(messages::no_match_in_source()))?;
     let rel = source_file(project, name)
         .ok_or_else(|| CoreError::not_found(messages::no_source_file()))?;
-    let disk = || Some(crate::lossy_string(std::fs::read(root.join(&rel)).ok()?));
+    let disk = || Some(crate::file_text(std::fs::read(root.join(&rel)).ok()?));
     let source = typeset(&rel).or_else(disk);
-    if let Some(text) = source.as_deref()
+    let (line, column) = if let Some(text) = source.as_deref()
         && let SyncLines::Whole(picture) = sync_lines(text, line)
     {
         let line = *picture.start();
         let begin = text.lines().nth(line as usize - 1).unwrap_or_default();
-        let column = begin
-            .find("\\begin")
-            .map(|byte| utf16::len(&begin[..byte]) as u32);
-        return Ok(InverseLoc {
-            file: rel,
-            line,
-            column,
-        });
-    }
-    let found = click
-        .and_then(|PageClick { text, at }| find_in_source(source.as_deref()?, line, &text, at));
+        let before = begin.find("\\begin").map(|byte| &begin[..byte]);
+        (line, before.map(|before| utf16::len(before) as u32))
+    } else {
+        let found = click
+            .and_then(|PageClick { text, at }| find_in_source(source.as_deref()?, line, &text, at));
+        found.map_or((line, None), |(line, column)| (line, Some(column)))
+    };
     Ok(InverseLoc {
         file: rel,
-        line: found.map_or(line, |(line, _)| line),
-        column: found.map(|(_, column)| column),
+        line,
+        column,
     })
 }
 
@@ -318,10 +310,7 @@ mod tests {
         put(0, SYNCTEX.as_bytes());
         assert_eq!(beside(&waiting.live, live).unwrap().inputs().count(), 1);
         put(0, &junk);
-        assert!(
-            !kept(&parsed),
-            "a job that was waiting when its PDF was forgotten kept what it read"
-        );
+        assert!(!kept(&parsed), "a job from before its PDF was forgotten");
         // What Live Preview forgot is nothing to a job reading the build's.
         assert!(beside(&waiting.built, built).is_ok());
         put(1, &junk);
@@ -334,22 +323,16 @@ mod tests {
     fn the_synctex_written_last_is_the_pdfs_and_the_plain_one_when_both_were_written_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("main.pdf");
-        let (plain, gzipped) = (
-            dir.path().join("main.synctex"),
-            dir.path().join("main.synctex.gz"),
-        );
+        let [plain, gzipped] =
+            ["main.synctex", "main.synctex.gz"].map(|name| dir.path().join(name));
         assert_eq!(synctex_file(&pdf), None);
         fs::write(&gzipped, "").unwrap();
         assert_eq!(synctex_file(&pdf).as_ref(), Some(&gzipped));
         fs::write(&plain, "").unwrap();
         let written = fs::metadata(&plain).unwrap().modified().unwrap();
         let at = |file: &Path, time| {
-            File::options()
-                .write(true)
-                .open(file)
-                .unwrap()
-                .set_modified(time)
-                .unwrap()
+            let file = File::options().write(true).open(file).unwrap();
+            file.set_modified(time).unwrap();
         };
         at(&gzipped, written);
         assert_eq!(synctex_file(&pdf).as_ref(), Some(&plain));

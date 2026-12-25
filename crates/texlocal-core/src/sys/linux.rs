@@ -8,15 +8,14 @@ use std::time::{Duration, SystemTime};
 use texlocal_latex::percent_encoded;
 
 use crate::atomic::Flush;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::pageimage::{Drawn, Fit};
-use crate::process::{self, Processes};
-use crate::tex::find_tool;
+use crate::process::Tools;
 
 /// Moves the item to the home trash of the FreeDesktop trash specification, where file managers list it and put it
 /// back from. An item on another volume than the home folder is refused, as a volume's own trash isn't used.
-pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
+pub(crate) fn trash(path: &Path) -> Result<PathBuf> {
     let trashed = home_trash().and_then(|trash| trash_in(&trash, path));
     trashed.map_err(|err| CoreError::internal(messages::trash_failed(err)))
 }
@@ -86,43 +85,34 @@ pub(crate) fn in_trash(path: &Path) -> bool {
 
 /// Renders a page with Poppler's `pdftoppm`, after `pdfinfo` gives its size, when they are on the PATH.
 pub(crate) async fn render_page(
-    processes: &Processes,
-    owner: u64,
-    path_env: &str,
+    tools: &Tools,
     pdf: &Path,
     page: u32,
-    fit: impl FnOnce((f64, f64)) -> Result<Fit, CoreError>,
-) -> Result<Drawn, CoreError> {
+    fit: impl FnOnce((f64, f64)) -> Result<Fit>,
+) -> Result<Drawn> {
     let missing = || CoreError::not_found(messages::no_poppler());
-    let pdfinfo = find_tool("pdfinfo", path_env).ok_or_else(missing)?;
-    let pdftoppm = find_tool("pdftoppm", path_env).ok_or_else(missing)?;
+    let pdfinfo = tools.find("pdfinfo").ok_or_else(missing)?;
+    let pdftoppm = tools.find("pdftoppm").ok_or_else(missing)?;
     let number = page.to_string();
-    let mut info = process::tool(&pdfinfo, path_env);
+    let mut info = tools.command(&pdfinfo);
     info.args(["-f", &number, "-l", &number]).arg(pdf);
-    let (_, said, _) = process::run(processes, Some(owner), info, Some(POPPLER)).await?;
+    let (_, said, _) = tools.run(info, POPPLER).await?;
     let size =
         page_size(&said, page).ok_or_else(|| CoreError::bad_request(messages::no_page(page)))?;
     let fit = fit(size)?;
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("page");
     let pixels = |points: f64| ((points * fit.scale).round() as u32).to_string();
-    let mut render = process::tool(&pdftoppm, path_env);
+    let mut render = tools.command(&pdftoppm);
     render
-        .args([
-            "-png",
-            "-singlefile",
-            "-cropbox",
-            "-f",
-            &number,
-            "-l",
-            &number,
-        ])
+        .args(["-png", "-singlefile", "-cropbox"])
+        .args(["-f", &number, "-l", &number])
         .args(["-r", &format!("{:.6}", fit.scale * 72.0)])
         .args(["-x", &pixels(fit.region.x), "-y", &pixels(fit.region.y)])
         .args(["-W", &fit.width.to_string(), "-H", &fit.height.to_string()])
         .arg(pdf)
         .arg(&out);
-    let (code, said, _) = process::run(processes, Some(owner), render, Some(POPPLER)).await?;
+    let (code, said, _) = tools.run(render, POPPLER).await?;
     match fs::read(out.with_extension("png")) {
         Ok(png) if code == 0 => Ok((png, size, fit)),
         _ => Err(CoreError::internal(messages::page_unrendered(said.trim()))),
@@ -135,26 +125,21 @@ const POPPLER: Duration = Duration::from_secs(60);
 /// The first pages' text, each ended by a form feed, and the title the metadata gives, read with Poppler's
 /// `pdftotext` and `pdfinfo` when they are on the PATH.
 pub(crate) async fn pdf_text(
-    processes: &Processes,
-    owner: u64,
-    path_env: &str,
+    tools: &Tools,
     pdf: &Path,
     pages: usize,
-) -> Result<(String, Option<String>), CoreError> {
+) -> Result<(String, Option<String>)> {
     let missing = || CoreError::not_found(messages::no_poppler_text());
-    let pdftotext = find_tool("pdftotext", path_env).ok_or_else(missing)?;
-    let pdfinfo = find_tool("pdfinfo", path_env).ok_or_else(missing)?;
+    let pdftotext = tools.find("pdftotext").ok_or_else(missing)?;
+    let pdfinfo = tools.find("pdfinfo").ok_or_else(missing)?;
     let out = tempfile::NamedTempFile::new()?;
-    let mut text = process::tool(&pdftotext, path_env);
+    let mut text = tools.command(&pdftotext);
     text.args(["-l", &pages.to_string()])
         .arg(pdf)
         .arg(out.path());
-    let mut info = process::tool(&pdfinfo, path_env);
+    let mut info = tools.command(&pdfinfo);
     info.arg(pdf);
-    let (read, described) = tokio::try_join!(
-        process::run(processes, Some(owner), text, Some(POPPLER)),
-        process::run(processes, Some(owner), info, Some(POPPLER)),
-    )?;
+    let (read, described) = tokio::try_join!(tools.run(text, POPPLER), tools.run(info, POPPLER),)?;
     match read {
         (0, _, false) => {}
         (_, said, _) => return Err(CoreError::bad_request(messages::pdf_unread(said.trim()))),
@@ -188,12 +173,7 @@ fn page_size(said: &str, page: u32) -> Option<(f64, f64)> {
 }
 
 /// An old Word document is converted by macOS's textutil, which Linux hasn't.
-pub(crate) async fn docx_from_doc(
-    _processes: &Processes,
-    _doc: &Path,
-    _docx: &Path,
-    _path_env: &str,
-) -> Result<(), CoreError> {
+pub(crate) async fn docx_from_doc(_: &Tools, _doc: &Path, _docx: &Path) -> Result<()> {
     Err(CoreError::bad_request(messages::doc_needs_mac()))
 }
 
@@ -312,10 +292,8 @@ mod tests {
         };
         if set != 0 {
             // A volume without user attributes, such as some temporary ones, has nothing to copy.
-            assert_eq!(
-                io::Error::last_os_error().raw_os_error(),
-                Some(libc::ENOTSUP)
-            );
+            let refused = io::Error::last_os_error().raw_os_error();
+            assert_eq!(refused, Some(libc::ENOTSUP));
             return;
         }
         let empty = c"user.texlocal.empty".as_ptr();

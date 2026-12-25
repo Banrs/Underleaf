@@ -6,12 +6,12 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::atomic::{self, Flush};
-use crate::error::CoreError;
-use crate::messages;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, after_entry, rel_key, safe_path, safe_write_path, same_entry};
 use crate::settings::{SettingsPatch, move_ui, read_settings, write_settings};
 use crate::stamp::Stamp;
 use crate::sys;
+use crate::{if_there, messages};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -22,8 +22,8 @@ pub struct RenameResult {
     pub main_moved: bool,
 }
 
-pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String, CoreError> {
-    for path in copy_paths(rel) {
+pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String> {
+    for path in copy_paths(&rel_key(rel)?) {
         let abs = safe_write_path(project, &path)?;
         let error = |err| {
             if dir {
@@ -47,7 +47,7 @@ pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String, Co
     unreachable!("a free name")
 }
 
-pub(crate) fn write_creating(abs: &Path, contents: &[u8]) -> Result<Stamp, CoreError> {
+pub(crate) fn write_creating(abs: &Path, contents: &[u8]) -> Result<Stamp> {
     abs.parent()
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| atomic::write(abs, contents, Flush::Full))
@@ -61,6 +61,18 @@ pub(crate) struct Planned<D> {
     pub done: D,
 }
 
+impl<D> Planned<D> {
+    /// The write of `bytes` over what was there, if it changes that.
+    pub fn if_changed(abs: PathBuf, bytes: Vec<u8>, was: Option<Vec<u8>>, done: D) -> Option<Self> {
+        (was.as_ref() != Some(&bytes)).then_some(Self {
+            abs,
+            bytes,
+            was,
+            done,
+        })
+    }
+}
+
 pub(crate) fn inside(root: &Path, abs: &Path) -> bool {
     for path in abs.ancestors() {
         match fs::symlink_metadata(path) {
@@ -72,10 +84,26 @@ pub(crate) fn inside(root: &Path, abs: &Path) -> bool {
     false
 }
 
+/// Removes every link in a folder that only TeXLocal writes in, or the folder itself if it is one: a project can
+/// arrive with either, and what is written there stays there.
+pub(crate) fn remove_links(folder: &Path) -> std::io::Result<()> {
+    if folder.is_symlink() {
+        return fs::remove_file(folder);
+    }
+    for entry in if_there(fs::read_dir(folder))?.into_iter().flatten() {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() || kind.is_symlink() {
+            remove_links(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write_all<T, D>(
     items: impl IntoIterator<Item = T>,
-    mut plan: impl FnMut(T) -> Result<Option<Planned<D>>, CoreError>,
-) -> Result<Vec<D>, CoreError> {
+    mut plan: impl FnMut(T) -> Result<Option<Planned<D>>>,
+) -> Result<Vec<D>> {
     let mut written = Vec::new();
     let writing = items.into_iter().try_for_each(|item| {
         if let Some(mut planned) = plan(item)? {
@@ -125,7 +153,7 @@ pub(super) fn occupied(src: &Path, dest: &Path) -> bool {
     fs::symlink_metadata(dest).is_ok() && !same_entry(src, dest)
 }
 
-pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameResult, CoreError> {
+pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameResult> {
     let root = &project.root;
     let (src, dest) = (safe_path(root, from)?, safe_write_path(project, to)?);
     let (from, to) = (rel_key(from)?, rel_key(to)?);
@@ -141,17 +169,13 @@ pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameRes
     dest.parent().map_or(Ok(()), fs::create_dir_all)?;
     let main_file = read_settings(&project.settings).main_file;
     let moved = |path: &str| after_entry(path, &from).map(|rest| format!("{to}{rest}"));
-    let moved_main = moved(&main_file);
+    let patch = SettingsPatch {
+        main_file: moved(&main_file),
+        ..SettingsPatch::default()
+    };
+    let main_moved = patch.main_file.is_some();
     sys::rename_exclusive(&src, &dest)?;
-    if let Some(main_file) = &moved_main
-        && let Err(err) = write_settings(
-            &project.settings,
-            &SettingsPatch {
-                main_file: Some(main_file.clone()),
-                ..SettingsPatch::default()
-            },
-        )
-    {
+    if main_moved && let Err(err) = write_settings(&project.settings, &patch) {
         return Err(match sys::rename_exclusive(&dest, &src) {
             Ok(()) => err,
             Err(rollback) => CoreError::internal(messages::rollback_failed(err, rollback)),
@@ -161,11 +185,11 @@ pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameRes
     Ok(RenameResult {
         from,
         to,
-        main_moved: moved_main.is_some(),
+        main_moved,
     })
 }
 
-pub(crate) fn untrash(trashed: &Path, to: &Path) -> Result<(), CoreError> {
+pub(crate) fn untrash(trashed: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to.parent().unwrap_or(to))?;
     sys::put_back(trashed, to).map_err(|err| match err.kind() {
         ErrorKind::AlreadyExists => {

@@ -24,6 +24,8 @@ mod settings;
 mod stamp;
 mod synctex;
 mod sys;
+#[cfg(test)]
+mod testing;
 mod tex;
 mod texpresso;
 mod tinytex;
@@ -31,6 +33,7 @@ mod update;
 mod zipchanges;
 mod zipexport;
 
+pub(crate) use error::Result;
 pub use error::{CoreError, ErrorKind};
 pub use events::Answered;
 
@@ -44,6 +47,14 @@ pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, 
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What there is, or nothing when no file or folder is there.
+pub(crate) fn if_there<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
 }
 
 pub(crate) fn tail(text: &str, max: usize) -> &str {
@@ -72,6 +83,11 @@ pub(crate) fn newline(text: &str) -> &'static str {
 pub(crate) fn lossy_string(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes)
         .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
+}
+
+/// The text of a file's bytes, with its line endings made LF.
+pub(crate) fn file_text(bytes: Vec<u8>) -> String {
+    lf(lossy_string(bytes))
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {

@@ -168,11 +168,8 @@ private struct AgentCommand: View {
 
     var body: some View {
         LabeledContent {
-            Button("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-            }
-            .accessibilityLabel("Copy \(name) Command")
+            Button("Copy") { NSPasteboard.general.replaceContents(with: command) }
+                .accessibilityLabel("Copy \(name) Command")
         } label: {
             Text(name)
             Text(command)

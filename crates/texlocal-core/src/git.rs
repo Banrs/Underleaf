@@ -14,7 +14,6 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -22,22 +21,25 @@ use serde::Serialize;
 use texlocal_latex::diff::DiffLine;
 
 use crate::atomic::temp_builder;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::packages::said;
 use crate::paths::{Project, RelPath, relative, sanitize_name};
-use crate::process::{self, MAX_OUTPUT, Processes, Ran};
+use crate::process::{MAX_OUTPUT, Ran, Tools};
 use crate::projects::{self, ProjectInfo};
 use crate::service::Service;
 use crate::settings::write_settings;
-use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, import, lossy_string, messages, sys, tex};
+use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, if_there, import, lossy_string, messages, sys, tex};
 
 const LOCAL: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(300);
 
-/// Given to every run: no hooks, no file system monitor, no guessed identity, and only these transports.
-const SAFE: [&str; 8] = [
+/// Given to every run: no hooks, no file system monitor, nothing done in a submodule, whose own config nothing here
+/// has read, no guessed identity, and only these transports.
+const SAFE: [&str; 10] = [
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
+    "submodule.recurse=false",
+    "push.recurseSubmodules=no",
     "user.useConfigOnly=true",
     "credential.interactive=false",
     "protocol.allow=never",
@@ -45,6 +47,12 @@ const SAFE: [&str; 8] = [
     "protocol.ssh.allow=always",
     "protocol.file.allow=always",
 ];
+
+/// What receives a push to a folder on this computer: git runs it without the settings given to the push, on a
+/// repository whose own config nothing here has read. It runs no hook, writes no file of a branch checked out there,
+/// which could run a filter, and leaves the housekeeping, which can name a program too.
+const RECEIVE_HERE: &str = "git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true \
+    -c receive.denyCurrentBranch=refuse -c receive.autogc=false receive-pack";
 
 /// What git said when it wanted a sign-in it didn't have.
 const SIGN_IN: [&str; 6] = [
@@ -98,14 +106,24 @@ impl GitState {
     fn conflicted(&self) -> bool {
         (self.files.iter()).any(|file| file.unstaged == Some(GitChange::Conflicted))
     }
+
+    /// The paths chosen that changed, a renamed file's with the one it was renamed from.
+    fn changed(&self, chosen: &[RelPath]) -> BTreeSet<&str> {
+        let chosen: BTreeSet<_> = chosen.iter().map(|path| path.0.as_str()).collect();
+        let files = self.files.iter();
+        let files = files.filter(|file| chosen.contains(file.path.as_str()));
+        let both = files.flat_map(|file| {
+            let renamed = file.staged == Some(GitChange::Renamed);
+            [Some(&file.path), file.from.as_ref().filter(|_| renamed)]
+        });
+        both.flatten().map(String::as_str).collect()
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct Git {
-    processes: Arc<Processes>,
-    owner: Option<u64>,
+    tools: Tools,
     program: PathBuf,
-    path_env: String,
     global: Option<PathBuf>,
     root: PathBuf,
     // The project's build folder, when it is in the project.
@@ -115,11 +133,7 @@ pub(crate) struct Git {
 }
 
 impl Git {
-    pub fn new(
-        service: &Service,
-        owner: Option<u64>,
-        project: &Project,
-    ) -> Result<Self, CoreError> {
+    pub fn new(service: &Service, owner: Option<u64>, project: &Project) -> Result<Self> {
         let build = relative(&project.root, &project.build);
         Self::at(service, owner, &project.root, build)
     }
@@ -129,18 +143,16 @@ impl Git {
         owner: Option<u64>,
         root: &Path,
         build: Option<String>,
-    ) -> Result<Self, CoreError> {
-        let path_env = service.tool_paths().0;
-        let dirs = std::env::split_paths(&path_env).filter(|dir| dir.is_absolute());
+    ) -> Result<Self> {
+        let tools = service.tools(owner);
+        let dirs = std::env::split_paths(&tools.path).filter(|dir| dir.is_absolute());
         let program = dirs
             .filter_map(|dir| tex::executable(&dir, "git"))
             .find(|git| sys::git_runs(git))
             .ok_or_else(|| CoreError::unavailable(messages::no_git()))?;
         Ok(Self {
-            processes: Arc::clone(&service.processes),
-            owner,
+            tools,
             program,
-            path_env,
             global: service.git_config(),
             root: root.to_owned(),
             build,
@@ -154,8 +166,8 @@ impl Git {
         top: Option<&Path>,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         timeout: Duration,
-    ) -> Result<Ran, CoreError> {
-        let mut command = process::tool(&self.program, &self.path_env);
+    ) -> Result<Ran> {
+        let mut command = self.tools.command(&self.program);
         for (key, _) in std::env::vars_os() {
             if key.as_encoded_bytes().starts_with(b"GIT_") {
                 command.env_remove(key);
@@ -187,7 +199,7 @@ impl Git {
             command.args(["-c", setting]);
         }
         command.current_dir(&self.root).args(args);
-        let ran = process::run_apart(&self.processes, self.owner, command, Some(timeout)).await?;
+        let ran = self.tools.run_apart(command, Some(timeout)).await?;
         if ran.timed_out {
             return Err(CoreError::unavailable(messages::git_timed_out()));
         }
@@ -199,7 +211,7 @@ impl Git {
         &self,
         top: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-    ) -> Result<String, CoreError> {
+    ) -> Result<String> {
         printed(self.run(Some(top), args, LOCAL).await?)
     }
 
@@ -211,7 +223,7 @@ impl Git {
     }
 
     /// The repository's folder and its config, refusing a config that names a program for git to run.
-    async fn repository(&self) -> Result<(PathBuf, Config), CoreError> {
+    async fn repository(&self) -> Result<(PathBuf, Config)> {
         let top = (self.top()).ok_or_else(|| CoreError::not_found(messages::no_repository()))?;
         let listed = self
             .local(&top, "config --list --show-scope -z".split(' '))
@@ -223,24 +235,29 @@ impl Git {
         Ok((top, Config::read(&listed)?))
     }
 
-    pub async fn status(&self) -> Result<GitState, CoreError> {
-        if self.top().is_none() {
-            return Ok(GitState::default());
+    pub async fn status(&self) -> Result<GitState> {
+        match self.top() {
+            Some(_) => Ok(self.opened().await?.2),
+            None => Ok(GitState::default()),
         }
-        let (top, config) = self.repository().await?;
-        self.state(&top, &config).await
     }
 
-    async fn state(&self, top: &Path, config: &Config) -> Result<GitState, CoreError> {
+    /// The repository, as `repository` gives it, and its state.
+    async fn opened(&self) -> Result<(PathBuf, Config, GitState)> {
+        let (top, config) = self.repository().await?;
+        let state = self.state(&top, &config).await?;
+        Ok((top, config, state))
+    }
+
+    async fn state(&self, top: &Path, config: &Config) -> Result<GitState> {
         let paths = "rev-parse --git-path info/exclude --git-path MERGE_HEAD".split(' ');
         let paths = self.local(top, paths).await?;
         let mut paths = paths.lines().map(|path| self.root.join(path));
         let prefix = self.prefix(top);
-        if let Some(exclude) = paths.next() {
+        if let Some(exclude) = paths.next().filter(|path| !path.is_symlink()) {
             // A repository that can't be written to still has a status, with TeXLocal's own files in it.
             let _ = self.exclude(&exclude, &prefix);
         }
-        // A submodule has its own config, which nothing here has read: git doesn't look inside one.
         let status =
             "status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=all -- .";
         let status = status.split(' ');
@@ -265,7 +282,7 @@ impl Git {
 
     /// Keeps TeXLocal's own files out of the repository through its `info/exclude`, which is none of the project's
     /// files: the settings, the build folder, and what begins with `.texlocal-` (the history, files being written).
-    fn exclude(&self, file: &Path, prefix: &str) -> Result<(), CoreError> {
+    fn exclude(&self, file: &Path, prefix: &str) -> Result<()> {
         let prefix = literal(prefix);
         let mut private = vec![format!("/{prefix}{SETTINGS_FILE}"), format!("{LITTER}*")];
         let build = self
@@ -273,10 +290,7 @@ impl Git {
             .iter()
             .map(|build| format!("/{prefix}{}/", literal(build)));
         private.extend(build);
-        let kept = match fs::read(file) {
-            Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
-            read => read?,
-        };
+        let kept = if_there(fs::read(file))?.unwrap_or_default();
         let kept = String::from_utf8_lossy(&kept);
         private.retain(|line| !kept.lines().any(|kept| kept == line));
         if private.is_empty() {
@@ -294,72 +308,70 @@ impl Git {
 
     /// The lines that changed in a file: from the last commit to the index when `staged`, else from the index to
     /// the file.
-    pub async fn diff(&self, path: &str, staged: bool) -> Result<Vec<DiffLine>, CoreError> {
+    pub async fn diff(&self, path: &str, staged: bool) -> Result<Vec<DiffLine>> {
         let (top, _) = self.repository().await?;
-        let (head, index) = (format!("HEAD:./{path}"), format!(":./{path}"));
-        let (old, new) = match staged {
-            true => (
-                self.blob(&top, &head).await?,
-                self.blob(&top, &index).await?,
-            ),
-            false => (
-                self.blob(&top, &index).await?,
-                projects::read_for_diff(&self.root.join(path))?.unwrap_or_default(),
-            ),
+        let index = match self.blob(&top, &format!(":./{path}")).await? {
+            // In a conflict the index has each side's: the second is this branch's.
+            None => self.blob(&top, &format!(":2:./{path}")).await?,
+            index => index,
         };
-        projects::diff(path, old, new)
+        let (old, new) = match staged {
+            true => (self.blob(&top, &format!("HEAD:./{path}")).await?, index),
+            false => (index, projects::read_for_diff(&self.root.join(path))?),
+        };
+        projects::diff(path, old.unwrap_or_default(), new.unwrap_or_default())
     }
 
-    /// A file as the index or a commit has it, empty if it hasn't the file.
-    async fn blob(&self, top: &Path, name: &str) -> Result<Vec<u8>, CoreError> {
+    /// A file as the index or a commit has it, if it has the file.
+    async fn blob(&self, top: &Path, name: &str) -> Result<Option<Vec<u8>>> {
         let ran = self.run(Some(top), ["cat-file", "blob", name], LOCAL);
         let ran = ran.await?;
-        Ok(if ran.code == 0 { ran.out } else { Vec::new() })
+        Ok((ran.code == 0).then_some(ran.out))
     }
 
-    pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        self.on_paths("add --", paths).await
+    pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState> {
+        let (top, config, state) = self.opened().await?;
+        // Git refuses to add a file whose deletion is staged already.
+        let settled = state.files.iter().filter(|file| file.unstaged.is_none());
+        let settled: BTreeSet<_> = settled.map(|file| file.path.as_str()).collect();
+        let paths = paths.iter().map(|path| path.0.as_str());
+        let paths: Vec<_> = paths.filter(|path| !settled.contains(path)).collect();
+        if !paths.is_empty() {
+            self.local(&top, ["add", "--"].into_iter().chain(paths))
+                .await?;
+        }
+        self.state(&top, &config).await
     }
 
-    pub async fn unstage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        self.on_paths("reset --quiet --", paths).await
-    }
-
-    async fn on_paths(&self, command: &str, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
+    pub async fn unstage(&self, paths: &[RelPath]) -> Result<GitState> {
+        let (top, config, state) = self.opened().await?;
+        let paths = state.changed(paths);
         // 'reset --' without paths unstages the entire repository.
         if !paths.is_empty() {
-            let args = command
-                .split(' ')
-                .chain(paths.iter().map(|path| path.0.as_str()));
-            self.local(&top, args).await?;
+            let reset = ["reset", "--quiet", "--"].into_iter();
+            self.local(&top, reset.chain(paths)).await?;
         }
         self.state(&top, &config).await
     }
 
     /// Puts the files back as the last commit has them, staged and not; a file it hasn't goes to the Trash.
-    pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
-        let chosen: BTreeSet<_> = paths.iter().map(|path| path.0.as_str()).collect();
-        let (mut committed, mut new) = (BTreeSet::new(), BTreeSet::new());
-        for file in state
-            .files
-            .iter()
-            .filter(|file| chosen.contains(file.path.as_str()))
-        {
-            let added = matches!(file.staged, Some(GitChange::Added | GitChange::Renamed));
-            if added || file.unstaged == Some(GitChange::Untracked) {
-                new.insert(file.path.as_str());
-            } else {
-                committed.insert(file.path.as_str());
-            }
-            if file.staged == Some(GitChange::Renamed) {
-                committed.extend(file.from.as_deref());
-            }
+    pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState> {
+        let (top, config, state) = self.opened().await?;
+        let changed = state.changed(paths);
+        if changed.is_empty() {
+            return Ok(state);
         }
-        // A staged deletion can also appear as an untracked replacement. Keep the restored copy.
-        new.retain(|path| !committed.contains(path));
+        let listed = "ls-tree -r -z --name-only HEAD --".split(' ');
+        let listed = listed.chain(changed.iter().copied());
+        let listed = self.run(Some(&top), listed, LOCAL).await?;
+        // Before the first commit there is nothing to go back to.
+        let listed = match String::from_utf8_lossy(&listed.err) {
+            err if err.contains("Not a valid object name HEAD") => String::new(),
+            _ => printed(listed)?,
+        };
+        let listed: BTreeSet<_> = listed.split('\0').collect();
+        let (committed, new): (Vec<_>, Vec<_>) =
+            changed.into_iter().partition(|path| listed.contains(path));
         if !committed.is_empty() {
             let restore = "restore --source=HEAD --staged --worktree --".split(' ');
             self.local(&top, restore.chain(committed)).await?;
@@ -380,13 +392,12 @@ impl Git {
     /// Commits what is staged, or concludes a merge, answering with the commit's short id. In a larger repository
     /// the commit takes what is staged under the project's folder, and what is staged elsewhere stays staged; a merge
     /// is the whole repository's to conclude.
-    pub async fn commit(&self, message: &str) -> Result<String, CoreError> {
+    pub async fn commit(&self, message: &str) -> Result<String> {
         let message = message.trim();
         if message.is_empty() {
             return Err(CoreError::bad_request(messages::commit_needs_message()));
         }
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+        let (top, _, state) = self.opened().await?;
         if state.conflicted() {
             return Err(CoreError::conflict(messages::conflicts_left()));
         }
@@ -395,7 +406,7 @@ impl Git {
         }
         // Other files can be staged between checking the index and making the commit.
         if !state.merging && top != self.root {
-            self.commit_folder(&top, &config, message).await?;
+            self.commit_folder(&top, message).await?;
         } else {
             let commit = ["commit", "--quiet", "--no-verify", "--message", message];
             self.local(&top, commit).await?;
@@ -408,12 +419,7 @@ impl Git {
     /// as they were. Its tree is put together in an index of its own, so the repository's index keeps what it holds
     /// and what is staged elsewhere stays staged. `git commit` takes the whole index, or with paths what the files
     /// hold rather than what is staged.
-    async fn commit_folder(
-        &self,
-        top: &Path,
-        config: &Config,
-        message: &str,
-    ) -> Result<(), CoreError> {
+    async fn commit_folder(&self, top: &Path, message: &str) -> Result<()> {
         let git_dir = self.local(top, ["rev-parse", "--git-dir"]).await?;
         let scratch = temp_builder().tempdir_in(self.root.join(git_dir.trim_end()))?;
         let index = Some(scratch.path().join("index"));
@@ -434,13 +440,8 @@ impl Git {
         let mut commit = vec!["commit-tree", "-m", message];
         commit.extend(head.iter().flat_map(|head| ["-p", head.as_str()]));
         // `commit-tree` signs only when told to, where `commit` goes by the person's setting.
-        if config.get("commit.gpgsign").is_some()
-            && self
-                .local(top, ["config", "--bool", "commit.gpgsign"])
-                .await?
-                .trim()
-                == "true"
-        {
+        let signs = "config --bool --default false --get commit.gpgsign".split(' ');
+        if self.local(top, signs).await?.trim() == "true" {
             commit.push("-S");
         }
         commit.push(tree.trim());
@@ -458,37 +459,43 @@ impl Git {
     }
 
     /// Makes the project's folder a repository, with no commit.
-    pub async fn init(&self) -> Result<GitState, CoreError> {
+    pub async fn init(&self) -> Result<GitState> {
         self.local(&self.root, ["init", "--quiet"]).await?;
         self.status().await
     }
 
     /// Merges the upstream's new commits. Stopped by conflicts, the merge is left for the person to resolve. Refused
     /// while conflicts are left from before: Git merges nothing then, and conflicts after it wouldn't be this pull's.
-    pub async fn pull(&self) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
-        if self.state(&top, &config).await?.conflicted() {
+    pub async fn pull(&self) -> Result<GitState> {
+        let (top, config, state) = self.opened().await?;
+        if state.conflicted() {
             return Err(CoreError::conflict(messages::conflicts_left()));
         }
         let pull = "pull --no-rebase --no-edit --no-stat --no-recurse-submodules --upload-pack=git-upload-pack";
         let ran = self.run(Some(&top), pull.split(' '), NETWORK).await?;
         let state = self.state(&top, &config).await?;
         if ran.code != 0 && !state.conflicted() {
-            return Err(failed(&lossy_string(ran.err)));
+            // Git names the files in conflict, here outside the project, in its output.
+            return Err(failed(&lossy_string([ran.err, ran.out].concat())));
         }
         Ok(state)
     }
 
     /// Pushes the branch to its upstream, setting it on the first push to the only remote. Never forced.
-    pub async fn push(&self) -> Result<(), CoreError> {
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+    pub async fn push(&self) -> Result<()> {
+        let (top, config, state) = self.opened().await?;
         let no_upstream = || CoreError::bad_request(messages::no_upstream());
         let branch = state.branch.ok_or_else(no_upstream)?;
         let remote = config.remote(Some(&branch)).ok_or_else(no_upstream)?;
         let upstream = config.get(&format!("branch.{branch}.merge"));
         let upstream = upstream.map(|merge| format!("HEAD:{merge}"));
-        let mut push = vec!["push", "--receive-pack=git-receive-pack"];
+        let urls = ["remote", "get-url", "--push", "--all", "--", remote];
+        let urls = self.local(&top, urls).await?;
+        let receive = match urls.lines().any(is_here) {
+            true => RECEIVE_HERE,
+            false => "git-receive-pack",
+        };
+        let mut push = vec!["push", "--receive-pack", receive];
         match &upstream {
             Some(upstream) => push.extend(["--", remote, upstream]),
             None => push.extend(["--set-upstream", "--", remote, &branch]),
@@ -503,7 +510,7 @@ impl Git {
     }
 
     /// Puts the files back as they were before the merge began.
-    pub async fn abort_merge(&self) -> Result<GitState, CoreError> {
+    pub async fn abort_merge(&self) -> Result<GitState> {
         let (top, config) = self.repository().await?;
         self.local(&top, ["merge", "--abort"]).await?;
         self.state(&top, &config).await
@@ -516,7 +523,7 @@ pub(crate) async fn clone(
     service: &Service,
     url: &str,
     name: Option<String>,
-) -> Result<ProjectInfo, CoreError> {
+) -> Result<ProjectInfo> {
     let url = url.trim();
     if url.is_empty() || url.starts_with('-') {
         return Err(CoreError::bad_request(messages::not_a_git_url(url)));
@@ -539,6 +546,11 @@ pub(crate) async fn clone(
     projects::name_project(service, &name, folder)
 }
 
+/// Whether git takes a URL for a path on this computer, as it does one without a host before its first slash.
+fn is_here(url: &str) -> bool {
+    url.starts_with("file://") || !url.split('/').next().is_some_and(|host| host.contains(':'))
+}
+
 /// The name a URL suggests: its last part, without `.git`.
 fn named(url: &str) -> String {
     let last = url.trim_end_matches('/').rsplit(['/', ':']).next();
@@ -547,7 +559,7 @@ fn named(url: &str) -> String {
 }
 
 /// What git printed, or why it failed.
-fn printed(ran: Ran) -> Result<String, CoreError> {
+fn printed(ran: Ran) -> Result<String> {
     match ran.code {
         0 => Ok(lossy_string(ran.out)),
         _ => Err(failed(&lossy_string(ran.err))),
@@ -568,16 +580,18 @@ fn failed(said_by_git: &str) -> CoreError {
 struct Config(Vec<(String, String)>);
 
 impl Config {
-    fn read(listed: &str) -> Result<Self, CoreError> {
+    fn read(listed: &str) -> Result<Self> {
         let mut fields = listed.split('\0');
         let mut entries = Vec::new();
         while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
             let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
             let own = matches!(scope, "local" | "worktree");
-            if own && runs_a_program(key) {
+            let section = key.split('.').next().unwrap_or_default();
+            let name = key.rsplit('.').next().unwrap_or_default();
+            if own && runs_a_program(section, name) {
                 return Err(CoreError::denied(messages::git_runs_a_program(key)));
             }
-            if own && changes_the_connection(key) {
+            if own && changes_the_connection(section, name) {
                 return Err(CoreError::denied(messages::git_changes_connection(key)));
             }
             entries.push((key.to_owned(), value.to_owned()));
@@ -606,9 +620,7 @@ impl Config {
 }
 
 /// Whether a setting, as git lists it, names a program for git to run that no setting given to a run turns off.
-fn runs_a_program(key: &str) -> bool {
-    let section = key.split('.').next().unwrap_or_default();
-    let name = key.rsplit('.').next().unwrap_or_default();
+fn runs_a_program(section: &str, name: &str) -> bool {
     matches!(
         (section, name),
         ("filter", "clean" | "smudge" | "process")
@@ -617,14 +629,14 @@ fn runs_a_program(key: &str) -> bool {
             | ("credential", "helper")
             | ("gpg", "program" | "defaultkeycommand")
             | ("core", "sshcommand" | "alternaterefscommand")
+            | ("gc", "recentobjectshook")
+            | ("hook", "command")
     )
 }
 
-/// Whether a setting, as git lists it, says which transports git may use, which machine it connects through, or how
-/// it checks the server that answers.
-fn changes_the_connection(key: &str) -> bool {
-    let section = key.split('.').next().unwrap_or_default();
-    let name = key.rsplit('.').next().unwrap_or_default();
+/// Whether a setting, as git lists it, says which transports git may use, which machine it connects through, how it
+/// checks the server that answers, or that it writes a file of cookies.
+fn changes_the_connection(section: &str, name: &str) -> bool {
     let checks = [
         "sslverify",
         "sslcainfo",
@@ -637,6 +649,7 @@ fn changes_the_connection(key: &str) -> bool {
         "schannelusesslcainfo",
         "curloptresolve",
         "followredirects",
+        "savecookies",
     ];
     match section {
         "protocol" => true,
@@ -742,14 +755,9 @@ fn without_credentials(url: &str) -> String {
 
 /// A path as an exclude pattern matches it, and nothing else.
 fn literal(path: &str) -> String {
-    let mut literal = String::new();
-    for c in path.chars() {
-        if matches!(c, '*' | '?' | '[' | '\\') {
-            literal.push('\\');
-        }
-        literal.push(c);
-    }
-    literal
+    let escape = |c| matches!(c, '*' | '?' | '[' | '\\').then_some('\\');
+    let escaped = path.chars().flat_map(|c| escape(c).into_iter().chain([c]));
+    escaped.collect()
 }
 
 #[cfg(test)]
@@ -779,17 +787,15 @@ mod tests {
             .map(|f| (f.path.as_str(), f.from.as_deref(), f.staged, f.unstaged))
             .collect();
         use GitChange::*;
-        assert_eq!(
-            files,
-            [
-                ("a b.tex", None, None, Some(Modified)),
-                ("new.tex", None, Some(Added), None),
-                ("gone.tex", None, Some(Modified), Some(Deleted)),
-                ("to.tex", Some("from.tex"), Some(Renamed), None),
-                ("both.tex", None, None, Some(Conflicted)),
-                ("fig/plot.png", None, None, Some(Untracked)),
-            ]
-        );
+        let expected = [
+            ("a b.tex", None, None, Some(Modified)),
+            ("new.tex", None, Some(Added), None),
+            ("gone.tex", None, Some(Modified), Some(Deleted)),
+            ("to.tex", Some("from.tex"), Some(Renamed), None),
+            ("both.tex", None, None, Some(Conflicted)),
+            ("fig/plot.png", None, None, Some(Untracked)),
+        ];
+        assert_eq!(files, expected);
         let detached = parse("# branch.oid 1a2b\0# branch.head (detached)\0", "");
         assert_eq!(detached.branch, None);
     }
@@ -811,6 +817,8 @@ mod tests {
             "credential.https://example.com.helper",
             "core.sshcommand",
             "gpg.ssh.program",
+            "gc.recentobjectshook",
+            "hook.lint.command",
         ] {
             assert!(Config::read(&listed("local", key)).is_err(), "{key}");
             assert!(Config::read(&listed("global", key)).is_ok(), "{key}");
@@ -833,21 +841,14 @@ mod tests {
             "http.sslverify",
             "http.https://example.com/.sslcainfo",
             "http.curloptresolve",
+            "http.savecookies",
             "remote.origin.proxy",
             "protocol.allow",
             "protocol.ext.allow",
         ] {
-            assert_eq!(
-                refused("local", key),
-                Some("git_changes_connection"),
-                "{key}"
-            );
-            assert_eq!(
-                refused("worktree", key),
-                Some("git_changes_connection"),
-                "{key}"
-            );
-            assert_eq!(refused("global", key), None, "{key}");
+            let refusal = Some("git_changes_connection");
+            let scopes = ["local", "worktree", "global"].map(|scope| refused(scope, key));
+            assert_eq!(scopes, [refusal, refusal, None], "{key}");
         }
         for key in [
             "http.postbuffer",
@@ -862,13 +863,21 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_is_on_this_computer_unless_its_url_names_a_host() {
+        for here in ["/srv/a:b.git", "../paper.git", "paper.git", "file:///srv/p"] {
+            assert!(is_here(here), "{here}");
+        }
+        for there in ["https://host/p.git", "ssh://host/p", "git@host:p.git"] {
+            assert!(!is_here(there), "{there}");
+        }
+    }
+
+    #[test]
     fn credentials_are_taken_out_of_a_remotes_url_and_a_name_out_of_a_clones() {
         let url = "https://name:token@git.overleaf.com/6512";
         assert_eq!(without_credentials(url), "https://git.overleaf.com/6512");
-        assert_eq!(
-            without_credentials("HTTPS://u:p@host/a@b"),
-            "HTTPS://host/a@b"
-        );
+        let url = "HTTPS://u:p@host/a@b";
+        assert_eq!(without_credentials(url), "HTTPS://host/a@b");
         let ssh = "git@github.com:someone/paper.git";
         assert_eq!(without_credentials(ssh), ssh);
         assert_eq!(named(ssh), "paper");

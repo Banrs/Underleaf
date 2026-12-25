@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::catalog::CATALOG;
-use super::scan::{blank_line, find, inline_code_end, tex_space};
+use super::scan::{blank_line, find, inline_code_end, takes_address, tex_space};
 use super::stack::Stack;
 use super::{NAME, Text, ascii, is, letter};
 
@@ -158,8 +158,8 @@ fn normal(s: &mut Stream, state: &mut State) -> Option<HighlightKind> {
     if let Some(name) = control_word(s) {
         let name = &s.text[name];
         match ascii(name, &mut [0; NAME]) {
-            word @ ("verb" | "lstinline" | "mintinline") => {
-                if word == "verb" {
+            word @ ("verb" | "Verb" | "lstinline" | "mintinline") => {
+                if matches!(word, "verb" | "Verb") {
                     s.eat("*");
                 }
                 let end = inline_code_end(s.text, s.pos, word);
@@ -171,8 +171,7 @@ fn normal(s: &mut Stream, state: &mut State) -> Option<HighlightKind> {
                 state.mode = Mode::Opening(environment);
             }
             word => {
-                let address = matches!(word, "url" | "href");
-                open(&mut state.commands, named(name), address, None);
+                open(&mut state.commands, named(name), takes_address(word), None);
                 state.mode = Mode::Arguments;
             }
         }

@@ -10,7 +10,7 @@ use serde::Serialize;
 use texlocal_latex::{FileKind, file_kind};
 
 use super::skip_unreadable;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, identity, same_folded, utf8_name};
 use crate::settings::read_settings;
 
@@ -48,7 +48,7 @@ fn entries(
     folder: Option<&Entry>,
     keep: &dyn Fn(&str) -> bool,
     whole: bool,
-) -> Result<IntoIter<Entry>, CoreError> {
+) -> Result<IntoIter<Entry>> {
     let (dir, linked) = folder.map_or((root, false), |f| (&*f.path, f.link));
     let read = match fs::read_dir(dir) {
         Err(err) if dir == root => return Err(err.into()),
@@ -95,7 +95,7 @@ pub(crate) fn walk(
     root: &Path,
     keep: impl Fn(&str) -> bool,
     whole: bool,
-) -> impl Iterator<Item = Result<Entry, CoreError>> {
+) -> impl Iterator<Item = Result<Entry>> {
     let mut walked: HashSet<_> = identity(root).into_iter().collect();
     // A folder that can't be read waits here as its error, so the folder itself is given first.
     let mut folders = vec![entries(root, None, &keep, whole)];
@@ -121,12 +121,12 @@ pub(crate) fn walk(
     })
 }
 
-pub(super) fn shown_files(project: &Project) -> impl Iterator<Item = Result<Entry, CoreError>> {
+pub(super) fn shown_files(project: &Project) -> impl Iterator<Item = Result<Entry>> {
     walk(&project.root, |rel| shown(project, rel), false)
         .filter(|entry| !matches!(entry, Ok(entry) if entry.dir))
 }
 
-pub fn file_tree(project: &Project) -> Result<Vec<TreeNode>, CoreError> {
+pub fn file_tree(project: &Project) -> Result<Vec<TreeNode>> {
     /// The nodes whose paths start with `folder`, which ends in a slash unless it's the root's.
     fn nodes(entries: &mut Peekable<IntoIter<Entry>>, folder: &str, main: &str) -> Vec<TreeNode> {
         let mut found = Vec::new();
@@ -152,20 +152,14 @@ pub fn file_tree(project: &Project) -> Result<Vec<TreeNode>, CoreError> {
 mod tests {
     use super::*;
 
-    fn rels(root: &Path, whole: bool) -> Result<Vec<String>, CoreError> {
-        walk(root, listed, whole)
-            .map(|entry| Ok(entry?.rel))
-            .collect()
-    }
-
     #[test]
     fn a_nested_files_rel_is_joined_with_slashes_and_a_hidden_folder_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
-        for file in ["a/b.tex", "a/.git/c.tex", "d.tex"] {
-            let path = dir.path().join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        assert_eq!(rels(dir.path(), false).unwrap(), ["a", "a/b.tex", "d.tex"]);
+        let files = ["a/b.tex", "a/.git/c.tex", "d.tex"].map(|file| (file, ""));
+        crate::testing::write(dir.path(), &files);
+        let rels: Vec<_> = walk(dir.path(), listed, false)
+            .map(|entry| entry.unwrap().rel)
+            .collect();
+        assert_eq!(rels, ["a", "a/b.tex", "d.tex"]);
     }
 }

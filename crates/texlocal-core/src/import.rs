@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use crate::projects::{self, ProjectInfo, is_litter, walk};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, copy_ui, read_settings, write_settings};
 use crate::zipexport::{left_out, private};
-use crate::{BUILD_DIR, CoreError, SETTINGS_FILE, atomic, sys};
+use crate::{BUILD_DIR, CoreError, Result, SETTINGS_FILE, atomic, if_there, sys};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -65,8 +65,8 @@ pub(crate) fn import_files(
     paths: &[PathBuf],
     conflict: Option<ImportConflict>,
     // Refuses a destination before anything is written.
-    allowed: impl Fn(&str) -> Result<(), CoreError>,
-) -> Result<Imported, CoreError> {
+    allowed: impl Fn(&str) -> Result<()>,
+) -> Result<Imported> {
     let mut files = Vec::new();
     for abs in paths {
         let name = paths::utf8_name(abs)?;
@@ -104,12 +104,15 @@ pub(crate) fn import_files(
             paths: Vec::new(),
         });
     }
+    let renamed: HashMap<String, &str> = match conflict {
+        Some(ImportConflict::KeepBoth) => (existing.iter())
+            .map(|clash| (fold_case(&clash.path), clash.keep_both.as_str()))
+            .collect(),
+        _ => HashMap::new(),
+    };
     let mut written = Vec::new();
     for (path, source) in files {
-        let path = match conflict {
-            Some(ImportConflict::KeepBoth) => keep_both(&path, &existing),
-            _ => path,
-        };
+        let path = keep_both(&path, &renamed).unwrap_or(path);
         let path = in_folder(dir, &path);
         save(project, &path, &source, replace)?;
         written.push(path);
@@ -122,7 +125,7 @@ pub(crate) fn import_files(
 
 pub(crate) fn validate<'a>(
     files: impl Iterator<Item = &'a str>,
-) -> Result<(Vec<String>, HashSet<String>), CoreError> {
+) -> Result<(Vec<String>, HashSet<String>)> {
     let mut seen = HashSet::new();
     let mut folders = HashSet::new();
     let mut rels = Vec::new();
@@ -144,35 +147,37 @@ pub(crate) fn validate<'a>(
 }
 
 fn clashes(base: &Path, rels: &[String], mut taken: HashSet<String>) -> Vec<Clash> {
-    let mut existing = Vec::new();
-    for path in rels.iter().filter_map(|rel| occupant(base, rel)) {
-        if existing.iter().all(|c: &Clash| c.path != path) {
-            let keep_both = projects::copy_paths(&path)
-                .skip(1)
-                .find(|free| {
-                    fs::symlink_metadata(base.join(free)).is_err() && taken.insert(fold_case(free))
-                })
-                .expect("a free name");
-            existing.push(Clash { path, keep_both });
-        }
-    }
-    existing
+    let mut seen = HashSet::new();
+    let paths = rels.iter().filter_map(|rel| occupant(base, rel));
+    let paths = paths.filter(|path| seen.insert(path.clone()));
+    let clash = |path: String| {
+        let keep_both = projects::copy_paths(&path)
+            .skip(1)
+            .find(|free| {
+                fs::symlink_metadata(base.join(free)).is_err() && taken.insert(fold_case(free))
+            })
+            .expect("a free name");
+        Clash { path, keep_both }
+    };
+    paths.map(clash).collect()
 }
 
-fn keep_both(path: &str, clashes: &[Clash]) -> String {
-    let renamed = clashes.iter().find_map(|clash| {
-        let rest = after_entry(path, &clash.path)?;
-        Some(format!("{}{rest}", clash.keep_both))
-    });
-    renamed.unwrap_or_else(|| path.to_string())
+/// Where a path goes when it, or a folder it is in, clashes and is `renamed`.
+fn keep_both(path: &str, renamed: &HashMap<String, &str>) -> Option<String> {
+    ends(path).find_map(|end| {
+        let new = renamed.get(&fold_case(&path[..end]))?;
+        Some(format!("{new}{}", &path[end..]))
+    })
+}
+
+/// Where the name of each folder a path is in ends, then its own.
+fn ends(path: &str) -> impl Iterator<Item = usize> {
+    let folders = path.match_indices('/').map(|(end, _)| end);
+    folders.chain([path.len()])
 }
 
 pub(crate) fn occupant(base: &Path, rel: &str) -> Option<String> {
-    for end in rel
-        .match_indices('/')
-        .map(|(end, _)| end)
-        .chain([rel.len()])
-    {
+    for end in ends(rel) {
         let abs = base.join(&rel[..end]);
         let meta = fs::symlink_metadata(&abs).ok()?;
         if end == rel.len() || !(meta.is_dir() || abs.is_dir()) {
@@ -182,7 +187,7 @@ pub(crate) fn occupant(base: &Path, rel: &str) -> Option<String> {
     None
 }
 
-fn check_replacement(main: &str, taken: &str, incoming: &str) -> Result<(), CoreError> {
+fn check_replacement(main: &str, taken: &str, incoming: &str) -> Result<()> {
     match after_entry(main, taken) {
         Some(rest) if !rest.is_empty() => Err(CoreError::conflict(messages::main_file_inside())),
         Some(_) if !same_folded(taken, incoming) => {
@@ -192,7 +197,7 @@ fn check_replacement(main: &str, taken: &str, incoming: &str) -> Result<(), Core
     }
 }
 
-fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<(), CoreError> {
+fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<()> {
     let root = &project.root;
     let abs = paths::safe_write_path(project, rel)?;
     let folder = abs.ancestors().skip(1).find(|dir| dir.is_dir());
@@ -215,18 +220,11 @@ fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<()
     Ok(())
 }
 
-struct Opened {
-    base: String,
-    zip: Option<ZipArchive<File>>,
-    files: Vec<(String, Source)>,
-    main: Option<String>,
-}
-
 /// A zip's files, each by its path and its place in the zip.
 pub(crate) type Zipped = Vec<(String, usize)>;
 
 /// A zip opened for reading and the files it holds, without what a project never takes from one.
-pub(crate) fn zip_files(src: &Path) -> Result<(ZipArchive<File>, Zipped), CoreError> {
+pub(crate) fn zip_files(src: &Path) -> Result<(ZipArchive<File>, Zipped)> {
     let file = File::open(src).map_err(CoreError::at(src))?;
     let mut zip = ZipArchive::new(file).map_err(|err| match err {
         ZipError::Io(err) => CoreError::at(src)(err),
@@ -266,7 +264,7 @@ pub(crate) fn without_top_folder<T>(files: &mut [(String, T)]) {
 pub(crate) fn check_unzipped(
     zip: &mut ZipArchive<File>,
     entries: impl IntoIterator<Item = usize>,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     let mut unzipped = 0;
     for i in entries {
         unzipped += u128::from(zip.by_index_raw(i)?.size());
@@ -278,47 +276,13 @@ pub(crate) fn check_unzipped(
 }
 
 /// Unpacks one file of a zip into `dest`, no further than the size the zip gives for it.
-pub(crate) fn unzip(
-    zip: &mut ZipArchive<File>,
-    i: usize,
-    dest: &mut impl Write,
-) -> Result<(), CoreError> {
+pub(crate) fn unzip(zip: &mut ZipArchive<File>, i: usize, dest: &mut impl Write) -> Result<()> {
     let mut entry = zip.by_index(i)?;
     let size = entry.size();
     if io::copy(&mut Read::take(&mut entry, size + 1), dest)? > size {
         return Err(CoreError::bad_request(messages::zip_too_large()));
     }
     Ok(())
-}
-
-fn open(src: &Path) -> Result<Opened, CoreError> {
-    let stem = src
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let ext = src.extension().map(|ext| fold_case(&ext.to_string_lossy()));
-    if ext.as_deref() == Some("zip") {
-        let (zip, mut files) = zip_files(src)?;
-        without_top_folder(&mut files);
-        let files = files.into_iter().map(|(path, i)| (path, Source::Zip(i)));
-        return Ok(Opened {
-            base: stem,
-            zip: Some(zip),
-            files: files.collect(),
-            main: None,
-        });
-    }
-    let path = paths::utf8_name(src)?.to_owned();
-    if file_kind(&path) != FileKind::Tex {
-        return Err(CoreError::bad_request(messages::not_a_project(&path)));
-    }
-    Ok(Opened {
-        base: stem,
-        zip: None,
-        main: Some(path.clone()),
-        files: vec![(path, Source::File(src.to_path_buf()))],
-    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -336,10 +300,7 @@ fn magic_comments(file: &Path) -> (Option<String>, Option<String>) {
     facts::magic_comments(&lines.map_while(Result::ok).collect::<Vec<_>>().join("\n"))
 }
 
-pub(crate) fn guessed_settings(
-    root: &Path,
-    chosen: Option<&str>,
-) -> Result<SettingsPatch, CoreError> {
+pub(crate) fn guessed_settings(root: &Path, chosen: Option<&str>) -> Result<SettingsPatch> {
     let chosen = chosen.filter(|main| projects::main_candidate(main));
     let (named_root, program) = chosen
         .map(|chosen| magic_comments(&root.join(chosen)))
@@ -374,13 +335,21 @@ pub(crate) fn guessed_settings(
     })
 }
 
-pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInfo, CoreError> {
-    let Opened {
-        base,
-        mut zip,
-        mut files,
-        main,
-    } = open(src)?;
+pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInfo> {
+    let ext = src.extension().map(|ext| fold_case(&ext.to_string_lossy()));
+    let (mut zip, mut files, main) = if ext.as_deref() == Some("zip") {
+        let (zip, mut files) = zip_files(src)?;
+        without_top_folder(&mut files);
+        let files = files.into_iter().map(|(path, i)| (path, Source::Zip(i)));
+        (Some(zip), files.collect(), None)
+    } else {
+        let path = paths::utf8_name(src)?.to_owned();
+        if file_kind(&path) != FileKind::Tex {
+            return Err(CoreError::bad_request(messages::not_a_project(&path)));
+        }
+        let file = (path.clone(), Source::File(src.to_path_buf()));
+        (None, vec![file], Some(path))
+    };
     files.retain(|(path, _)| !within(path, BUILD_DIR) && !private(path));
     if !files
         .iter()
@@ -389,6 +358,7 @@ pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInf
         return Err(CoreError::bad_request(messages::no_tex(file_name(src))));
     }
 
+    let base = src.file_stem().unwrap_or_default().to_string_lossy();
     projects::new_project(service, &base, |root| {
         write_files(root, &files, zip.as_mut())?;
         let mut settings = guessed_settings(root, main.as_deref())?;
@@ -405,7 +375,7 @@ fn write_files(
     root: &Path,
     files: &[(String, Source)],
     mut zip: Option<&mut ZipArchive<File>>,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     validate(files.iter().map(|(path, _)| path.as_str()))?;
     if let Some(zip) = zip.as_deref_mut() {
         let zipped = files.iter().filter_map(|(_, source)| match source {
@@ -430,11 +400,7 @@ fn write_files(
     Ok(())
 }
 
-pub(crate) fn duplicate_project(
-    service: &Service,
-    id: &str,
-    name: &str,
-) -> Result<ProjectInfo, CoreError> {
+pub(crate) fn duplicate_project(service: &Service, id: &str, name: &str) -> Result<ProjectInfo> {
     if projects::is_opened(id) {
         return Err(CoreError::conflict(messages::opened_not_duplicated()));
     }
@@ -449,10 +415,8 @@ pub(crate) fn duplicate_project(
     }
     let copy = projects::new_project(service, name, |copy| {
         write_files(copy, &files, None)?;
-        match fs::copy(root.join(SETTINGS_FILE), copy.join(SETTINGS_FILE)) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            copied => Ok(copied.map(drop)?),
-        }
+        let copied = fs::copy(root.join(SETTINGS_FILE), copy.join(SETTINGS_FILE));
+        Ok(if_there(copied).map(drop)?)
     })?;
     copy_ui(&source, &ui_file(&service.state_dir, &copy.id));
     Ok(copy)
@@ -467,5 +431,21 @@ mod tests {
         let main = "chapters/main.tex";
         assert!(check_replacement(main, main, main).is_ok());
         assert!(check_replacement(main, "chapters", "chapters").is_err());
+    }
+
+    #[test]
+    fn everything_in_a_folder_whose_name_a_file_has_goes_in_the_renamed_folder() {
+        let base = tempfile::tempdir().unwrap();
+        fs::write(base.path().join("figs"), "").unwrap();
+        let rels = ["figs/a.png", "figs/deep/b.png", "figs-2"].map(str::to_owned);
+        let (rels, taken) = validate(rels.iter().map(String::as_str)).unwrap();
+        let clashes = clashes(base.path(), &rels, taken);
+        let clash = |clash: &Clash| (clash.path.clone(), clash.keep_both.clone());
+        let expected = ("figs".to_owned(), "figs-3".to_owned());
+        assert_eq!(clashes.iter().map(clash).collect::<Vec<_>>(), [expected]);
+        let renamed = HashMap::from([("figs".to_owned(), "figs-3")]);
+        let kept = rels.iter().map(|rel| keep_both(rel, &renamed));
+        let expected = [Some("figs-3/a.png"), Some("figs-3/deep/b.png"), None];
+        assert!(kept.eq(expected.map(|path| path.map(str::to_owned))));
     }
 }

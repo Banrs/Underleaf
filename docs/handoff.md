@@ -100,6 +100,10 @@ Where the work stands, for the next session to pick up. Delete this file once it
   renamed on Overleaf arrives as one added and one missing. A folder whose files all went to the Trash stays, empty.
   A file reached through a link that leads out of the project is listed, and refused when accepted. Restoring the
   "Before Changes from a Zip" version puts back what was changed or trashed and leaves the files the zip added.
+- Text between `\iffalse` and `\fi` is read as live: a `\begin` in it is checked, its words counted, and a journal copy
+  keeps it. Return after `\begin{verbatim}` doesn't write the `\end`.
+- A label that a macro makes from its argument (`\label{eq:#1}`) has a name only TeX knows, so one in a project turns
+  its undefined-label check off, as the `xr` package does. LaTeX's own log still reports those.
 
 ## Working notes
 

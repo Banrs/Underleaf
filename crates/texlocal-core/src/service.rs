@@ -16,14 +16,14 @@ use crate::events::{Log, LogLevel, Said, Sent};
 use crate::messages;
 use crate::pandoc::{self, PandocStatus};
 use crate::paths::Project;
-use crate::process::Processes;
+use crate::process::{Processes, Tools};
 use crate::projects::{self, History, Job, Opening, ProjectInfo, RestorationProject};
 use crate::protocol::requests;
 use crate::settings::{AppSettings, Engine};
 use crate::tex::{self, TexStatus};
 use crate::texpresso;
 use crate::update::{self, UpdateCheck, UpdatesState};
-use crate::{CoreError, git, import, lock, tinytex};
+use crate::{CoreError, Result, git, import, lock, tinytex};
 
 pub struct Service {
     pub(crate) data_dir: PathBuf,
@@ -77,7 +77,7 @@ requests! {
         SetTexDir { dir: Option<PathBuf> } -> TexStatus
             = service.set_bin_dir(dir, "latexmk", messages::no_latexmk, |app, bin| app.tex_dir = bin).await,
         InstallTex {} -> TexStatus = {
-            let installed = tinytex::install(&service.processes, &service.tool_paths().0).await;
+            let installed = tinytex::install(&service.tools(None)).await;
             let _turn = service.tex_turn().await;
             let status = service.status().await;
             installed.map(|()| status)
@@ -177,11 +177,11 @@ impl Service {
         format!("http://127.0.0.1:{port}")
     }
 
-    pub fn projects(&self) -> Result<Vec<ProjectInfo>, CoreError> {
+    pub fn projects(&self) -> Result<Vec<ProjectInfo>> {
         projects::list_projects(self)
     }
 
-    fn publish_projects(&self) -> Result<(), CoreError> {
+    fn publish_projects(&self) -> Result<()> {
         if self.hub.get().is_some() {
             let mut sent = lock(&self.sent);
             self.publish(&mut sent, LibrarySection::Projects(self.projects()?));
@@ -211,7 +211,7 @@ impl Service {
         }
     }
 
-    fn relisted<T>(&self, done: Result<T, CoreError>) -> Result<T, CoreError> {
+    fn relisted<T>(&self, done: Result<T>) -> Result<T> {
         self.relist();
         done
     }
@@ -222,7 +222,7 @@ impl Service {
         &self,
         id: &str,
         library: &[(String, PathBuf)],
-    ) -> Result<Project, CoreError> {
+    ) -> Result<Project> {
         let project = self.project(id)?;
         let root = &project.root;
         if let Some((open, at)) = library
@@ -238,10 +238,7 @@ impl Service {
         Ok(project)
     }
 
-    pub(crate) fn in_session(
-        self: &Arc<Self>,
-        id: &str,
-    ) -> Result<(Project, InSession), CoreError> {
+    pub(crate) fn in_session(self: &Arc<Self>, id: &str) -> Result<(Project, InSession)> {
         let mut library = lock(&self.library);
         let project = self.project_to_open(id, &library)?;
         library.push((id.to_owned(), project.root.clone()));
@@ -256,7 +253,7 @@ impl Service {
         &self,
         id: &str,
         refused: fn() -> Message,
-    ) -> Result<MutexGuard<'_, Vec<(String, PathBuf)>>, CoreError> {
+    ) -> Result<MutexGuard<'_, Vec<(String, PathBuf)>>> {
         let library = lock(&self.library);
         if library.iter().any(|(open, _)| open == id) {
             return Err(CoreError::conflict(refused()));
@@ -280,7 +277,7 @@ impl Service {
         self.texpresso.stop_all();
     }
 
-    pub fn project(&self, id: &str) -> Result<Project, CoreError> {
+    pub fn project(&self, id: &str) -> Result<Project> {
         Project::find(self, id)
     }
 
@@ -297,10 +294,9 @@ impl Service {
 
     async fn status(&self) -> TexStatus {
         let app = AppSettings::read(&self.state_dir);
-        let (tex_path, texpresso_path) = tex::tool_paths(&app, self.helpers.as_ref());
         let shown = |dir: Option<PathBuf>| dir.map(|d| d.to_string_lossy().into_owned());
-        let mut found = tex::tex_available(&self.processes, &tex_path).await;
-        found.texpresso = shown(texpresso::discover(&texpresso_path));
+        let mut found = tex::tex_available(&self.tools(None)).await;
+        found.texpresso = shown(texpresso::discover(&self.tool_paths().1));
         found.tex_dir = shown(app.tex_dir);
         found.texpresso_dir = shown(app.texpresso_dir);
         self.tex_found.send_replace(found.available);
@@ -314,12 +310,21 @@ impl Service {
         program: &str,
         missing: fn() -> Message,
         set: fn(&mut AppSettings, Option<PathBuf>),
-    ) -> Result<TexStatus, CoreError> {
+    ) -> Result<TexStatus> {
         let missing = || CoreError::bad_request(missing());
         let bin = dir.map(|dir| tex::bin_dir(&dir, program).ok_or_else(missing));
         let bin = bin.transpose()?;
         AppSettings::update(&self.state_dir, |app| set(app, bin))?;
         Ok(self.status().await)
+    }
+
+    /// What runs a tool with the PATH compiles run with, ending with the session `owner` if one is given.
+    pub(crate) fn tools(&self, owner: Option<u64>) -> Tools {
+        Tools {
+            processes: Arc::clone(&self.processes),
+            owner,
+            path: self.tool_paths().0,
+        }
     }
 
     pub(crate) fn tool_paths(&self) -> (String, String) {
@@ -330,7 +335,7 @@ impl Service {
         self: &Arc<Self>,
         name: &str,
         args: Value,
-    ) -> impl Future<Output = Result<Value, CoreError>> + Send + use<> {
+    ) -> impl Future<Output = Result<Value>> + Send + use<> {
         let request = Library::parse(name, args);
         let tex = matches!(
             request,

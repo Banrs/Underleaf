@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 
-use texlocal_latex::diff::{DiffLine, edit_to};
+use texlocal_latex::diff::DiffLine;
 
 use super::Pending;
 use super::actor::Actor;
-use super::edits::{DocumentEdits, ProjectEdits};
+use super::edits::ProjectEdits;
 use super::scans::texts;
 use crate::paths::{RelPath, within};
-use crate::projects::{History, Reason, Taken, Written};
+use crate::projects::{History, Reason, Taken};
 use crate::zipchanges::{self, Accepted, ZipChanges};
 use crate::{CoreError, lf, messages, settings};
 
@@ -58,12 +58,7 @@ impl Actor {
                             .ok()
                             .filter(|s| !s.contains('\0'))
                             .ok_or_else(|| CoreError::bad_request(messages::not_text(&path)))?;
-                        edits = edit_to(&open.text, &lf(text)).map(|edit| DocumentEdits {
-                            path,
-                            version: open.version,
-                            edits: vec![edit],
-                            agent: None,
-                        });
+                        edits = open.becoming(&lf(text));
                     }
                     _ => others.push((path, bytes)),
                 }
@@ -77,16 +72,7 @@ impl Actor {
             let changed = written
                 .into_iter()
                 .chain(trashed.into_iter().map(|(path, _)| path));
-            let written: Vec<Written> = changed.map(|file| Written { file, count: 0 }).collect();
-            if !written.is_empty() {
-                actor.reload_tree();
-            }
-            actor.wrote(&written, false);
-            Ok(ProjectEdits {
-                edits,
-                written,
-                snapshot,
-            })
+            Ok(actor.brought_in(changed.collect(), edits, snapshot, false))
         };
         self.then_on_actor(read, bring_in, reply);
     }

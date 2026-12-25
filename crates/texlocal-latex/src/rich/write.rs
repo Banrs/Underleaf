@@ -314,10 +314,7 @@ fn typed(code: &str) -> String {
     let lines = code.split('\n').map(|line| {
         let text = match line {
             "" => String::new(),
-            line => format!(
-                "\\texttt{{{}}}",
-                escaped(&line.replace([' ', '\t'], "\u{a0}"))
-            ),
+            line => typewriter(&line.replace([' ', '\t'], "\u{a0}")),
         };
         // TeX drops the spaces a line starts with after `\\`, and a line with nothing on it is underfull.
         let held = if line.is_empty() || line.starts_with([' ', '\t']) {
@@ -328,6 +325,19 @@ fn typed(code: &str) -> String {
         format!("{held}{text}")
     });
     format!("\\noindent{}", lines.collect::<Vec<_>>().join("\\\\\n"))
+}
+
+/// Code as typewriter text, with characters T1's fonts join when doubled kept apart: `--` as a dash, `<<` as a
+/// guillemet.
+fn typewriter(code: &str) -> String {
+    let mut text = String::new();
+    for c in escaped(code).chars() {
+        if "-<>,'`".contains(c) && text.ends_with(c) {
+            text.push_str("{}");
+        }
+        text.push(c);
+    }
+    format!("\\texttt{{{text}}}")
 }
 
 /// An item's paragraphs a blank line apart, a list inside it on the next line.
@@ -413,7 +423,7 @@ fn inline(inline: &Inline, w: &mut Writer) -> String {
         Inline::Underline(inner) => command("underline", inner),
         Inline::Superscript(inner) => command("textsuperscript", inner),
         Inline::Subscript(inner) => command("textsubscript", inner),
-        Inline::Code(code) => format!("\\texttt{{{}}}", escaped(code)),
+        Inline::Code(code) => typewriter(code),
         Inline::Link { url, inlines } => {
             w.uses.links = true;
             match inlines.as_slice() {

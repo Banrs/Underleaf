@@ -8,6 +8,7 @@ use super::{
     NAME, SnippetField, SourceDocument, TextEdit, TextRange, ascii, clamp, escaped, is, letter,
     span, splice,
 };
+use crate::utf16;
 
 #[derive(Default, Serialize, JsonSchema)]
 pub(crate) struct Tabbing {
@@ -105,7 +106,7 @@ impl Snippet {
             return vec![];
         };
         let end = typed.end().min(units.len());
-        let text = String::from_utf16_lossy(&units[typed.start.min(end)..end]);
+        let text = utf16::lossy(&units[typed.start.min(end)..end]);
         self.fields
             .iter()
             .rev()

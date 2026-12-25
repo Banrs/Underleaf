@@ -200,7 +200,10 @@ extension SourceEditor {
             let table = document.insertTable(rows: rows, columns: columns, at: selection, booktabs: booktabs)
             guard textView.apply(table, named: Self.insertion(titled: String(localized: "Table"))) else { return false }
         case .figure(let url):
-            guard let figure = textView.fileDrop(url) else { return false }
+            guard let figure = textView.fileDrop(url) else {
+                NSSound.beep()
+                return false
+            }
             Task.immediate { await textView.insertFigure(figure) }
         case .cite(let key):
             guard textView.insert(document.cite(key, replacing: selection), named: String(localized: "Insert Citation")) else { return false }

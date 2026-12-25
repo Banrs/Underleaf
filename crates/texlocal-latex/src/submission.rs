@@ -13,7 +13,7 @@ use crate::message::Message;
 use crate::messages;
 use crate::project::INPUT_DEPTH;
 use crate::syntax::headings::LEVELS;
-use crate::syntax::scan::{Group, Scanner, Visit, braced, environment_name, tex_space};
+use crate::syntax::scan::{Group, Scanner, Visit, blank_line, braced, environment_name, tex_space};
 use crate::syntax::{Text, command_name_ends, is};
 use crate::utf16;
 
@@ -21,6 +21,10 @@ use crate::utf16;
 const GRAPHICS: &[&str] = &[
     "", ".pdf", ".png", ".jpg", ".mps", ".jpeg", ".jbig2", ".jb2", ".eps",
 ];
+
+/// The commands that say where the authors are or how to reach them.
+const AFFILIATED: &str = "affiliation affil address email institute institution orcid ead authorsaffiliations \
+    authornote";
 
 static ACKNOWLEDGEMENTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(acknowledge?ments?|acks?)\s*$").unwrap());
@@ -44,7 +48,8 @@ pub struct Flattened {
 /// The main file with each `\input`, `\include` and `\subfile` replaced by the text of the file it names, found as
 /// the build finds it, and so on in what they read in. An `\include` keeps its page breaks as a `\clearpage` on each
 /// side, and one that the main file's `\includeonly` leaves out is a `\clearpage` alone; an `\includeonly` that isn't
-/// a list of plain names is ignored. A `\subfile` brings in the body of its document, without its preamble.
+/// a list of plain names is ignored. A `\subfile` brings in the body of its document, without its preamble. A file
+/// read in ends at its `\endinput`, which here would end the whole document.
 ///
 /// What the `import` package's commands bring in is read in by that package's rules. A graphic or a package that an
 /// imported file names from a folder it is read from is then named from the project's folder, as `found` gives a
@@ -55,27 +60,28 @@ pub fn flattened(
     read: impl Fn(&str) -> Option<String>,
     found: impl Fn(&str) -> Option<String>,
 ) -> Flattened {
+    let source = read(main).unwrap_or_default();
     let mut flattening = Flattening {
         read,
         found,
-        files: vec![main.to_owned()],
-        left: Vec::new(),
+        done: Flattened {
+            text: String::new(),
+            files: vec![main.to_owned()],
+            left: Vec::new(),
+        },
         only: None,
     };
-    let source = (flattening.read)(main).unwrap_or_default();
     let text = flattening.expand(&source, false, &mut vec![main.to_owned()], &[]);
     Flattened {
         text,
-        files: flattening.files,
-        left: flattening.left,
+        ..flattening.done
     }
 }
 
 struct Flattening<R, F> {
     read: R,
     found: F,
-    files: Vec<String>,
-    left: Vec<String>,
+    done: Flattened,
     only: Option<Vec<String>>,
 }
 
@@ -96,12 +102,16 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
             named: Vec::new(),
             only: None,
             body: None,
+            end: None,
         };
         Scanner::whole(&text.units, &mut found);
         if reading.len() == 1 {
             self.only = found.only;
         }
-        let span = found.body.filter(|_| body).unwrap_or(0..text.units.len());
+        let mut span = found.body.filter(|_| body).unwrap_or(0..text.units.len());
+        if let Some(end) = found.end.filter(|_| reading.len() > 1) {
+            span.end = span.end.min(end);
+        }
         let mut changes = Vec::new();
         for (command, input, range) in found.inputs {
             if span.contains(&range.start)
@@ -116,21 +126,11 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
         }
         let named = found.named.into_iter();
         for (at, graphic) in named.filter(|(at, _)| span.contains(&at.start)) {
-            let name = utf16::lossy(&text.units[at.clone()]);
+            let name = text.string(at.clone());
             changes.extend(self.moved(&name, graphic, within).map(|path| (at, path)));
         }
         changes.sort_by_key(|(range, _)| range.start);
-        let (mut expanded, mut at) = (String::new(), span.start);
-        for (range, with) in changes {
-            if range.start < at || range.end > span.end {
-                continue;
-            }
-            expanded.push_str(&utf16::lossy(&text.units[at..range.start]));
-            expanded.push_str(&with);
-            at = range.end;
-        }
-        expanded.push_str(&utf16::lossy(&text.units[at..span.end]));
-        expanded
+        text.changed(span, changes)
     }
 
     /// The text an input command is replaced by, or none to leave it as it is.
@@ -158,11 +158,11 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
             .resolve(within, read)
             .filter(|((rel, _), _)| reading.len() < INPUT_DEPTH && !reading.contains(rel))
         else {
-            self.left.push(name);
+            self.done.left.push(name);
             return None;
         };
-        if !self.files.contains(&rel) {
-            self.files.push(rel.clone());
+        if !self.done.files.contains(&rel) {
+            self.done.files.push(rel.clone());
         }
         reading.push(rel);
         let expanded = self.expand(&source, command == "subfile", reading, &folders);
@@ -215,6 +215,8 @@ struct Inputs<'a> {
     named: Vec<(Range<usize>, bool)>,
     only: Option<Vec<String>>,
     body: Option<Range<usize>>,
+    // Where an `\endinput` with nothing after it on its line is.
+    end: Option<usize>,
 }
 
 impl Visit for Inputs<'_> {
@@ -242,6 +244,15 @@ impl Visit for Inputs<'_> {
                 let names = listed(units, name_end, !graphic).into_iter();
                 self.named.extend(names.map(|at| (at, graphic)));
             }
+            "endinput" => {
+                let rest = &units[name_end..self.text.around(name_end).end];
+                let next = rest.iter().find(|&&u| !tex_space(u));
+                if next.is_none_or(|&u| is(u, '%')) {
+                    self.end.get_or_insert(start);
+                }
+            }
+            // It was in a condition, which TeX may pass over.
+            "fi" => self.end = None,
             "includeonly" => {
                 let names = listed(units, name_end, true).into_iter();
                 let names: Vec<String> = names.map(|at| utf16::lossy(&units[at])).collect();
@@ -254,27 +265,58 @@ impl Visit for Inputs<'_> {
 
 /// The text without its comments, as the scanner finds them: not `\%`, nor in verbatim. A line that is only a comment
 /// goes whole. A comment after text leaves its `%`, which keeps TeX from reading the line's end as a space, unless a
-/// space or a command's name comes before it, after which TeX reads no space there anyway.
+/// space or a command's name comes before it, after which TeX reads no space there anyway. A `comment` environment
+/// goes too, with what follows it on its last line, unless the text defines its own.
 pub fn without_comments(source: &str) -> String {
     let text = Text::new(source);
-    let units = &text.units;
-    let (mut kept, mut at) = (String::new(), 0);
-    for comment in crate::syntax::comments::starts(units) {
-        let line = text.around(comment);
-        let before = &units[line.start..comment];
-        let code = before.len() - before.iter().rev().take_while(|&&u| tex_space(u)).count();
-        let (cut, resume) = if code == 0 {
-            (line.start, line.next)
-        } else if code < before.len() || command_name_ends(&before[..code]) {
-            (line.start + code, line.end)
-        } else {
-            (comment + 1, line.end)
-        };
-        kept.push_str(&utf16::lossy(&units[at..cut]));
-        at = resume;
+    let mut comments = Comments {
+        text: &text,
+        cuts: Vec::new(),
+        own: false,
+    };
+    Scanner::whole(&text.units, &mut comments);
+    // A comment can follow a `comment` environment on its last line, which is cut with it.
+    let cuts = comments.cuts.into_iter().map(|cut| (cut, String::new()));
+    text.changed(0..text.units.len(), cuts)
+}
+
+struct Comments<'a> {
+    text: &'a Text,
+    cuts: Vec<Range<usize>>,
+    // Whether the text defines a `comment` environment.
+    own: bool,
+}
+
+impl Visit for Comments<'_> {
+    fn command(&mut self, name: &str, _: usize, name_end: usize) {
+        let named = || braced(&self.text.units, name_end).0;
+        self.own |= name.ends_with("nvironment") && named().is_some_and(|(of, _)| of == "comment");
     }
-    kept.push_str(&utf16::lossy(&units[at..]));
-    kept
+
+    fn comment(&mut self, from: usize, _: usize) {
+        let line = self.text.around(from);
+        let before = &self.text.units[line.start..from];
+        let code = before.len() - before.iter().rev().take_while(|&&u| tex_space(u)).count();
+        self.cuts.push(if code == 0 {
+            line.start..line.next
+        } else if code < before.len() || command_name_ends(&before[..code]) {
+            line.start + code..line.end
+        } else {
+            from + 1..line.end
+        });
+    }
+
+    fn literal(&mut self, open: usize, close: Range<usize>) {
+        let units = &self.text.units;
+        let named = environment_name(units, open + r"\begin".len());
+        if !self.own && named.is_some_and(|(name, _)| utf16::lossy(name) == "comment") {
+            let (first, last) = (self.text.around(open), self.text.around(close.start));
+            self.cuts.push(match blank_line(&units[first.start..open]) {
+                true => first.start..last.next,
+                false => open..last.end,
+            });
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -362,12 +404,13 @@ impl Visit for Giveaways<'_> {
         };
         let given = || argument().is_some_and(|text| !text.is_empty());
         let message = match name {
-            "author" => argument()
+            "author" | "authorsnames" | "authorrunning" => argument()
                 .filter(|author| !author.is_empty() && !ANONYMOUS.is_match(author))
                 .map(|_| messages::authors_named()),
             "thanks" => given().then(messages::thanks_note),
-            "affiliation" | "affil" | "address" | "email" | "institute" | "institution"
-            | "orcid" => given().then(|| messages::where_authors_are(name)),
+            _ if AFFILIATED.split(' ').any(|command| command == name) => {
+                given().then(|| messages::where_authors_are(name))
+            }
             "acknowledgments" | "acknowledgements" => Some(messages::acknowledgements()),
             "begin" => environment_name(units, name_end)
                 .filter(|(environment, _)| ACKNOWLEDGEMENTS.is_match(&utf16::lossy(environment)))
@@ -385,8 +428,9 @@ impl Visit for Giveaways<'_> {
 }
 
 /// The project's files a document uses, each once, as `found` gives a path that is one: the classes, packages and
-/// bibliography styles it loads that are files of the project, its bibliographies, and the graphics it shows, looked
-/// for in the project's folder, then where `\graphicspath` says, with the extensions pdfLaTeX tries.
+/// bibliography styles it loads that are files of the project, its bibliographies, the files it sets as code, and the
+/// graphics it shows, looked for in the project's folder, then where `\graphicspath` says, with the extensions
+/// pdfLaTeX tries.
 pub fn used_files(source: &str, found: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let text = Text::new(source);
     let mut uses = Uses {
@@ -430,7 +474,8 @@ impl Visit for Uses<'_> {
                 self.folders.clear();
                 false
             }
-            "includegraphics" | "addbibresource" | "bibliographystyle" | "documentclass" => false,
+            "includegraphics" | "includepdf" | "addbibresource" | "bibliographystyle"
+            | "documentclass" | "lstinputlisting" | "verbatiminput" | "VerbatimInput" => false,
             _ => return,
         };
         let units = &self.text.units;
@@ -438,7 +483,7 @@ impl Visit for Uses<'_> {
         let names = names.map(|at| utf16::lossy(&units[at]));
         for name in names.filter(|name| !name.contains(['\\', '#'])) {
             let named = match command {
-                "includegraphics" => {
+                "includegraphics" | "includepdf" => {
                     let folders = [""]
                         .into_iter()
                         .chain(self.folders.iter().map(String::as_str));
@@ -453,10 +498,10 @@ impl Visit for Uses<'_> {
                     continue;
                 }
                 "bibliography" => (self.found)(&bibliography(name)),
-                "addbibresource" => (self.found)(&name),
                 "bibliographystyle" => (self.found)(&format!("{name}.bst")),
                 "documentclass" => (self.found)(&format!("{name}.cls")),
-                _ => (self.found)(&format!("{name}.sty")),
+                "usepackage" | "RequirePackage" => (self.found)(&format!("{name}.sty")),
+                _ => (self.found)(&name),
             };
             self.named.extend(named);
         }

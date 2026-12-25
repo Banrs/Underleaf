@@ -1,12 +1,11 @@
 use std::fs;
-use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
-use texlocal_latex::diff::{DiffLine, compare, edit_to};
+use texlocal_latex::diff::{DiffLine, compare};
 
 use super::actor::{Actor, Core, Timer};
 use super::edits::{DocumentEdits, ProjectEdits};
@@ -15,10 +14,9 @@ use crate::changes::{self, ChangesMade};
 use crate::messages;
 use crate::paths::{Project, RelPath};
 use crate::projects::{self, History, Reason, Snapshot, Taken, Written};
-use crate::{CoreError, lf, lossy_string};
+use crate::{CoreError, Result, file_text, if_there};
 
-pub(super) type Then<T> =
-    Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T, CoreError> + Send>;
+pub(super) type Then<T> = Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T> + Send>;
 
 impl Core {
     pub(super) fn off_thread<T: 'static>(
@@ -91,7 +89,7 @@ impl Core {
 impl Actor {
     fn beside<T: Serialize + 'static>(
         &self,
-        job: impl FnOnce(&History) -> Result<T, CoreError> + Send + 'static,
+        job: impl FnOnce(&History) -> Result<T> + Send + 'static,
         reply: Pending<T>,
     ) {
         self.core.off_thread(job, |done| {
@@ -114,7 +112,7 @@ impl Actor {
         let project = self.core.project.clone();
         let save = move |history: &History| {
             history.take(&project, Taken::Named(name))?;
-            Ok(history.list()?.into_iter().next())
+            history.newest()
         };
         self.then_on_actor(save, |_, saved| Ok(saved), reply);
     }
@@ -136,19 +134,13 @@ impl Actor {
         let edited = self.docs.get(&path).map(|doc| doc.doc.snapshot().0);
         let abs = self.core.project.root.join(&path);
         let compared = move |history: &History| {
-            let text = |bytes| lf(lossy_string(bytes));
             let old = history.files(&id, |p| p == path)?.pop();
             let new = match edited {
                 Some(text) => text,
-                None => match fs::read(abs) {
-                    Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
-                    read => text(read?),
-                },
+                None => file_text(if_there(fs::read(abs))?.unwrap_or_default()),
             };
-            Ok(compare(
-                &old.map_or(String::new(), |(_, bytes)| text(bytes)),
-                &new,
-            ))
+            let old = old.map(|(_, bytes)| file_text(bytes));
+            Ok(compare(&old.unwrap_or_default(), &new))
         };
         self.beside(compared, reply);
     }
@@ -180,8 +172,8 @@ impl Actor {
 
     pub(super) fn then_on_actor<U: Send + 'static, T: Serialize + 'static>(
         &mut self,
-        job: impl FnOnce(&History) -> Result<U, CoreError> + Send + 'static,
-        then: impl FnOnce(&mut Self, U) -> Result<T, CoreError> + Send + 'static,
+        job: impl FnOnce(&History) -> Result<U> + Send + 'static,
+        then: impl FnOnce(&mut Self, U) -> Result<T> + Send + 'static,
         reply: Pending<T>,
     ) {
         if self.snapshots > 0 {
@@ -217,7 +209,7 @@ impl Actor {
     pub fn before<T: Serialize + 'static>(
         &mut self,
         reason: Option<Reason>,
-        then: Result<Then<T>, CoreError>,
+        then: Result<Then<T>>,
         reply: Pending<T>,
     ) {
         let then = match then {
@@ -267,34 +259,34 @@ impl Actor {
             let (mut edits, mut others) = (None, Vec::new());
             for (path, bytes) in files {
                 match &open {
-                    Some(open) if open.path == path => {
-                        edits = edit_to(&open.text, &lf(lossy_string(bytes))).map(|edit| {
-                            DocumentEdits {
-                                path,
-                                version: open.version,
-                                edits: vec![edit],
-                                agent: None,
-                            }
-                        });
-                    }
+                    Some(open) if open.path == path => edits = open.becoming(&file_text(bytes)),
                     _ => others.push((path, bytes)),
                 }
             }
             let written = projects::put_back(&actor.core.project, others)?;
-            if !written.is_empty() {
-                actor.reload_tree();
-            }
-            let written: Vec<Written> = written
-                .into_iter()
-                .map(|file| Written { file, count: 0 })
-                .collect();
-            actor.wrote(&written, agent);
-            Ok(ProjectEdits {
-                edits,
-                written,
-                snapshot,
-            })
+            Ok(actor.brought_in(written, edits, snapshot, agent))
         };
         self.then_on_actor(restore, put_back, reply);
+    }
+
+    /// Notes files written or trashed whole, some perhaps new to the tree, and answers with them and the shown
+    /// document's edits.
+    pub(super) fn brought_in(
+        &mut self,
+        files: Vec<String>,
+        edits: Option<DocumentEdits>,
+        snapshot: Option<String>,
+        agent: bool,
+    ) -> ProjectEdits {
+        if !files.is_empty() {
+            self.reload_tree();
+        }
+        let written: Vec<_> = files.into_iter().map(Written::whole).collect();
+        self.wrote(&written, agent);
+        ProjectEdits {
+            edits,
+            written,
+            snapshot,
+        }
     }
 }

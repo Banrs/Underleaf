@@ -1,23 +1,22 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{LazyLock, mpsc};
+use std::{fs, iter};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::files::{Planned, inside, write_all};
-use super::tree::{shown, walk};
+use super::files::{Planned, inside, remove_links, write_all};
+use super::tree::{listed, shown, walk};
 use super::{MAX_FILES, read_capped, skip_unreadable};
 use crate::atomic::{self, Flush};
-use crate::error::CoreError;
-use crate::messages;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, safe_write_path, within};
 use crate::stamp::Kept;
+use crate::{if_there, messages};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -25,8 +24,7 @@ const DAY: i64 = 24 * HOUR;
 pub(crate) const MAX_KEPT: u64 = 20 << 20;
 
 fn now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_millis() as i64)
+    crate::agents::now() as i64
 }
 
 pub(crate) enum Taken {
@@ -80,10 +78,10 @@ pub enum Reason {
 impl Reason {
     /// Its title, as the schema gives it and History shows it.
     fn title(&self) -> Option<String> {
-        let value = serde_json::to_value(self).ok()?;
-        let schema = schemars::schema_for!(Reason);
-        let titled = (schema.get("oneOf")?.as_array()?.iter()).find(|one| one["const"] == value)?;
-        titled["title"].as_str().map(str::to_owned)
+        static TITLED: LazyLock<Value> = LazyLock::new(|| json!(schemars::schema_for!(Reason)));
+        let titled = TITLED["oneOf"].as_array()?.iter();
+        let mut titled = titled.filter(|one| one["const"] == json!(self));
+        titled.next()?["title"].as_str().map(str::to_owned)
     }
 }
 
@@ -91,7 +89,7 @@ impl Reason {
 struct Version {
     name: Option<String>,
     reason: Option<Reason>,
-    files: BTreeMap<String, String>,
+    files: Files,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -123,6 +121,8 @@ pub(crate) struct History {
     dir: PathBuf,
     // Whether changes from outside TeXLocal have begun and not yet settled into a version.
     outside: Cell<bool>,
+    // Whether versions were added since the last prune.
+    added: Cell<bool>,
 }
 
 /// Holds two of the largest projects, as one snapshot past capacity would hash every file again.
@@ -138,7 +138,13 @@ impl History {
             .name("texlocal-history".into())
             .spawn(move || {
                 for job in jobs {
-                    let _ = catch_unwind(AssertUnwindSafe(|| job(&history)));
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        job(&history);
+                        // Pruning reads every version, so it follows the answer that may wait on the job.
+                        if history.added.take() {
+                            history.prune(now());
+                        }
+                    }));
                 }
             })
             .expect("the history's thread starts");
@@ -146,9 +152,11 @@ impl History {
     }
 
     fn at(dir: PathBuf) -> Self {
+        let _ = remove_links(&dir);
         Self {
             dir,
             outside: Cell::new(false),
+            added: Cell::new(false),
         }
     }
 
@@ -160,7 +168,7 @@ impl History {
         self.dir.join("snapshots").join(format!("{id}.json"))
     }
 
-    fn ids(&self) -> Result<Vec<i64>, CoreError> {
+    fn ids(&self) -> Result<Vec<i64>> {
         let Some(read) = skip_unreadable(fs::read_dir(self.dir.join("snapshots")))? else {
             return Ok(Vec::new());
         };
@@ -174,25 +182,24 @@ impl History {
         Ok(ids)
     }
 
-    fn read(&self, id: i64) -> Result<Version, CoreError> {
+    fn read(&self, id: i64) -> Result<Version> {
         let gone = || CoreError::not_found(messages::version_gone());
         let bytes = skip_unreadable(fs::read(self.record(id)))?.ok_or_else(gone)?;
-        serde_json::from_slice(&bytes).map_err(|err| CoreError::internal(messages::unexpected(err)))
+        serde_json::from_slice(&bytes).map_err(CoreError::unexpected)
     }
 
-    fn write(&self, id: i64, snapshot: &Version) -> Result<(), CoreError> {
+    fn write(&self, id: i64, snapshot: &Version) -> Result<()> {
         let record = self.record(id);
         fs::create_dir_all(record.parent().expect("in the snapshots folder"))?;
-        let bytes = serde_json::to_vec(snapshot);
-        let bytes = bytes.map_err(|err| CoreError::internal(messages::unexpected(err)))?;
+        let bytes = serde_json::to_vec(snapshot).map_err(CoreError::unexpected)?;
         atomic::write(&record, &bytes, Flush::Full)?;
         Ok(())
     }
 
     /// The project's files, or only those at or under the paths in `scope`.
-    fn files_now(&self, project: &Project, scope: Option<&[String]>) -> Result<Files, CoreError> {
+    fn files_now(&self, project: &Project, scope: Option<&[String]>) -> Result<Files> {
         let objects = self.objects();
-        let mut files = BTreeMap::new();
+        let mut files = Files::new();
         let near = |rel: &str| {
             scope.is_none_or(|paths| paths.iter().any(|p| within(rel, p) || within(p, rel)))
         };
@@ -213,64 +220,56 @@ impl History {
         Ok(files)
     }
 
-    pub fn take(&self, project: &Project, taken: Taken) -> Result<Option<i64>, CoreError> {
-        let now = now();
-        let ids = self.ids()?;
-        let latest = ids.iter().find_map(|&id| Some((id, self.read(id).ok()?)));
-        let recent = |(id, _): &(i64, Version)| (0..=10 * MINUTE).contains(&(now - id));
+    /// The latest version that can be read.
+    fn latest(&self) -> Result<Option<(i64, Version)>> {
+        let mut ids = self.ids()?.into_iter();
+        Ok(ids.find_map(|id| Some((id, self.read(id).ok()?))))
+    }
+
+    fn add(&self, version: &Version) -> Result<i64> {
+        let id = (self.ids()?.first()).map_or(now(), |id| now().max(id + 1));
+        self.write(id, version)?;
+        self.added.set(true);
+        Ok(id)
+    }
+
+    pub fn take(&self, project: &Project, taken: Taken) -> Result<Option<i64>> {
+        let latest = self.latest()?;
+        let recent = |(id, _): &(i64, Version)| (0..=10 * MINUTE).contains(&(now() - id));
         if matches!(taken, Taken::Auto) && latest.as_ref().is_some_and(recent) {
             return Ok(None);
         }
         let files = self.files_now(project, None)?;
-        let next = ids.first().map_or(now, |id| now.max(id + 1));
         let unchanged = latest.filter(|(_, last)| last.files == files);
-        let (id, snapshot) = match (taken, unchanged) {
+        let (name, reason) = match (taken, unchanged) {
             (Taken::Auto, Some(_)) => return Ok(None),
-            (Taken::Named(name), Some((id, last))) if last.name.is_none() => (
-                id,
-                Version {
-                    name: Some(name),
-                    ..last
-                },
-            ),
-            (taken, _) => {
-                let (name, reason) = match taken {
-                    Taken::Auto => (None, None),
-                    Taken::Before(reason) => (None, Some(reason)),
-                    Taken::Named(name) => (Some(name), None),
-                };
-                let snapshot = Version {
-                    name,
-                    reason,
-                    files,
-                };
-                (next, snapshot)
+            (Taken::Named(name), Some((id, last))) if last.name.is_none() => {
+                let name = Some(name);
+                self.write(id, &Version { name, ..last })?;
+                return Ok(Some(id));
             }
+            (Taken::Auto, None) => (None, None),
+            (Taken::Before(reason), _) => (None, Some(reason)),
+            (Taken::Named(name), _) => (Some(name), None),
         };
-        self.write(id, &snapshot)?;
-        self.prune(now);
-        Ok(Some(id))
+        let version = Version {
+            name,
+            reason,
+            files,
+        };
+        self.add(&version).map(Some)
     }
 
     /// Keeps `files` as a version, unless the latest version holds them already.
-    fn keep(&self, files: Files, reason: Reason) -> Result<(), CoreError> {
-        let ids = self.ids()?;
-        if ids
-            .iter()
-            .find_map(|&id| self.read(id).ok())
-            .is_some_and(|latest| latest.files == files)
-        {
-            return Ok(());
-        }
-        let id = ids.first().map_or(now(), |id| now().max(id + 1));
-        self.write(
-            id,
-            &Version {
+    fn keep(&self, files: Files, reason: Reason) -> Result<()> {
+        if (self.latest()?).is_none_or(|(_, latest)| latest.files != files) {
+            self.add(&Version {
                 name: None,
                 reason: Some(reason),
                 files,
-            },
-        )
+            })?;
+        }
+        Ok(())
     }
 
     // The working record: the project's files as TeXLocal last wrote or read them. It isn't listed; its objects are
@@ -285,47 +284,52 @@ impl History {
         serde_json::from_slice(&bytes).ok()
     }
 
-    fn set_working(&self, files: &Files) -> Result<(), CoreError> {
+    fn set_working(&self, files: &Files) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
-        let bytes = serde_json::to_vec(files);
-        let bytes = bytes.map_err(|err| CoreError::internal(messages::unexpected(err)))?;
+        let bytes = serde_json::to_vec(files).map_err(CoreError::unexpected)?;
         // Losing it costs at most a version of a change that wasn't from outside.
         atomic::write(&self.working_path(), &bytes, Flush::Ordered)?;
         Ok(())
     }
 
-    /// The record with the files in `scope` as they are now, and whether they differ from it.
+    /// The record, if there is one, and what it becomes with the files in `scope` as they are now.
     fn updated(
         &self,
         project: &Project,
         scope: Option<&[String]>,
-    ) -> Result<(Files, Files, bool), CoreError> {
-        let now = self.files_now(project, scope)?;
-        let Some(working) = self.working() else {
-            return Ok((now.clone(), now, false));
-        };
-        let mut updated = working.clone();
-        if let Some(paths) = scope {
-            updated.retain(|rel, _| !paths.iter().any(|p| within(rel, p)));
-            updated.extend(now);
-        } else {
-            updated = now;
+    ) -> Result<(Option<Files>, Files)> {
+        let working = self.working();
+        // A first record is of every file, or the rest would later look like changes from outside.
+        let scope = scope.filter(|_| working.is_some());
+        let mut updated = self.files_now(project, scope)?;
+        if let (Some(working), Some(paths)) = (&working, scope) {
+            let others = working.iter();
+            let others = others.filter(|(rel, _)| !paths.iter().any(|p| within(rel, p)));
+            updated.extend(others.map(|(rel, hash)| (rel.clone(), hash.clone())));
         }
-        let changed = updated != working;
-        Ok((working, updated, changed))
+        Ok((working, updated))
     }
 
     /// Notes what TeXLocal itself wrote, at or under `paths`, so that it isn't taken for a change from outside.
-    pub fn note(&self, project: &Project, paths: &[String]) -> Result<(), CoreError> {
-        let (_, updated, _) = self.updated(project, Some(paths))?;
+    pub fn note(&self, project: &Project, paths: &[String]) -> Result<()> {
+        let (working, updated) = self.updated(project, Some(paths))?;
+        if working.as_ref() == Some(&updated) {
+            return Ok(());
+        }
         self.set_working(&updated)
     }
 
     /// Looks for changes from outside TeXLocal at or under `scope`, or anywhere. The first of a burst keeps the files
     /// as they were before it as a version. Says whether anything changed.
-    pub fn outside(&self, project: &Project, scope: Option<&[String]>) -> Result<bool, CoreError> {
-        let (working, updated, changed) = self.updated(project, scope)?;
-        if changed && !self.outside.replace(true) {
+    pub fn outside(&self, project: &Project, scope: Option<&[String]>) -> Result<bool> {
+        let (working, updated) = self.updated(project, scope)?;
+        if working.as_ref() == Some(&updated) {
+            return Ok(false);
+        }
+        let changed = working.is_some();
+        if let Some(working) = working
+            && !self.outside.replace(true)
+        {
             self.keep(working, Reason::BeforeOutside)?;
         }
         self.set_working(&updated)?;
@@ -333,18 +337,17 @@ impl History {
     }
 
     /// Once changes from outside have been quiet a while, keeps the files as they are now as a version.
-    pub fn settled(&self, project: &Project) -> Result<(), CoreError> {
+    pub fn settled(&self, project: &Project) -> Result<()> {
         if self.outside.get() {
             self.outside(project, None)?;
             self.outside.set(false);
             self.keep(self.working().unwrap_or_default(), Reason::Outside)?;
-            self.prune(now());
         }
         Ok(())
     }
 
     /// On opening, keeps a version of what changed while the project was closed.
-    pub fn opened(&self, project: &Project) -> Result<(), CoreError> {
+    pub fn opened(&self, project: &Project) -> Result<()> {
         if self.outside(project, None)? {
             self.keep(self.working().unwrap_or_default(), Reason::WhileClosed)?;
         }
@@ -375,79 +378,86 @@ impl History {
             return;
         }
         used.extend(self.working().unwrap_or_default().into_values());
-        let Ok(objects) = fs::read_dir(self.objects()) else {
-            return;
-        };
-        for entry in objects.flatten() {
+        for entry in fs::read_dir(self.objects()).into_iter().flatten().flatten() {
             if !used.contains(entry.file_name().to_string_lossy().as_ref()) {
                 let _ = fs::remove_file(entry.path());
             }
         }
     }
 
-    pub fn list(&self) -> Result<Vec<Snapshot>, CoreError> {
-        let mut entries = Vec::new();
-        let mut before = BTreeMap::new();
-        for id in self.ids()?.into_iter().rev() {
-            let Ok(snapshot) = self.read(id) else {
-                continue;
-            };
-            entries.push(Snapshot {
+    /// The versions from the newest, each with what it changed since the one before it.
+    fn snapshots(&self) -> Result<impl Iterator<Item = Snapshot>> {
+        let versions = self.ids()?.into_iter();
+        let mut versions = versions.filter_map(|id| Some((id, self.read(id).ok()?)));
+        let mut next = versions.next();
+        Ok(iter::from_fn(move || {
+            let (id, version) = next.take()?;
+            next = versions.next();
+            let before = next.as_ref().map(|(_, before)| &before.files);
+            Some(Snapshot {
                 id: id.to_string(),
                 time: id,
-                name: snapshot.name,
-                reason_title: snapshot.reason.as_ref().and_then(Reason::title),
-                reason: snapshot.reason,
-                changed: changes(&before, &snapshot.files),
-            });
-            before = snapshot.files;
-        }
-        entries.reverse();
-        Ok(entries)
+                name: version.name,
+                reason_title: version.reason.as_ref().and_then(Reason::title),
+                reason: version.reason,
+                changed: changes(before.unwrap_or(&Files::new()), &version.files),
+            })
+        }))
     }
 
-    pub fn files(
-        &self,
-        id: &str,
-        chosen: impl Fn(&str) -> bool,
-    ) -> Result<Vec<(String, Vec<u8>)>, CoreError> {
+    pub fn list(&self) -> Result<Vec<Snapshot>> {
+        Ok(self.snapshots()?.collect())
+    }
+
+    pub fn newest(&self) -> Result<Option<Snapshot>> {
+        Ok(self.snapshots()?.next())
+    }
+
+    pub fn files(&self, id: &str, chosen: impl Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>> {
         let id = id
             .parse()
             .map_err(|_| CoreError::bad_request(messages::bad_version_id()));
         let snapshot = self.read(id?)?;
-        let files = snapshot.files.into_iter().filter(|(path, _)| chosen(path));
+        // A history can arrive with the project, so what it says is taken only as TeXLocal would have written it.
+        let ours = |path: &str| path.split('/').all(|name| !name.is_empty() && listed(name));
+        let files = snapshot.files.into_iter();
+        let files = files.filter(|(path, _)| ours(path) && chosen(path));
         let objects = self.objects();
-        files
-            .map(|(path, hash)| Ok((path, fs::read(objects.join(hash))?)))
-            .collect()
+        let read = |(path, hash): (String, String)| {
+            let bytes = read_capped(&objects.join(&hash), MAX_KEPT)?;
+            let bytes = bytes.filter(|bytes| crate::sha256(bytes) == hash);
+            let gone = || CoreError::not_found(messages::version_gone());
+            Ok((path, bytes.ok_or_else(gone)?))
+        };
+        files.map(read).collect()
     }
 }
 
 /// Keeps a new project's files as its first version, under a name.
-pub(crate) fn first_version(project: &Project, name: String) -> Result<(), CoreError> {
+pub(crate) fn first_version(project: &Project, name: String) -> Result<()> {
     let history = History::at(project.history.clone());
     history.take(project, Taken::Named(name)).map(drop)
 }
 
-fn changes(
-    before: &BTreeMap<String, String>,
-    after: &BTreeMap<String, String>,
-) -> Vec<ChangedFile> {
-    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-    let changed = paths.into_iter().filter_map(|path| {
-        let change = match (before.get(path), after.get(path)) {
-            (None, _) => ChangeKind::Added,
-            (_, None) => ChangeKind::Deleted,
-            (was, now) if was != now => ChangeKind::Changed,
-            _ => return None,
-        };
-        let path = path.clone();
-        Some(ChangedFile { path, change })
+fn changes(before: &Files, after: &Files) -> Vec<ChangedFile> {
+    let gone = before.keys().filter(|path| !after.contains_key(*path));
+    let now = after
+        .iter()
+        .filter_map(|(path, hash)| match before.get(path) {
+            None => Some((path, ChangeKind::Added)),
+            Some(was) => (was != hash).then_some((path, ChangeKind::Changed)),
+        });
+    let changed = gone.map(|path| (path, ChangeKind::Deleted)).chain(now);
+    let changed = changed.map(|(path, change)| ChangedFile {
+        path: path.clone(),
+        change,
     });
-    changed.collect()
+    let mut changed: Vec<_> = changed.collect();
+    changed.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    changed
 }
 
-fn store(objects: &Path, abs: &Path) -> Result<Option<String>, CoreError> {
+fn store(objects: &Path, abs: &Path) -> Result<Option<String>> {
     let Some(bytes) = read_capped(abs, MAX_KEPT)? else {
         return Ok(None);
     };
@@ -460,10 +470,7 @@ fn store(objects: &Path, abs: &Path) -> Result<Option<String>, CoreError> {
     Ok(Some(hash))
 }
 
-pub(crate) fn put_back(
-    project: &Project,
-    files: Vec<(String, Vec<u8>)>,
-) -> Result<Vec<String>, CoreError> {
+pub(crate) fn put_back(project: &Project, files: Vec<(String, Vec<u8>)>) -> Result<Vec<String>> {
     write_all(files, |(rel, bytes)| {
         let abs = safe_write_path(project, &rel)?;
         if !inside(&project.root, &abs)
@@ -471,17 +478,8 @@ pub(crate) fn put_back(
         {
             return Ok(None);
         }
-        let was = match fs::read(&abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            read => Some(read?),
-        };
-        let changed = was.as_ref() != Some(&bytes);
-        Ok(changed.then_some(Planned {
-            abs,
-            bytes,
-            was,
-            done: rel,
-        }))
+        let was = if_there(fs::read(&abs))?;
+        Ok(Planned::if_changed(abs, bytes, was, rel))
     })
 }
 
@@ -492,10 +490,8 @@ mod tests {
     #[test]
     fn a_reason_has_the_title_its_schema_gives() {
         assert_eq!(Reason::Agent.title().unwrap(), "Before an Agent’s Edits");
-        assert_eq!(
-            Reason::WhileClosed.title().unwrap(),
-            "Changed While TeXLocal Was Closed"
-        );
+        let closed = Reason::WhileClosed.title().unwrap();
+        assert_eq!(closed, "Changed While TeXLocal Was Closed");
     }
 
     #[test]
@@ -531,5 +527,58 @@ mod tests {
         let mut objects: Vec<_> = objects.map(|entry| entry.unwrap().file_name()).collect();
         objects.sort_unstable();
         assert_eq!(objects, ["day", "hour", "named", "recent"]);
+    }
+
+    fn project(dir: &Path) -> Project {
+        let files = ["main.tex", "ch.tex"].map(|file| (file, file));
+        crate::testing::project(&dir.join("P"), &files)
+    }
+
+    #[test]
+    fn a_history_that_came_with_links_keeps_to_its_folder_and_gives_only_what_it_would_have_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let theirs = elsewhere.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::create_dir(&project.history).unwrap();
+        for (name, target) in [("objects", &elsewhere), ("working.json", &theirs)] {
+            std::os::unix::fs::symlink(target, project.history.join(name)).unwrap();
+        }
+        let history = History::at(project.history.clone());
+        history.opened(&project).unwrap();
+        let taken = history.take(&project, Taken::Auto).unwrap().unwrap();
+        history.prune(now());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
+
+        let mut version = history.read(taken).unwrap();
+        let hash = version.files["main.tex"].clone();
+        for path in ["../up.tex", "/top.tex", ".hidden/a.tex"] {
+            version.files.insert(path.into(), hash.clone());
+        }
+        let theirs = theirs.to_string_lossy().into_owned();
+        version.files.insert("theirs.tex".into(), theirs);
+        history.write(taken, &version).unwrap();
+        let files = |chosen: &str| history.files(&taken.to_string(), |path| chosen.contains(path));
+        let given = files("main.tex ../up.tex /top.tex .hidden/a.tex").unwrap();
+        assert_eq!(given, [("main.tex".to_owned(), b"main.tex".to_vec())]);
+        assert!(files("theirs.tex").is_err());
+    }
+
+    #[test]
+    fn a_write_noted_after_the_record_was_lost_leaves_the_other_files_unchanged_from_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let root = &project.root;
+        let history = History::at(project.history.clone());
+        assert!(!history.outside(&project, None).unwrap());
+        fs::remove_dir_all(&project.history).unwrap();
+        fs::write(root.join("main.tex"), "saved").unwrap();
+        history.note(&project, &["main.tex".into()]).unwrap();
+        assert!(!history.outside(&project, None).unwrap());
+        fs::write(root.join("ch.tex"), "from outside").unwrap();
+        assert!(history.outside(&project, Some(&["ch.tex".into()])).unwrap());
     }
 }

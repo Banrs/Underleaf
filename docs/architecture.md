@@ -188,11 +188,14 @@ line tools are installed, as until then it only offers to install them. Every ru
   when `commit.gpgSign` is set, and `update-ref` checks the branch hasn't moved. A pull and the commit that ends
   a merge act on the whole repository.
 - A project folder can arrive with someone else's `.git`, whose config and hooks name programs. Every run turns hooks
-  and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), guesses no identity, and
-  allows only https, ssh and local transports (`ext::` runs a command). A setting that names a program and can't be
-  turned off for good that way (a filter, merge or diff driver, a credential helper, a signing program,
-  `core.sshCommand`, `core.alternateRefsCommand`) is refused when the repository's own config sets it, naming it. So
-  is one that says which transports git may use, or sets a proxy or how a server's certificate is checked. The
+  and the file system monitor off (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), does nothing in a submodule,
+  whose own config it hasn't read, guesses no identity, and allows only https, ssh and local transports (`ext::` runs
+  a command). A setting that names a program and can't be turned off for good that way (a filter, merge or diff
+  driver, a credential helper, a signing program, a hook, `core.sshCommand`, `core.alternateRefsCommand`,
+  `gc.recentObjectsHook`) is refused when the repository's own config sets it, naming it. So is one that says which
+  transports git may use, sets a proxy or how a server's certificate is checked, or saves cookies to a file. A push
+  to a folder on this computer runs no hook of the repository there and is refused for the branch checked out in it
+  (`RECEIVE_HERE`), as git gives what receives it none of the run's settings. The
   person's global config and the system's are theirs, and used as they are. Pulls, pushes and clones name
   `git-upload-pack` and `git-receive-pack`, which a remote's config could replace; diffs are made by
   `texlocal_latex::diff::compare` from what `cat-file` reads, and no command that runs a diff driver is used. A URL
@@ -270,6 +273,7 @@ up, installing TinyTeX, Pandoc or a TeX package, and Git's clone, pull and push.
 - A library project is a folder under the data folder, with `.texlocal.json` (settings), `build/` and
   `.texlocal-history/` beside its sources. A folder opened where it is keeps its build and history in the
   state folder, and its settings too unless it already has a `.texlocal.json` (`projects/opened.rs`).
+- The build folder and the history hold no links: those there are removed before a build and when a project opens.
 - History's unlisted `working.json` holds the files as TeXLocal last wrote or read them, so a change from outside can
   be told from the session's own writes and kept as a version (`projects/history.rs`).
 - What only this machine should know (where you were, the shell-escape grant) is in the state folder.
@@ -291,7 +295,7 @@ are unchanged and the timestamp is not a whole second, with the least recently u
 | Cache | Holds | Bound |
 | --- | --- | --- |
 | A session's `projects::Files` | Each source file's `Facts` | Every file of the project; gone with the session |
-| A session's `synctex::Parsed` | Parsed SyncTeX trees: the build's and the live revision's, each kept apart | One of each, gone with the session. A tree is dropped once its build is cleaned, its Live Preview ends or its live revision is superseded, and a job that started before that doesn't keep what it reads after. A tree is large: 62 MB for the 400-page book |
+| A session's `synctex::Parsed` | Parsed SyncTeX trees: the build's and the live revision's, each kept apart | One of each, gone with the session. A tree is dropped once its build is cleaned, its Live Preview ends or its live revision is superseded, and a job that started before that doesn't keep what it reads after. A tree is large: 38 MB for the 400-page book |
 | `HASHES` in `projects/history.rs` | A file's content hash, so an unchanged file isn't hashed for each snapshot | The files of two of the largest projects |
 | `READ` in `tex.rs` | What the TeX distribution has installed, from its `ls-R` | Four |
 
@@ -324,7 +328,7 @@ cargo run --release -p texlocal-latex --example synctex_cost -- /tmp/book
 | Every file's facts read (opening the project) | 9 ms, and they keep 1.6 MB |
 | The project checked, and analysed for the outline | 0.15 ms each |
 | The whole book searched for a word | 3 ms |
-| SyncTeX parsed for the whole book | 50 ms, keeping 62 MB |
+| SyncTeX parsed for the whole book | 50 ms, keeping 38 MB |
 | A line looked up in it | 75 µs |
 | pdfLaTeX, one pass over the book | 1.55 s |
 
@@ -390,5 +394,4 @@ Found by the review of 12 Dec 2026 and not fixed:
 
 - An agent's `labels`, `citations` and `outline` answer from the last finished scan, so for 150 ms or more after its own edit they don't show it. A model's round trip is longer than that.
 - The MCP listener says only on its errors that it couldn't start: a state folder that is a link, or a socket path over the 104 bytes a Unix socket's takes, leaves agents unable to connect with nothing in Settings.
-- `git restore` and `git push` aren't told to stay out of submodules as status, pull and clone are. A repository that sets `submodule.recurse` or `push.recurseSubmodules` could run a submodule's own filter or ssh command; no test shows it.
 - Whether a client gives its model a tool's text or only its `structuredContent` wasn't checked for Codex. If only the latter, it never reads the paging hints and notes in `text.rs`.

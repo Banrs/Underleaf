@@ -10,18 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::process::{Child, Command};
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
+#[cfg_attr(target_os = "linux", path = "sys/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "sys/macos.rs")]
+mod system;
 
-#[cfg(target_os = "linux")]
-pub(crate) use linux::{
-    copy_xattrs, docx_from_doc, flush, git_runs, in_trash, pdf_text, put_back, rename_exclusive,
-    render_page, trash,
-};
-#[cfg(target_os = "macos")]
-pub(crate) use macos::{
+pub(crate) use system::{
     copy_xattrs, docx_from_doc, flush, git_runs, in_trash, pdf_text, put_back, rename_exclusive,
     render_page, trash,
 };

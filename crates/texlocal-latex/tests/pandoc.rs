@@ -167,10 +167,9 @@ fn a_main_file_is_written_for_pdflatex_while_its_fonts_have_every_character() {
     let (_, engine, _) = main_file(document);
     assert_eq!(engine, Engine::Pdflatex);
     let blocks = [Block::Paragraph(vec![Inline::Text(document.to_owned())])];
-    assert_eq!(
-        write::latex(&blocks, true),
-        "A\\,thin, a\\,narrow, an\\enspace{}en, an\\quad{}em, a\\hspace{0pt}zero, soft\\-hyphen."
-    );
+    let expected =
+        "A\\,thin, a\\,narrow, an\\enspace{}en, an\\quad{}em, a\\hspace{0pt}zero, soft\\-hyphen.";
+    assert_eq!(write::latex(&blocks, true), expected);
 }
 
 #[test]
@@ -181,23 +180,19 @@ fn a_main_file_with_characters_pdflatex_lacks_is_written_for_an_engine_that_take
     assert_eq!((engine, lacking), (Engine::Xelatex, vec![]));
 
     let (preamble, engine, lacking) = main_file("Ελληνικά, Привет and ✓");
-    assert_eq!(
-        preamble,
-        "\\usepackage{fontspec}\n\
+    let expected = "\\usepackage{fontspec}\n\
          % Latin Modern lacks some of this text's characters: name a font that has them.\n\
-         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}"
-    );
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}";
+    assert_eq!(preamble, expected);
     assert_eq!(engine, Engine::Xelatex);
     assert_eq!(lacking, [Script::Greek, Script::Cyrillic, Script::Other]);
 
     let (preamble, engine, lacking) = main_file("日本語の文章");
-    assert_eq!(
-        preamble,
-        "\\usepackage{fontspec}\n\
+    let expected = "\\usepackage{fontspec}\n\
          \\XeTeXlinebreaklocale \"ja\"\n\\XeTeXlinebreakskip = 0pt plus 1pt\n\
          % Latin Modern lacks this text's characters: name a font that has them.\n\
-         % \\setmainfont{}"
-    );
+         % \\setmainfont{}";
+    assert_eq!(preamble, expected);
     assert_eq!(
         (engine, lacking),
         (Engine::Xelatex, vec![Script::Han, Script::Kana])
@@ -207,16 +202,14 @@ fn a_main_file_with_characters_pdflatex_lacks_is_written_for_an_engine_that_take
 #[test]
 fn a_main_file_with_hebrew_or_arabic_letters_is_written_for_lualatex_with_babel_ordering_them() {
     let (preamble, engine, lacking) = main_file("שלום, مرحبا and 한국어");
-    assert_eq!(
-        preamble,
-        "\\usepackage{fontspec}\n\
+    let expected = "\\usepackage{fontspec}\n\
          \\usepackage[bidi=basic]{babel}\n\
          \\babelprovide[import, onchar=ids fonts]{hebrew}\n\
          \\babelprovide[import, onchar=ids fonts]{arabic}\n\
          \\babelprovide[import, onchar=ids fonts]{korean}\n\
          % Latin Modern lacks some of this text's characters: name a font that has them.\n\
-         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}"
-    );
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}";
+    assert_eq!(preamble, expected);
     assert_eq!(engine, Engine::Lualatex);
     assert_eq!(lacking, [Script::Hebrew, Script::Arabic, Script::Hangul]);
 }
@@ -237,6 +230,15 @@ fn a_merged_cells_text_is_in_its_first_cell_and_the_merge_is_counted() {
     let latex = write::latex(&document.blocks, true);
     assert_eq!(latex, expected.join("\n"));
     assert_eq!(left_out(&document), [("Merged table cells", 2)]);
+}
+
+#[test]
+fn an_empty_equation_as_word_leaves_one_is_left_out() {
+    let json = r#"{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[{"t":"Para","c":[
+        {"t":"Str","c":"A"},{"t":"Space"},{"t":"Math","c":[{"t":"InlineMath"},""]},{"t":"Space"},{"t":"Str","c":"b"},
+        {"t":"Math","c":[{"t":"DisplayMath"}," "]}]}]}"#;
+    let document = pandoc::read(json, |_| None).unwrap();
+    assert_eq!(write::latex(&document.blocks, true), "A b");
 }
 
 #[test]
@@ -267,10 +269,8 @@ fn what_the_model_has_no_place_for_is_counted_by_kind() {
 fn a_tree_from_before_pandoc_3_is_refused_naming_its_version_and_one_nested_without_end_unread() {
     let json = r#"{"pandoc-api-version":[1,22,2,1],"meta":{},"blocks":[]}"#;
     let refused = pandoc::read(json, |_| None).unwrap_err();
-    assert_eq!(
-        refused.text,
-        "Importing needs Pandoc 3.1.6 or later, and this Pandoc gave its document tree as version 1.22.2.1."
-    );
+    let expected = "Importing needs Pandoc 3.1.6 or later, and this Pandoc gave its document tree as version 1.22.2.1.";
+    assert_eq!(refused.text, expected);
     assert!(pandoc::read("[1,", |_| None).is_err());
     let nested = "{\"t\":\"Div\",\"c\":[[\"\",[],[]],[".repeat(100_000);
     assert!(pandoc::read(&nested, |_| None).is_err());

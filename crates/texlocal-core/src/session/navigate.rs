@@ -19,7 +19,7 @@ use super::scans::current_text;
 use super::watch::Tree;
 use super::{Document, Pending};
 use crate::synctex::{self, ForwardLoc, InverseLoc, PageArea, PageClick, PageSpan};
-use crate::{CoreError, lossy_string, messages, paths, settings};
+use crate::{CoreError, file_text, messages, paths, settings};
 
 const LISTED: usize = 50;
 
@@ -227,7 +227,7 @@ impl Actor {
             let lines = match doc {
                 Some(doc) => document_lines(&doc, typeset.as_deref(), line),
                 None => {
-                    let text = lossy_string(fs::read(paths::safe_path(&project.root, &file)?)?);
+                    let text = file_text(fs::read(paths::safe_path(&project.root, &file)?)?);
                     match typeset {
                         Some(typeset) => typeset_lines(&typeset, &text, line),
                         None => sync_lines(&text, line),
@@ -328,7 +328,7 @@ impl Actor {
             let text = match doc {
                 Some(doc) => Ok(doc.with(|source| source.line(line))),
                 None => paths::safe_path(&root, &file).and_then(|path| {
-                    let text = lossy_string(fs::read(path)?);
+                    let text = file_text(fs::read(path)?);
                     let index = line.checked_sub(1);
                     Ok(index.and_then(|n| text.lines().nth(n as usize).map(str::to_owned)))
                 }),

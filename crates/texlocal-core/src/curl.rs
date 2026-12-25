@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::error::CoreError;
+use crate::error::Result;
 use crate::packages::said;
-use crate::process::{self, Processes};
+use crate::process::Tools;
 
 pub(crate) const HTTPS: [&str; 4] = ["--proto", "=https", "--proto-redir", "=https"];
 /// Plain HTTP for a server on the loopback, never through a proxy or a redirect.
@@ -35,8 +35,8 @@ pub(crate) enum Unanswered {
 }
 
 /// curl, still to be told what to ask.
-pub(crate) fn curl(path_env: &str) -> Command {
-    let mut command = process::tool(Path::new("/usr/bin/curl"), path_env);
+pub(crate) fn curl(tools: &Tools) -> Command {
+    let mut command = tools.command("/usr/bin/curl");
     // `--disable` skips the person's ~/.curlrc, and must come first to do so.
     command.args(["--disable", "--silent", "--show-error"]);
     command.args(["--write-out", "%{http_code}"]);
@@ -45,16 +45,28 @@ pub(crate) fn curl(path_env: &str) -> Command {
 
 /// The status of the answer to what `curl` asks, whose body is written to `body`.
 pub(crate) async fn status(
-    processes: &Processes,
-    owner: Option<u64>,
+    tools: &Tools,
     mut curl: Command,
     body: &Path,
     timeout: Option<Duration>,
-) -> Result<Result<u16, Unanswered>, CoreError> {
+) -> Result<Result<u16, Unanswered>> {
     curl.arg("--output").arg(body);
-    let ran = process::run_apart(processes, owner, curl, timeout).await?;
+    let ran = tools.run_apart(curl, timeout).await?;
     let (status, errors) = (crate::lossy_string(ran.out), crate::lossy_string(ran.err));
     Ok(ended(ran.code, ran.timed_out, &status, &errors))
+}
+
+/// The status and body of the answer to what `curl` asks.
+pub(crate) async fn answer(
+    tools: &Tools,
+    curl: Command,
+    timeout: Option<Duration>,
+) -> Result<Result<(u16, Vec<u8>), Unanswered>> {
+    let body = tempfile::NamedTempFile::new()?;
+    Ok(match status(tools, curl, body.path(), timeout).await? {
+        Ok(status) => Ok((status, std::fs::read(body.path())?)),
+        Err(unanswered) => Err(unanswered),
+    })
 }
 
 fn ended(code: i32, timed_out: bool, status: &str, errors: &str) -> Result<u16, Unanswered> {

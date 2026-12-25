@@ -125,18 +125,14 @@ impl LogItem {
         let short = flat.strip_prefix("LaTeX Error: ").unwrap_or(&flat);
         let command = undefined_command(short);
         let (explain, fix) = explained(short, command.as_deref());
-        let topic = (kind == Severity::Warning && UNDEFINED_REFERENCE.is_match(short))
-            .then_some(Topic::UndefinedReference);
+        let undefined = kind == Severity::Warning && UNDEFINED_REFERENCE.is_match(short);
         Self {
-            kind,
-            file,
-            line,
             short: messages::tex(short),
-            message: messages::tex(text),
             command,
             explain,
             fix,
-            topic,
+            topic: undefined.then_some(Topic::UndefinedReference),
+            ..Self::new(kind, file, line, messages::tex(text))
         }
     }
 
@@ -234,21 +230,21 @@ fn explained(short: &str, command: Option<&str>) -> (Option<Message>, Option<Fix
 }
 
 static ERROR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(?:(?P<file>(?:[A-Za-z]:)?[^\s:!][^:]*):(?P<line>\d+):(?:\s+|$)|! )(?P<message>.*)$",
-    )
-    .unwrap()
+    Regex::new(r"^(?:(?P<file>[^\s:!][^:]*):(?P<line>\d+):(?:\s+|$)|! )(?P<message>.*)$").unwrap()
 });
 static L_NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^l\.(\d+)").unwrap());
 static LAST_CS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\\(?:[A-Za-z@]+|.))\s*$").unwrap());
 static WARNING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:LaTeX(?: Font| NFSS)?|Package \S+|Class \S+) Warning:\s*(?P<message>.*)$")
-        .unwrap()
+    Regex::new(r"^(?:LaTeX(?: \w+)?|Package \S+|Class \S+) Warning:\s*(?P<message>.*)$").unwrap()
 });
 static UNDEFINED_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Reference|Citation) `.*' on page \S+ undefined|^There were undefined (?:references|citations)")
         .unwrap()
+});
+/// What follows a `(`: a file's path, which can hold spaces before its extension, or else a word.
+static OPENED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:([^\s()]*/[^()]*?\.[A-Za-z]+)(?:[\s()]|$)|[^\s()]*)").unwrap()
 });
 static ON_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"on input line (\d+)").unwrap());
 static BAD_BOX_LINE: LazyLock<Regex> =
@@ -269,29 +265,22 @@ static RUNSYSTEM_REFUSED: LazyLock<Regex> =
 fn error_start(line: &str) -> Option<Captures<'_>> {
     ERROR
         .captures(line)
-        .filter(|m| m.name("file").is_none_or(|f| is_path(f.as_str())))
+        .filter(|m| (m.name("file")).is_none_or(|f| is_path(f.as_str())))
+}
+
+/// Whether an error names a chunk of Lua, as `[\directlua]`, where others name a file.
+fn is_lua(name: &str) -> bool {
+    name.starts_with("[\\")
 }
 
 fn is_path(text: &str) -> bool {
-    text.contains(['/', '\\']) || (text.contains('.') && !text.contains(char::is_whitespace))
+    text.contains('/')
+        || is_lua(text)
+        || (text.contains('.') && !text.contains(char::is_whitespace))
 }
 
 fn project_path(path: &str) -> Option<String> {
-    let absolute = match path.as_bytes() {
-        [b'/' | b'\\', ..] => true,
-        [drive, b':', b'/' | b'\\', ..] => drive.is_ascii_alphabetic(),
-        _ => false,
-    };
-    (!absolute).then(|| path.strip_prefix("./").unwrap_or(path).to_string())
-}
-
-fn opens_file(token: &str) -> bool {
-    token.contains('/')
-        || match token.as_bytes() {
-            [drive, b':', b'\\', ..] => drive.is_ascii_alphabetic(),
-            [b'\\', b'\\', ..] => token[2..].contains('\\'),
-            _ => false,
-        }
+    (!path.starts_with('/')).then(|| path.strip_prefix("./").unwrap_or(path).to_owned())
 }
 
 fn named_file(token: &str) -> bool {
@@ -311,10 +300,10 @@ fn track<'a>(open: &mut Vec<Option<&'a str>>, line: &'a str, opens: &dyn Fn(&str
         }
         let (token, after) = match rest.strip_prefix('"') {
             Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
-            None => rest.split_at(
-                rest.find(|c: char| c.is_whitespace() || c == '(' || c == ')')
-                    .unwrap_or(rest.len()),
-            ),
+            None => {
+                let name = OPENED.captures(rest).expect("any text matches");
+                rest.split_at(name.get(1).map_or(name[0].len(), |path| path.len()))
+            }
         };
         open.push(opens(token).then_some(token));
         rest = after;
@@ -339,7 +328,7 @@ fn locate(
     if let Some(rel) = project(path) {
         return (Some(rel), Some(line));
     }
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = path.rsplit('/').next().unwrap_or(path);
     *message = format!("{name}: {message}");
     (files.find_map(project), None)
 }
@@ -348,8 +337,8 @@ fn continuation_tag(text: &str) -> Option<&str> {
     let mut words = text.split_whitespace();
     match (words.next()?, words.next()?) {
         ("Package" | "Class", name) => Some(name),
-        ("LaTeX", "Font") => Some("Font"),
-        ("LaTeX", word) if word.ends_with(':') => Some("LaTeX"),
+        ("LaTeX", part) if !part.ends_with(':') => Some(part),
+        ("LaTeX", _) => Some("LaTeX"),
         _ => None,
     }
 }
@@ -416,9 +405,20 @@ struct Diagnostic<'a> {
     end: usize,
 }
 
+impl Diagnostic<'_> {
+    fn kind(&self) -> Severity {
+        if self.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+}
+
 fn diagnostic<'a>(lines: &[&str], i: usize, m: &Captures<'a>) -> Diagnostic<'a> {
     let named = m.name("file").map(|m| m.as_str());
     let error = named.is_some() || lines[i].starts_with("! ");
+    let named = named.filter(|name| !is_lua(name));
     let mut message = m["message"].to_string();
     let echo = if error { echo_of(lines, i) } else { None };
     let tag = continuation_tag(if error { &m["message"] } else { lines[i] });
@@ -450,7 +450,7 @@ fn diagnostic<'a>(lines: &[&str], i: usize, m: &Captures<'a>) -> Diagnostic<'a> 
     let line = if summary && named.is_some() {
         None
     } else if error {
-        m.name("line")
+        (m.name("line").filter(|_| named.is_some()))
             .or_else(|| echo.and_then(|j| L_NO.captures(lines[j])?.get(1)))
             .and_then(|line| line.as_str().parse().ok())
     } else {
@@ -528,7 +528,7 @@ pub fn log_kinds(log: &str) -> Vec<LogKind> {
 }
 
 fn parse(log: &str, main_file: &str, ours: Option<Ours>) -> (Vec<LogItem>, Vec<LogItem>) {
-    let opens = |token: &str| opens_file(token) || ours.is_some() && named_file(token);
+    let opens = |token: &str| token.contains('/') || ours.is_some() && named_file(token);
     let project = |path: &str| ours.map_or_else(|| project_path(path), |ours| ours(path));
     let lines = split_lines(log);
     let mut items: Vec<LogItem> = Vec::new();
@@ -546,17 +546,8 @@ fn parse(log: &str, main_file: &str, ours: Option<Ours>) -> (Vec<LogItem>, Vec<L
                 let message = &mut found.message;
                 let (file, line_no) =
                     locate(found.named, found.line, &open, main_file, message, &project);
-                let kind = if found.error {
-                    Severity::Error
-                } else {
-                    Severity::Warning
-                };
-                items.push(LogItem::read(
-                    kind,
-                    file,
-                    line_no,
-                    found.message.trim().into(),
-                ));
+                let message = found.message.trim().into();
+                items.push(LogItem::read(found.kind(), file, line_no, message));
             }
             Some((Entry::BadBox, end)) => {
                 quiet_until = end;
@@ -604,25 +595,20 @@ pub fn bad_box(message: &str) -> Option<BadBox> {
 }
 
 pub fn parse_blg(blg: &str) -> Vec<LogItem> {
+    let said = |kind, text: &str| LogItem::read(kind, None, None, text.trim().to_owned());
     let mut items: Vec<LogItem> = Vec::new();
     let mut above = "";
     for line in blg.lines() {
         if let Some(m) = BIBTEX_ERROR.captures(line) {
             let file = project_path(m[3].trim());
             let message = if m[1].trim().is_empty() { above } else { &m[1] };
-            items.push(LogItem::read(
-                Severity::Error,
-                file.clone(),
-                file.and(m[2].parse().ok()),
-                message.trim().to_string(),
-            ));
+            items.push(LogItem {
+                line: file.as_ref().and(m[2].parse().ok()),
+                file,
+                ..said(Severity::Error, message)
+            });
         } else if let Some(message) = line.strip_prefix("Warning--") {
-            items.push(LogItem::read(
-                Severity::Warning,
-                None,
-                None,
-                message.trim().to_string(),
-            ));
+            items.push(said(Severity::Warning, message));
         } else if let Some(m) = BIBTEX_WARNING_PLACE.captures(line)
             && above.starts_with("Warning--")
             && let Some(warning) = items.last_mut()
@@ -635,7 +621,7 @@ pub fn parse_blg(blg: &str) -> Vec<LogItem> {
             } else {
                 Severity::Error
             };
-            items.push(LogItem::read(kind, None, None, m[2].trim().to_string()));
+            items.push(said(kind, &m[2]));
         }
         above = line;
     }
@@ -760,28 +746,54 @@ mod tests {
             LaTeX Warning: Citation `knuth' on page 1 undefined on input line 9.\n)\n\
             LaTeX Warning: Citation `lamport' on page 1 undefined on input line 10.\n)";
         let found = found(log, Severity::Warning);
-        let places: Vec<_> = found
-            .iter()
-            .map(|item| (item.file.as_deref(), item.line))
-            .collect();
-        assert_eq!(
-            places,
-            [
-                (Some("chapters/intro.tex"), Some(7)),
-                (Some("chapters/intro.tex"), Some(9)),
-                (Some("main.tex"), Some(10)),
-            ]
-        );
+        let places = found.iter().map(|item| (item.file.as_deref(), item.line));
+        let intro = Some("chapters/intro.tex");
+        let expected = [
+            (intro, Some(7)),
+            (intro, Some(9)),
+            (Some("main.tex"), Some(10)),
+        ];
+        assert_eq!(places.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_warning_in_a_file_with_spaces_in_its_name_names_that_file() {
+        let log = "(./main.tex (./my chapter.tex\n\n\
+            LaTeX Warning: Reference `a' on page 1 undefined on input line 7.\n\n) (./parts/one two.tex [1])\n\
+            LaTeX Warning: Reference `b' on page 1 undefined on input line 9.\n)";
+        let files = found(log, Severity::Warning).into_iter();
+        let files: Vec<_> = files.filter_map(|item| item.file).collect();
+        assert_eq!(files, ["my chapter.tex", "main.tex"]);
+    }
+
+    #[test]
+    fn a_lua_error_is_on_the_line_that_ran_the_lua() {
+        let log = "(./main.tex\n[\\directlua]:1: attempt to call a nil value\nstack traceback:\n\
+            \t[\\directlua]:1: in main chunk.\nl.4 \\directlua{x()}\n                  \n\
+            The lua interpreter ran into a problem, so the\nremainder of this lua chunk will be ignored.\n)";
+        let found = errors(log);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(found[0].line, Some(4));
+        assert_eq!(found[0].message.text, "attempt to call a nil value");
+    }
+
+    #[test]
+    fn a_warning_from_a_part_of_latex_is_read_with_its_continuation() {
+        let log = "(./main.tex\nLaTeX hooks Warning: Cannot remove chunk 'x' from hook 'begindocument'\n\
+            (hooks)               because it is undefined on input line 2.\n)";
+        let found = found(log, Severity::Warning);
+        assert_eq!(found[0].line, Some(2));
+        let text = &found[0].message.text;
+        assert!(text.ends_with("'begindocument' because it is undefined on input line 2."));
     }
 
     #[test]
     fn a_line_pdftex_wrapped_at_79_bytes_is_joined_again() {
         let warning = "LaTeX Warning: Reference `fig:résumé-and-a-long-long-label' on page 1 undefined on input line 7.";
         let (head, tail) = warning.split_at(79);
-        let found = found(
-            &format!("(./main.tex\n{head}\n{tail}\n)"),
-            Severity::Warning,
-        );
+        let log = format!("(./main.tex\n{head}\n{tail}\n)");
+        let found = found(&log, Severity::Warning);
         assert_eq!(found[0].line, Some(7));
     }
 
@@ -789,10 +801,8 @@ mod tests {
     fn the_page_count_is_read_from_where_the_log_says_the_output_was_written() {
         let log = "LaTeX2e <2025-11-01>\n(./main.tex [1] [2] [3])\nOutput written on main.pdf (3 pages, 1234 bytes).";
         assert_eq!(pages(log), Some(3));
-        assert_eq!(
-            pages("Output written on main.xdv (1 page, 520 bytes)."),
-            Some(1)
-        );
+        let one = "Output written on main.xdv (1 page, 520 bytes).";
+        assert_eq!(pages(one), Some(1));
         assert_eq!(pages("(./main.tex)\nNo pages of output."), None);
         let twice =
             "Output written on main.pdf (3 pages, 9 bytes).\nOutput written on main.pdf (4 pages).";
@@ -815,20 +825,9 @@ mod tests {
     fn the_latex_release_is_read_from_the_logs_banner() {
         let log = "This is pdfTeX, Version 3.141592653\nLaTeX2e <2023-11-01> patch level 1\nL3 programming layer <2024-01-22>";
         assert_eq!(latex_release(log).as_deref(), Some("2023-11-01"));
-        assert_eq!(
-            latex_release("LaTeX2e <2018/12/01>").as_deref(),
-            Some("2018-12-01")
-        );
+        let expected = Some("2018-12-01");
+        assert_eq!(latex_release("LaTeX2e <2018/12/01>").as_deref(), expected);
         assert_eq!(latex_release("(./main.tex)"), None);
-    }
-
-    #[test]
-    fn overfull_boxes_are_kept_apart_from_the_issues() {
-        let log = "(./main.tex\nOverfull \\hbox (12.0pt too wide) in paragraph at lines 5--6\n[]\\OT1/cmr/m/n/10 text\n)";
-        let (items, bad_boxes) = parse_log(log, "main.tex");
-        assert!(items.is_empty());
-        assert_eq!(bad_boxes.len(), 1);
-        assert_eq!(bad_boxes[0].line, Some(5));
     }
 
     #[test]
@@ -842,13 +841,15 @@ mod tests {
     }
 
     #[test]
-    fn bad_boxes_and_undefined_references_say_so() {
+    fn bad_boxes_are_kept_apart_and_they_and_undefined_references_say_so() {
         let log = "(./main.tex\nOverfull \\hbox (12.0pt too wide) in paragraph at lines 5--6\n[]\\OT1/cmr/m/n/10 text\n\nLaTeX Warning: Reference `lem:x' on page 1 undefined on input line 17.\n\nLaTeX Warning: Citation `knuth' on page 2 undefined on input line 9.\n\nLaTeX Warning: There were undefined references.\n\nLaTeX Font Warning: Font shape `OT1/cmr/m/n' in size <5.5> not available\n)";
         let (items, bad_boxes) = parse_log(log, "main.tex");
         let topics: Vec<_> = items.iter().map(|item| item.topic).collect();
         let undefined = Some(Topic::UndefinedReference);
         assert_eq!(topics, [undefined, undefined, undefined, None]);
+        assert_eq!(bad_boxes.len(), 1);
         assert_eq!(bad_boxes[0].topic, Some(Topic::BadBox));
+        assert_eq!(bad_boxes[0].line, Some(5));
     }
 
     #[test]
@@ -869,10 +870,8 @@ mod tests {
             "{}\n' on page 1 undefined on input line 7.\nOutput written on main.pdf (1 page).",
             &warning[..79]
         );
-        assert_eq!(
-            log_kinds(&log),
-            [LogKind::Warning, LogKind::Warning, LogKind::Info]
-        );
+        let expected = [LogKind::Warning, LogKind::Warning, LogKind::Info];
+        assert_eq!(log_kinds(&log), expected);
     }
 
     #[test]
@@ -883,18 +882,26 @@ mod tests {
     }
 
     #[test]
-    fn bibtex_reports_missing_entries() {
-        let blg = "Warning--I didn't find a database entry for \"knuth\"\n";
+    fn what_bibtex_and_biber_report_keeps_its_file_and_line() {
+        let blg = "The style file: plain.bst\nDatabase file #1: refs.bib\n\
+            Warning--string name \"foo\" is undefined\n--line 1 of file refs.bib\n\
+            I was expecting a `,' or a `}'---line 3 of file refs.bib\n : \n : @misc{c,title={d}}\n\
+            Warning--I didn't find a database entry for \"knuth\"\n\
+            [12] Biber.pm:131> ERROR - Cannot find 'refs.bib'!\n[13] Biber.pm:131> WARN - Odd\n";
         let found = parse_blg(blg);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].kind, Severity::Warning);
-        assert!(found[0].message.text.contains("knuth"));
-    }
-
-    #[test]
-    fn biber_errors_are_errors() {
-        let blg = "[12] Biber.pm:131> ERROR - Cannot find 'refs.bib'!\n";
-        assert_eq!(parse_blg(blg)[0].kind, Severity::Error);
+        let found = (found.iter()).map(|i| (i.kind.clone(), i.line, &*i.message.text));
+        use Severity::{Error, Warning};
+        let missing = "I didn't find a database entry for \"knuth\"";
+        assert_eq!(
+            found.collect::<Vec<_>>(),
+            [
+                (Warning, Some(1), "string name \"foo\" is undefined"),
+                (Error, Some(3), "I was expecting a `,' or a `}'"),
+                (Warning, None, missing),
+                (Error, None, "Cannot find 'refs.bib'!"),
+                (Warning, None, "Odd"),
+            ]
+        );
     }
 
     #[test]

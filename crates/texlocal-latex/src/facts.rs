@@ -187,7 +187,8 @@ impl Input {
         let place = Place::of(text, at);
         let input = Self {
             before: 0,
-            name: name.trim().to_owned(),
+            // TeX takes the quotes around a name with spaces off.
+            name: name.trim().replace('"', ""),
             folder,
             place,
         };
@@ -252,25 +253,18 @@ impl Facts {
             prose: Reading::whole(&text),
             structure: Structure::default(),
             title: None,
-            heading_line: None,
+            plain_line: None,
             comments: Vec::new(),
         };
         let scanner = Scanner::whole(&text.units, &mut reader);
-        let Reader {
-            mut facts,
-            defined,
-            prose,
-            structure,
-            comments,
-            ..
-        } = reader;
-        let (slips, end) = structure.finish(&text, scanner.groups());
-        let (prose, len) = (prose.prose(), end.unwrap_or(text.units.len()));
+        let (slips, end) = reader.structure.finish(&text, scanner.groups());
+        let (prose, len) = (reader.prose.prose(), end.unwrap_or(text.units.len()));
+        let mut facts = reader.facts;
         facts.words = prose.words(0..len);
-        facts.defined = Arc::new(defined);
+        facts.defined = Arc::new(reader.defined);
         facts.slips = slips;
         facts.end = end.map(|end| Place::of(&text, end..end));
-        facts.threads = comments::read(&text, &comments);
+        facts.threads = comments::read(&text, &reader.comments);
         facts
     }
 
@@ -304,7 +298,8 @@ struct Reader<'a> {
     prose: Reading<'a>,
     structure: Structure,
     title: Option<(usize, String)>,
-    heading_line: Option<usize>,
+    /// The last line a label was named by, and its text, kept for the other labels of a long line.
+    plain_line: Option<(usize, Option<String>)>,
     comments: Vec<usize>,
 }
 
@@ -329,12 +324,11 @@ impl Visit for Reader<'_> {
             .push(named(text, SymbolKind::Command, start..name_end));
         let names = |list| {
             let names = listed(&text.units, name_end, list).into_iter();
-            names.map(|at| String::from_utf16_lossy(&text.units[at]))
+            names.map(|at| text.string(at))
         };
         match name {
             "bibitem" => {
-                let keys = listed(&text.units, name_end, false).into_iter();
-                let keys = keys.map(|at| named(text, SymbolKind::Citation, at));
+                let keys = all_named(text, SymbolKind::Citation, name_end, false);
                 self.defined.citations.extend(keys);
             }
             "documentclass" if active && facts.class.is_none() => {
@@ -344,9 +338,7 @@ impl Visit for Reader<'_> {
             "usepackage" | "RequirePackage" if active => {
                 for at in listed(&text.units, name_end, true) {
                     facts.package_lines.push(Place::of(text, at.clone()).line);
-                    facts
-                        .packages
-                        .push(String::from_utf16_lossy(&text.units[at]));
+                    facts.packages.push(text.string(at));
                 }
                 if name == "usepackage" {
                     facts.new_package = Some(after_line(text, name_end));
@@ -392,6 +384,15 @@ impl Visit for Reader<'_> {
         self.used(name, start, name_end);
     }
 
+    fn literal(&mut self, open: usize, _: Range<usize>) {
+        let name = scan::environment_name(&self.text.units, open + "\\begin".len());
+        if let Some((name, end)) = name
+            && utf16::lossy(name).trim() == "lstlisting"
+        {
+            self.listing(end);
+        }
+    }
+
     fn brace(&mut self, at: usize, open: bool) {
         self.structure.brace(self.text, at, open);
     }
@@ -402,18 +403,30 @@ impl Visit for Reader<'_> {
 }
 
 impl Reader<'_> {
+    /// The `label` among a listing's options, which the `listings` package reads as a `\label`.
+    fn listing(&mut self, options: usize) {
+        let (text, units) = (self.text, &self.text.units);
+        scan::arguments(units, options, |piece, braced| {
+            let entries = tagging::entries(units, piece).into_iter();
+            for entry in entries.filter(|entry| !braced && entry.name == "label") {
+                let Some(mut at) = entry.value else { continue };
+                if is(units[at.start], '{') && is(units[at.end - 1], '}') {
+                    at = at.start + 1..at.end - 1;
+                }
+                self.defined.labels.push(named(text, SymbolKind::Label, at));
+            }
+        });
+    }
+
     fn titled(&mut self, depth: Option<usize>, name_end: usize) {
         let (title, _) = braced(&self.text.units, name_end);
+        // A title with a parameter in it is a macro's, not one the document has.
+        let title = title.filter(|(title, _)| !title.replace("\\#", "").contains('#'));
         let title = title.map(|(title, at)| (at.end, plain_title(&title)));
-        if let Some(depth) = depth {
+        if let Some((depth, (_, title))) = depth.zip(title.as_ref()) {
             let line = self.text.line_index(name_end as u32) + 1;
-            if self.heading_line != Some(line)
-                && let Some((_, title)) = &title
-            {
-                let heading = Heading::new(depth, title.clone(), line);
-                self.facts.headings.push(heading);
-            }
-            self.heading_line = Some(line);
+            let heading = Heading::new(depth, title.clone(), line);
+            self.facts.headings.push(heading);
         }
         self.title = title.and_then(|(end, title)| Some((end, title?)));
     }
@@ -429,20 +442,37 @@ impl Reader<'_> {
             "includegraphics" => SymbolKind::File,
             name if catalog.ref_commands.contains(name) => SymbolKind::Label,
             name if catalog.cite_commands.contains(name) => SymbolKind::Citation,
+            "hyperref" => {
+                scan::arguments(&text.units, name_end, |piece, braced| {
+                    if !braced {
+                        let label = named(text, SymbolKind::Label, piece);
+                        self.facts.uses.push(label);
+                    }
+                });
+                return;
+            }
+            "lstinputlisting" => return self.listing(name_end),
             "label" => {
                 let after = |close: usize| {
                     let between = text.units.get(close + 1..start).unwrap_or_default();
-                    String::from_utf16_lossy(between).trim().is_empty()
+                    utf16::lossy(between).trim().is_empty()
                 };
-                let line = || String::from_utf16_lossy(text.line(text.line_index(start as u32)));
                 let detail = match &self.title {
                     Some((close, title)) if after(*close) => Some(title.clone()),
-                    _ => plain_title(&line()).filter(|line| !line.contains('\\')),
+                    _ => {
+                        let line = text.line_index(start as u32);
+                        let plain = || {
+                            let plain = plain_title(&utf16::lossy(text.line(line)));
+                            (line, plain.filter(|plain| !plain.contains('\\')))
+                        };
+                        let read = self.plain_line.take().filter(|(read, _)| *read == line);
+                        self.plain_line.insert(read.unwrap_or_else(plain)).1.clone()
+                    }
                 };
-                let labels = listed(&text.units, name_end, false).into_iter();
-                let labels = labels.map(|at| Named {
+                let labels = all_named(text, SymbolKind::Label, name_end, false);
+                let labels = labels.map(|label| Named {
                     detail: detail.clone(),
-                    ..named(text, SymbolKind::Label, at)
+                    ..label
                 });
                 let labels = labels.filter(|label| !label.name.ends_with(':'));
                 self.defined.labels.extend(labels);
@@ -451,17 +481,26 @@ impl Reader<'_> {
             _ => return,
         };
         let list = matches!(kind, SymbolKind::Label | SymbolKind::Citation);
-        let names = listed(&text.units, name_end, list).into_iter();
-        self.facts
-            .uses
-            .extend(names.map(|at| named(text, kind, at)));
+        let names = all_named(text, kind, name_end, list);
+        self.facts.uses.extend(names);
     }
+}
+
+/// What a command's arguments name, separated by commas when they are a `list`.
+fn all_named(
+    text: &Text,
+    kind: SymbolKind,
+    name_end: usize,
+    list: bool,
+) -> impl Iterator<Item = Named> {
+    let names = listed(&text.units, name_end, list).into_iter();
+    names.map(move |at| named(text, kind, at))
 }
 
 fn named(text: &Text, kind: SymbolKind, at: Range<usize>) -> Named {
     Named {
         kind,
-        name: String::from_utf16_lossy(&text.units[at.clone()]),
+        name: text.string(at.clone()),
         place: Place::of(text, at),
         detail: None,
     }
@@ -489,7 +528,7 @@ fn defined(text: &Text, command: &str, name_end: usize) -> Option<Defined> {
         (Some((name, at)), stop) => (name.trim().to_owned(), at, stop),
         (None, stop) if units.get(stop).is_some_and(|&u| is(u, '\\')) => {
             let end = stop + 1 + units[stop + 1..].iter().take_while(|&&u| letter(u)).count();
-            (String::from_utf16_lossy(&units[stop..end]), stop..end, end)
+            (utf16::lossy(&units[stop..end]), stop..end, end)
         }
         _ => return None,
     };
@@ -501,7 +540,7 @@ fn defined(text: &Text, command: &str, name_end: usize) -> Option<Defined> {
         if braced {
             body.extend_from_slice(&units[piece]);
         } else {
-            options.push(String::from_utf16_lossy(&units[piece]));
+            options.push(utf16::lossy(&units[piece]));
         }
     });
     let count = match options.first() {
@@ -512,17 +551,14 @@ fn defined(text: &Text, command: &str, name_end: usize) -> Option<Defined> {
         return None;
     }
     let arguments = count.saturating_sub(usize::from(options.len() > 1));
-    let body = String::from_utf16_lossy(&body);
+    let body = utf16::lossy(&body);
     let parameters = |count| (1..=count).map(|n| format!("#{n}")).collect::<String>();
     let tex = match (command, options.get(1)) {
         _ if !closed => None,
         ("def", _) if !options.is_empty() => None,
         ("DeclareMathOperator", _) => {
-            let star = if units.get(name_end).is_some_and(|&u| is(u, '*')) {
-                "*"
-            } else {
-                ""
-            };
+            let starred = units.get(name_end).is_some_and(|&u| is(u, '*'));
+            let star = if starred { "*" } else { "" };
             Some(format!("\\def{name}{{\\operatorname{star}{{{body}}}}}"))
         }
         (_, Some(default)) => Some(format!(
@@ -561,7 +597,7 @@ pub(crate) fn bibliography(mut name: String) -> String {
 }
 
 pub(crate) fn listed(units: &[u16], name_end: usize, list: bool) -> Vec<Range<usize>> {
-    let blank = |&&u: &&u16| scan::tex_space(u) || is(u, '\n');
+    let blank = |&&u: &&u16| scan::tex_blank(u);
     let mut names = Vec::new();
     let (_, closed) = scan::arguments(units, name_end, |piece, braced| {
         if !braced {
@@ -611,7 +647,7 @@ impl Structure {
         let Some((environment, _)) = scan::environment_name(&text.units, name_end) else {
             return;
         };
-        let environment = String::from_utf16_lossy(environment).trim().to_owned();
+        let environment = utf16::lossy(environment).trim().to_owned();
         if name == "begin" {
             self.environments.push((environment, start));
             return;
@@ -628,7 +664,7 @@ impl Structure {
             return self.slip(text, start, message, Kind::Unbegun(environment));
         };
         if let Some((open, at)) = self.environments.get(begun + 1..).and_then(<[_]>::last) {
-            let message = messages::ended_by_another(open, line(text, *at), &environment);
+            let message = messages::ended_by_another(open, text.line_of(*at), &environment);
             self.slip(text, start, message, Kind::Mismatched);
         }
         self.environments.truncate(begun);
@@ -651,7 +687,7 @@ impl Structure {
         }
         let width = group.delimiter().unwrap_or_default();
         let open = &text.units[group.open..group.open + width];
-        let message = messages::open_at_paragraph_end(String::from_utf16_lossy(open));
+        let message = messages::open_at_paragraph_end(utf16::lossy(open));
         self.slip(text, group.open, message, Kind::Unbalanced);
     }
 
@@ -687,8 +723,4 @@ impl Structure {
             kind,
         });
     }
-}
-
-fn line(text: &Text, at: usize) -> u32 {
-    text.line_index(at as u32) as u32 + 1
 }

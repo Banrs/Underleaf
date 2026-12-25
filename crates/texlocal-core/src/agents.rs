@@ -16,7 +16,7 @@ use tokio::sync::{oneshot, watch};
 use crate::events::{AgentOpen, Said};
 use crate::service::{LibrarySection, Service};
 use crate::settings::AppSettings;
-use crate::{CoreError, lock, messages};
+use crate::{CoreError, Result, lock, messages};
 
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -28,12 +28,6 @@ pub enum AgentAccess {
     Never,
     WhileOpen,
     Always,
-}
-
-impl AgentAccess {
-    pub(crate) fn is_never(&self) -> bool {
-        *self == Self::Never
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -70,7 +64,7 @@ pub(crate) struct AgentsState {
     grants: Vec<AgentGrant>,
 }
 
-#[derive(Clone, Serialize, JsonSchema)]
+#[derive(Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentInfo {
     id: u64,
@@ -106,6 +100,7 @@ struct Held {
     grants: Vec<AgentGrant>,
 }
 
+#[derive(Default)]
 struct Connection {
     info: AgentInfo,
     question: Option<(PathBuf, oneshot::Sender<bool>)>,
@@ -118,9 +113,8 @@ impl Connection {
         if let Some((_, answer)) = self.question.take() {
             self.info.asking = false;
             if !allow {
-                self.info.project = None;
-                self.info.session = None;
-                self.info.folder = None;
+                let info = &mut self.info;
+                (info.project, info.session, info.folder) = (None, None, None);
             }
             let _ = answer.send(allow);
         }
@@ -129,10 +123,12 @@ impl Connection {
 
 /// The time now, in milliseconds since 1970.
 pub(crate) fn now() -> u64 {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    since.as_millis() as u64
+    millis(SystemTime::now())
+}
+
+pub(crate) fn millis(time: SystemTime) -> u64 {
+    let since = time.duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 impl Agents {
@@ -153,7 +149,7 @@ impl Agents {
 
     /// Answer only the question shown. A lasting answer also covers other connections of
     /// the same program waiting on that folder or one of its subfolders.
-    fn answer(&self, id: u64, answer: AgentAnswer, dir: &Path) -> Result<(), CoreError> {
+    fn answer(&self, id: u64, answer: AgentAnswer, dir: &Path) -> Result<()> {
         let mut held = lock(&self.held);
         let Held {
             connected, grants, ..
@@ -229,7 +225,7 @@ impl Service {
 
     /// Asks the app to open a project of the library in its window, as the person would, for an agent. The app opens
     /// it without coming forward; the agent is asked about it at its first call about it, as for any project.
-    pub fn open_for_agent(&self, id: &str) -> Result<(), CoreError> {
+    pub fn open_for_agent(&self, id: &str) -> Result<()> {
         self.project_to_open(id, &lock(&self.library))?;
         let no_app = || CoreError::conflict(messages::no_app());
         let hub = self.hub.get().ok_or_else(no_app)?;
@@ -250,24 +246,15 @@ impl Service {
             let mut held = lock(&self.agents.held);
             held.next += 1;
             let id = held.next;
-            let info = AgentInfo {
-                id,
-                program: program.to_owned(),
-                project: None,
-                session: None,
-                folder: None,
-                asking: false,
-                activity: None,
-            };
-            held.connected.insert(
-                id,
-                Connection {
-                    info,
-                    question: None,
-                    refused: HashSet::new(),
-                    calls: Vec::new(),
+            let connection = Connection {
+                info: AgentInfo {
+                    id,
+                    program: program.to_owned(),
+                    ..AgentInfo::default()
                 },
-            );
+                ..Connection::default()
+            };
+            held.connected.insert(id, connection);
             id
         };
         self.publish_agents();
@@ -279,13 +266,13 @@ impl Service {
         }
     }
 
-    pub(crate) fn answer_agent(&self, id: u64, answer: AgentAnswer) -> Result<(), CoreError> {
+    pub(crate) fn answer_agent(&self, id: u64, answer: AgentAnswer) -> Result<()> {
         let result = self.agents.answer(id, answer, &self.state_dir);
         self.publish_agents();
         result
     }
 
-    pub(crate) fn forget_agent_grants(&self) -> Result<(), CoreError> {
+    pub(crate) fn forget_agent_grants(&self) -> Result<()> {
         let mut held = lock(&self.agents.held);
         AppSettings::update(&self.state_dir, |app| app.agent_grants.clear())?;
         held.grants.clear();
@@ -294,7 +281,7 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn set_agent_access(&self, access: AgentAccess) -> Result<(), CoreError> {
+    pub(crate) fn set_agent_access(&self, access: AgentAccess) -> Result<()> {
         let mut held = lock(&self.agents.held);
         AppSettings::update(&self.state_dir, |app| app.agent_access = access)?;
         self.agents.access.send_replace(access);
@@ -321,12 +308,7 @@ impl Agent {
 
     /// Waits until the agent may work on a project, asking the user when no lasting answer covers its program and
     /// folder. A connection is asked about one folder at a time, and not again about a folder it was refused.
-    pub async fn allowed(
-        &self,
-        session: u64,
-        project: &str,
-        folder: &Path,
-    ) -> Result<(), CoreError> {
+    pub async fn allowed(&self, session: u64, project: &str, folder: &Path) -> Result<()> {
         let agents = &self.service.agents;
         let refusal = || Err(CoreError::denied(messages::agent_refused(project)));
         let _asking = self.asking.lock().await;

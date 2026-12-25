@@ -8,15 +8,14 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::logparse::{Fix, LogItem};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::packages::said;
 use crate::paths::{Project, safe_path, safe_rel_file};
 use crate::projects::walk;
 use crate::service::Service;
 use crate::settings::{granted, read_settings};
-use crate::tex::find_tool;
 use crate::zipexport::{left_out, persist};
-use crate::{atomic, compile, messages, process};
+use crate::{atomic, compile, messages};
 
 const LATEXDIFF_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -37,9 +36,9 @@ pub(crate) async fn pdf(
     old: Vec<(String, Vec<u8>)>,
     to: &Path,
     replace: bool,
-) -> Result<ChangesMade, CoreError> {
-    let path_env = service.tool_paths().0;
-    let Some(latexdiff) = find_tool("latexdiff", &path_env) else {
+) -> Result<ChangesMade> {
+    let tools = service.tools(Some(owner));
+    let Some(latexdiff) = tools.find("latexdiff") else {
         return Ok(not_written(vec![no_latexdiff()]));
     };
     let mut settings = read_settings(&project.settings);
@@ -50,23 +49,16 @@ pub(crate) async fn pdf(
     let (before, now) = (work.path().join("before"), work.path().join("now"));
     let set_out = {
         let (project, before, now) = (project.clone(), before.clone(), now.clone());
-        tokio::task::spawn_blocking(move || set_out(&project, old, &before, &now))
+        tokio::task::spawn_blocking(move || set_out(&project, &main, old, &before, &now))
     };
-    set_out
-        .await
-        .map_err(|err| CoreError::internal(messages::unexpected(err)))??;
-    if !before.join(&main).is_file() {
-        let missing = messages::version_without_main(&main);
-        return Err(CoreError::not_found(missing));
-    }
-    let marked = fresh(&now, &main);
-    let mut command = process::tool(&latexdiff, &path_env);
+    let marked = set_out.await.map_err(CoreError::unexpected)??;
+    let difference = work.path().join("difference.tex");
+    let mut command = tools.command(&latexdiff);
     command
         .arg("--flatten")
-        .args([before.join(&main), now.join(&main)]);
-    command.stdout(fs::File::create(now.join(&marked))?);
-    let processes = &service.processes;
-    match process::run(processes, Some(owner), command, Some(LATEXDIFF_TIMEOUT)).await? {
+        .args([before.join(&marked), now.join(&marked)]);
+    command.stdout(fs::File::create(&difference)?);
+    match tools.run(command, LATEXDIFF_TIMEOUT).await? {
         (.., true) => return Err(CoreError::unavailable(messages::latexdiff_timed_out())),
         (0, ..) => {}
         (_, output, _) => {
@@ -74,12 +66,11 @@ pub(crate) async fn pdf(
             return Err(CoreError::internal(failed));
         }
     }
+    fs::rename(difference, now.join(&marked))?;
     settings.main_file = marked;
-    let (build, trusted, owner) = (work.path().join("build"), granted(project), Some(owner));
-    let started = compile::start_in(
-        processes, owner, &now, &build, &settings, trusted, &path_env,
-    )?;
-    let built = compile::wait(processes, started, false).await?;
+    let (build, trusted) = (work.path().join("build"), granted(project));
+    let started = compile::start_in(&tools, &now, &build, &settings, trusted)?;
+    let built = compile::wait(&tools, started, false).await?;
     let Some(pdf) = built.pdf.filter(|_| built.ok) else {
         let mut issues = vec![LogItem::error(messages::changes_not_compiled())];
         for mut error in built.errors {
@@ -110,13 +101,16 @@ fn no_latexdiff() -> LogItem {
     missing
 }
 
-/// Writes the version's files in `before` and copies the project's, as an export chooses them, to `now`.
+/// Writes the version's files in `before` and copies the project's, as an export chooses them, to `now`. Answers with
+/// the name of a copy of the main file at the top of both, as `latexdiff` looks for a file's inputs from the folder it
+/// is in, and a build from the project's.
 fn set_out(
     project: &Project,
+    main: &str,
     old: Vec<(String, Vec<u8>)>,
     before: &Path,
     now: &Path,
-) -> Result<(), CoreError> {
+) -> Result<String> {
     fs::create_dir_all(before)?;
     for (rel, bytes) in old {
         let path = safe_path(before, &rel)?;
@@ -132,12 +126,20 @@ fn set_out(
             false => drop(fs::copy(&entry.path, path)?),
         }
     }
-    Ok(())
+    if !before.join(main).is_file() {
+        let missing = messages::version_without_main(main);
+        return Err(CoreError::not_found(missing));
+    }
+    let marked = fresh([before, now], main);
+    for root in [before, now] {
+        fs::copy(root.join(main), root.join(&marked))?;
+    }
+    Ok(marked)
 }
 
-/// A name beside the main file that no file of the project has.
-fn fresh(root: &Path, main: &str) -> String {
-    let base = Path::new(main).with_extension("");
+/// A name for the marked-up copy that no file at the top of either folder has.
+fn fresh(roots: [&Path; 2], main: &str) -> String {
+    let base = Path::new(main).file_stem().unwrap_or_default();
     let base = base.to_string_lossy();
     let names = (1..).map(|n| match n {
         1 => format!("{base}-changes.tex"),
@@ -145,7 +147,7 @@ fn fresh(root: &Path, main: &str) -> String {
     });
     names
         .into_iter()
-        .find(|name| !root.join(name).exists())
+        .find(|name| !roots.iter().any(|root| root.join(name).exists()))
         .expect("a number is free")
 }
 
@@ -154,46 +156,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_marked_up_copy_is_named_beside_the_main_file_after_any_file_there() {
+    fn a_version_and_the_project_now_are_set_out_each_with_its_main_file_at_the_top_too() {
         let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("paper")).unwrap();
-        fs::write(root.path().join("paper/main-changes.tex"), "").unwrap();
-        assert_eq!(fresh(root.path(), "main.tex"), "main-changes.tex");
-        assert_eq!(
-            fresh(root.path(), "paper/main.tex"),
-            "paper/main-changes-2.tex"
-        );
-    }
-
-    #[test]
-    fn a_version_and_the_project_now_are_set_out_without_the_build_or_the_settings() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path();
-        for (rel, text) in [
-            ("main.tex", "now"),
+        let files = [
+            ("paper/main.tex", "now"),
+            ("main-changes.tex", "taken"),
             ("fig/a.png", "png"),
             ("build/main.pdf", "pdf"),
-        ] {
-            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
-            fs::write(root.join(rel), text).unwrap();
-        }
-        fs::write(root.join(crate::SETTINGS_FILE), "{}").unwrap();
-        let project = Project {
-            root: root.to_owned(),
-            settings: root.join(crate::SETTINGS_FILE),
-            ui: root.join("ui.json"),
-            build: root.join("build"),
-            history: root.join(".texlocal-history"),
-        };
+            (crate::SETTINGS_FILE, "{}"),
+        ];
+        let project = crate::testing::project(root.path(), &files);
         let work = tempfile::tempdir().unwrap();
         let (before, now) = (work.path().join("before"), work.path().join("now"));
-        let old = vec![("ch/one.tex".to_owned(), b"then".to_vec())];
-        set_out(&project, old, &before, &now).unwrap();
-        assert_eq!(
-            fs::read_to_string(before.join("ch/one.tex")).unwrap(),
-            "then"
-        );
-        assert_eq!(fs::read_to_string(now.join("main.tex")).unwrap(), "now");
+        let old = vec![("paper/main.tex".to_owned(), b"then".to_vec())];
+        let marked = set_out(&project, "paper/main.tex", old, &before, &now).unwrap();
+        assert_eq!(marked, "main-changes-2.tex");
+        for (folder, text) in [(before, "then"), (now.clone(), "now")] {
+            for file in ["paper/main.tex", &marked] {
+                assert_eq!(fs::read_to_string(folder.join(file)).unwrap(), text);
+            }
+        }
         assert!(now.join("fig/a.png").is_file());
         assert!(!now.join("build").exists() && !now.join(crate::SETTINGS_FILE).exists());
     }

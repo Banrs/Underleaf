@@ -98,6 +98,11 @@ fn entries(bibs: &[(String, String)]) -> Vec<Entry<'_>> {
 pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Finding> {
     let entries = entries(bibs);
     let cited = |entry: &Entry| cited.contains("*") || cited.contains(entry.key);
+    let parents = |entry| ["crossref", "xdata"].map(|name| field(entry, name).unwrap_or_default());
+    let parents: HashSet<&str> = (entries.iter())
+        .flat_map(|entry| parents(&entry.fields))
+        .flat_map(|keys| keys.split(',').map(str::trim))
+        .collect();
     let finding = |entry: &Entry, kind, message, fix| Finding {
         kind,
         key: entry.key.to_owned(),
@@ -125,7 +130,7 @@ pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Findi
             };
             found.push(finding(entry, FindingKind::MissingFields, message, None));
         }
-        if !cited(entry) {
+        if !cited(entry) && !parents.contains(entry.key) {
             let message = messages::never_cited(entry.key);
             found.push(finding(entry, FindingKind::NeverCited, message, None));
         }
@@ -147,10 +152,8 @@ pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Findi
 /// with no DOI can be the same as two whose DOIs differ. Entries with the same key are left to the check for keys
 /// defined twice.
 fn duplicates(entries: &[Entry], cited: impl Fn(&Entry) -> bool) -> Vec<Option<usize>> {
-    let works: Vec<Work> = entries
-        .iter()
-        .map(|entry| Work::of(&entry.fields))
-        .collect();
+    let works = entries.iter().map(|entry| Work::of(&entry.fields));
+    let works: Vec<Work> = works.collect();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         if entry.repeated {
@@ -164,10 +167,8 @@ fn duplicates(entries: &[Entry], cited: impl Fn(&Entry) -> bool) -> Vec<Option<u
     }
     let mut targets = vec![None; entries.len()];
     for group in groups {
-        let keep = *group
-            .iter()
-            .find(|&&i| cited(&entries[i]))
-            .unwrap_or(&group[0]);
+        let kept = group.iter().find(|&&i| cited(&entries[i]));
+        let keep = *kept.unwrap_or(&group[0]);
         for i in group {
             if i != keep && !points_to(&entries[keep], entries[i].key) {
                 targets[i] = Some(keep);
@@ -248,10 +249,8 @@ fn unlike_most<'e, 'a>(entries: &'e [Entry<'a>]) -> Vec<(&'e Entry<'a>, &'a str,
         return Vec::new();
     };
     let like = shaped(regex).next().expect("a key in the shape").key;
-    let mut taken: HashSet<String> = entries
-        .iter()
-        .map(|entry| entry.key.to_lowercase())
-        .collect();
+    let keys = entries.iter().map(|entry| entry.key.to_lowercase());
+    let mut taken: HashSet<String> = keys.collect();
     let unlike = entries
         .iter()
         .filter(|entry| !entry.repeated && !regex.is_match(entry.key));
@@ -286,10 +285,8 @@ fn in_shape(shape: usize, [surname, year, word]: [Option<String>; 3]) -> Option<
 pub fn mergeable(bibs: &[(String, String)], remove: &str, keep: &str) -> Result<String, Message> {
     let entries = entries(bibs);
     let entry = |key| {
-        let entry = entries
-            .iter()
-            .find(|entry| entry.key == key)
-            .ok_or_else(|| messages::no_citation(key))?;
+        let entry = entries.iter().find(|entry| entry.key == key);
+        let entry = entry.ok_or_else(|| messages::no_citation(key))?;
         if entry.repeated {
             return Err(messages::citation_defined_twice(
                 key, entry.line, entry.file,
@@ -368,6 +365,19 @@ mod tests {
         Some(TidyFix::Merge(Merge { remove, keep }))
     }
 
+    fn duplicates(bib: &str, cited: &[&str]) -> Vec<(String, u32, Option<TidyFix>)> {
+        let found = tidied(bib, cited).into_iter();
+        let duplicates = found.filter(|(kind, ..)| *kind == FindingKind::Duplicate);
+        duplicates
+            .map(|(_, key, line, fix)| (key, line, fix))
+            .collect()
+    }
+
+    fn rename(from: &str, to: &str) -> Option<TidyFix> {
+        let (from, to) = (from.into(), to.into());
+        Some(TidyFix::Rename(KeyRename { from, to }))
+    }
+
     #[test]
     fn the_same_work_by_doi_or_by_title_and_year_is_merged_into_the_first_cited() {
         let bib = "@article{a, title={Notes}, year={1843}, author={Ada Lovelace}, journal={J}}\n\
@@ -375,18 +385,12 @@ mod tests {
                    @misc{c, url={https://doi.org/10.1000/X}}\n\
                    @misc{d, doi={10.1000/x}}\n\
                    @misc{e, title={Notes}, year={1843}, doi={10.1000/other}}\n";
-        let duplicates: Vec<_> = (tidied(bib, &["b", "c", "d"]).into_iter())
-            .filter(|(kind, ..)| *kind == FindingKind::Duplicate)
-            .map(|(_, key, line, fix)| (key, line, fix))
-            .collect();
-        assert_eq!(
-            duplicates,
-            [
-                ("a".into(), 1, merge("a", "b")),
-                ("d".into(), 4, merge("d", "c")),
-                ("e".into(), 5, merge("e", "b")),
-            ]
-        );
+        let merged = [
+            ("a".into(), 1, merge("a", "b")),
+            ("d".into(), 4, merge("d", "c")),
+            ("e".into(), 5, merge("e", "b")),
+        ];
+        assert_eq!(duplicates(bib, &["b", "c", "d"]), merged);
         let bibs = [("refs.bib".to_owned(), bib.to_owned())];
         assert_eq!(mergeable(&bibs, "a", "b").as_deref(), Ok("refs.bib"));
         let refused = |remove, keep| mergeable(&bibs, remove, keep).unwrap_err().id;
@@ -401,17 +405,11 @@ mod tests {
                    @misc{first, title={Notes}, year={1843}, doi={10.1000/first}}\n\
                    @misc{second, title={Notes}, year={1843}, doi={10.1000/second}}\n\
                    @misc{third, title={Other}, doi={https://doi.org/10.1000/SECOND}}\n";
-        let duplicates: Vec<_> = (tidied(bib, &[]).into_iter())
-            .filter(|(kind, ..)| *kind == FindingKind::Duplicate)
-            .map(|(_, key, line, fix)| (key, line, fix))
-            .collect();
-        assert_eq!(
-            duplicates,
-            [
-                ("first".into(), 2, merge("first", "loose")),
-                ("third".into(), 4, merge("third", "second")),
-            ]
-        );
+        let merged = [
+            ("first".into(), 2, merge("first", "loose")),
+            ("third".into(), 4, merge("third", "second")),
+        ];
+        assert_eq!(duplicates(bib, &[]), merged);
     }
 
     #[test]
@@ -439,24 +437,13 @@ mod tests {
                    @misc{turing1936a, author={Alan Turing}, year={1936}}\n\
                    @misc{Turing:Computable, author={Turing, Alan}, year={1936}}\n\
                    @misc{anon, title={Anonymous}}\n";
-        let keys: Vec<_> = (tidied(bib, &["*"]).into_iter())
-            .map(|(kind, key, _, fix)| (kind, key, fix))
-            .collect();
-        let rename = |from: &str, to: &str| {
-            let (from, to) = (from.into(), to.into());
-            Some(TidyFix::Rename(KeyRename { from, to }))
-        };
-        assert_eq!(
-            keys,
-            [
-                (
-                    FindingKind::InconsistentKey,
-                    "Turing:Computable".into(),
-                    rename("Turing:Computable", "turing1936")
-                ),
-                (FindingKind::InconsistentKey, "anon".into(), None),
-            ]
-        );
+        let unlike = |key: &str, line, fix| (FindingKind::InconsistentKey, key.into(), line, fix);
+        let turing = rename("Turing:Computable", "turing1936");
+        let found = [
+            unlike("Turing:Computable", 5, turing),
+            unlike("anon", 6, None),
+        ];
+        assert_eq!(tidied(bib, &["*"]), found);
         let mixed = "@misc{knuth1984,}\n@misc{lamport1994,}\n@misc{Lovelace1843,}\n@misc{turing:1936,}\n@misc{anon,}\n";
         assert_eq!(entries(&[(String::new(), mixed.to_owned())]).len(), 5);
         assert_eq!(tidied(mixed, &["*"]), []);
@@ -477,16 +464,21 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_that_others_take_fields_from_isnt_one_never_cited() {
+        let bib = "@inbook{a, crossref = {book}}\n@misc{b, xdata={one, two}}\n@book{book, title={T}}\n\
+                   @xdata{one,}\n@xdata{two,}\n@xdata{three,}";
+        let found = tidied(bib, &["a", "b"]).into_iter();
+        let never = found.filter(|(kind, ..)| *kind == FindingKind::NeverCited);
+        assert_eq!(never.map(|(_, key, ..)| key).collect::<Vec<_>>(), ["three"]);
+    }
+
+    #[test]
     fn an_entry_no_file_cites_is_found_unless_every_entry_is_cited() {
         let bib =
             "% a comment\n@string{j = {Journal}}\n@misc{a, note={x}}\n\n@misc{b,\n note={y}}\n";
-        let never = |cited| {
-            tidied(bib, cited)
-                .into_iter()
-                .map(|(_, key, line, _)| (key, line))
-        };
-        assert_eq!(never(&["a"]).collect::<Vec<_>>(), [("b".into(), 5)]);
-        assert_eq!(never(&["*"]).count(), 0);
+        let never = [(FindingKind::NeverCited, "b".into(), 5, None)];
+        assert_eq!(tidied(bib, &["a"]), never);
+        assert_eq!(tidied(bib, &["*"]), []);
     }
 
     #[test]
@@ -494,38 +486,30 @@ mod tests {
         let bib =
             "@book{a, title={T}}\n\n@book{b, title={T}}\n\n@inbook{c, crossref={b}, title={C}}\n";
         let edits = merged(bib, "b", "a", true);
-        let edits: Vec<_> = edits
+        let edits = edits
             .iter()
-            .map(|(place, to)| (place.line, place.column, place.length, to.as_str()))
-            .collect();
+            .map(|(at, to)| (at.line, at.column, at.length, &**to));
+        let edits: Vec<_> = edits.collect();
         assert_eq!(edits, [(3, 0, 21, ""), (5, 21, 1, "a")]);
         assert_eq!(merged(bib, "b", "a", false).len(), 1);
-        assert_eq!(
-            merged(bib, "c", "a", true)[0].0,
-            Place::of(&Text::new(bib), 41..78)
-        );
-        assert_eq!(
-            merged("@book{a, title={T}}\n", "a", "b", true)[0].0.length,
-            20
-        );
+        let expected = Place::of(&Text::new(bib), 41..78);
+        assert_eq!(merged(bib, "c", "a", true)[0].0, expected);
+        let alone = merged("@book{a, title={T}}\n", "a", "b", true);
+        assert_eq!(alone[0].0.length, 20);
     }
 
     #[test]
     fn an_ambiguous_key_is_never_a_merge_target_or_source() {
         let bib = "@book{one, title={A}}\n@book{two, title={A}}\n@book{one, title={B}}";
-        assert!(tidied(bib, &["*"]).iter().all(|f| f.3.is_none()));
-        assert!(
-            tidied(&bib.replace("one, title={B}", "ONE, title={B}"), &["*"])
-                .iter()
-                .all(|f| f.3.is_none())
-        );
+        let cased = bib.replace("one, title={B}", "ONE, title={B}");
+        for bib in [bib, &cased] {
+            assert!(tidied(bib, &["*"]).iter().all(|(.., fix)| fix.is_none()));
+        }
         assert!(merged("@book{one,}\n\n@book{one,}", "one", "two", true).is_empty());
         let bibs = [("refs.bib".into(), bib.into())];
         for (remove, keep) in [("one", "two"), ("two", "one")] {
-            assert_eq!(
-                mergeable(&bibs, remove, keep).unwrap_err().id,
-                "citation_defined_twice"
-            );
+            let refused = mergeable(&bibs, remove, keep).unwrap_err();
+            assert_eq!(refused.id, "citation_defined_twice");
         }
     }
 
@@ -542,10 +526,8 @@ mod tests {
         let removed = "  @book{b, title={😀}}\n\n";
         let bib = format!("{removed}    @inbook{{c, crossref={{b}}}}");
         let edits = merged(&bib, "b", "a", true);
-        assert_eq!(
-            edits[0].0,
-            Place::of(&Text::new(&bib), 0..utf16::len(removed))
-        );
+        let expected = Place::of(&Text::new(&bib), 0..utf16::len(removed));
+        assert_eq!(edits[0].0, expected);
         assert_eq!((edits[1].0.line, edits[1].0.column), (3, 25));
     }
 

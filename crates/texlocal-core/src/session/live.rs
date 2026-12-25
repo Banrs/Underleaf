@@ -16,12 +16,12 @@ use super::documents::Docs;
 use super::state::SessionSection;
 use super::watch::TreeIndex;
 use super::{Document, Msg};
-use crate::CoreError;
 use crate::events::{Event, LiveDocument, LivePage};
 use crate::projects::read_capped;
 use crate::settings::{self, Engine};
 use crate::texpresso::{LiveEvent, LiveRun, RunEnd};
-use crate::{messages, paths, synctex};
+use crate::{CoreError, Result};
+use crate::{file_text, messages, paths, synctex};
 
 mod sources;
 use sources::Sources;
@@ -119,7 +119,7 @@ impl Live {
         }
     }
 
-    pub fn pdf(&self, cx: &Core) -> Result<Option<PathBuf>, CoreError> {
+    pub fn pdf(&self, cx: &Core) -> Result<Option<PathBuf>> {
         let Some(pdf) = cx.pdf.live.as_ref().filter(|_| self.active()) else {
             return Ok(None);
         };
@@ -145,18 +145,15 @@ impl Live {
         }
     }
 
-    pub fn publish(&self, cx: &mut Core, docs: &Docs, alert: bool) {
+    pub fn publish(&self, cx: &mut Core, docs: &Docs) {
         cx.publish(SessionSection::Live(self.state(docs)));
-        if alert {
-            cx.emit(Event::LiveAlert);
-        }
     }
 
     pub fn show_log(&mut self, cx: &mut Core, docs: &Docs, shown: bool) {
         self.log_shown = shown;
         if !shown && self.phase == LivePhase::Stopped && !self.seen {
             self.seen = true;
-            self.publish(cx, docs, false);
+            self.publish(cx, docs);
         }
         self.publish_log(cx);
     }
@@ -172,7 +169,10 @@ impl Live {
         let alert = self.failure.is_some() && self.failure != self.reported;
         self.reported.clone_from(&self.failure);
         self.seen &= !alert;
-        self.publish(cx, docs, alert);
+        self.publish(cx, docs);
+        if alert {
+            cx.emit(Event::LiveAlert);
+        }
     }
 
     fn reset(&mut self, cx: &mut Core) {
@@ -200,7 +200,7 @@ impl Live {
         self.phase = LivePhase::Stopped;
         self.reset(cx);
         show(cx, None);
-        self.publish(cx, docs, false);
+        self.publish(cx, docs);
         self.publish_log(cx);
         cx.publish_pdf();
         if cx.auto_compile {
@@ -221,7 +221,7 @@ impl Live {
         self.phase = LivePhase::Starting;
         (self.failure, self.reported) = (None, None);
         self.reset(cx);
-        self.publish(cx, docs, false);
+        self.publish(cx, docs);
         let (tx, generation) = (cx.tx.clone(), self.generation);
         let sink = Box::new(move |event| {
             let _ = tx.send(Msg::Live(generation, event));
@@ -238,7 +238,7 @@ impl Live {
                 }
                 self.caret_settled();
                 self.mark();
-                self.publish(cx, docs, false);
+                self.publish(cx, docs);
                 self.publish_log(cx);
             }
             Err(error) => {
@@ -429,8 +429,7 @@ impl Live {
             if is_text(&path)
                 && let Ok(Some(bytes)) = read_capped(&file, MAX_FILE)
             {
-                let text = crate::lossy_string(bytes);
-                self.sources.send(&*run, &path, &text);
+                self.sources.send(&*run, &path, &file_text(bytes));
             }
         }
         if others {
@@ -475,7 +474,7 @@ impl Live {
                 if cx.timers.contains_key(&Timer::Restart) {
                     self.phase = LivePhase::Starting;
                     self.reset(cx);
-                    return self.publish(cx, docs, false);
+                    return self.publish(cx, docs);
                 }
                 if let Some(error) = error {
                     self.failure = Some(error);
@@ -511,7 +510,7 @@ impl Live {
     pub fn halted(&mut self, cx: &mut Core, docs: &Docs, halted: bool) {
         if self.halted != halted {
             self.halted = halted;
-            self.publish(cx, docs, false);
+            self.publish(cx, docs);
         }
     }
 
@@ -540,7 +539,7 @@ impl Live {
             Some(Issue { item, at })
         });
         self.issues = placed.collect();
-        self.publish(cx, docs, false);
+        self.publish(cx, docs);
     }
 
     fn issues_edited(&mut self, cx: &mut Core, docs: &Docs, path: &str, edit: &TextEdit) {
@@ -566,7 +565,7 @@ impl Live {
             }
         });
         if moved || self.issues.len() != count {
-            self.publish(cx, docs, false);
+            self.publish(cx, docs);
         }
     }
 
@@ -577,15 +576,12 @@ impl Live {
             let line = issue.item.line.unwrap_or_default();
             issue.at = doc.with(|source| source.line_start(line));
         }
-        self.publish(cx, docs, false);
+        self.publish(cx, docs);
     }
 }
 
 fn remember(cx: &Core, on: bool) {
-    let _ = settings::store_ui(&cx.project.ui, |ui| {
-        ui.live_preview = on;
-        Ok(())
-    });
+    let _ = settings::store_ui(&cx.project.ui, |ui| ui.live_preview = on);
 }
 
 #[cfg(test)]

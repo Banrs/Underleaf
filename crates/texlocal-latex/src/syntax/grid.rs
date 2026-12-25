@@ -9,13 +9,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::edit::{Change, map_selections};
-use super::scan::{Group, Scanner, Visit, blank_line, braced, tex_space};
+use super::scan::{Group, Scanner, Visit, blank_line, braced, spaces_end, tex_blank, tex_space};
 use super::{
     NEWLINE, SourceDocument, Text, TextEdit, TextRange, clamp, escaped, indentation, is, letter,
     span, splice,
 };
 use crate::message::Message;
-use crate::messages;
+use crate::{messages, utf16};
 
 const NEWLINE_COMMAND: &str = "tabularnewline";
 
@@ -56,7 +56,7 @@ fn rule(name: &str) -> Option<&'static str> {
     })
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TableGrid {
     pub(crate) environment: String,
@@ -159,10 +159,10 @@ struct Found<'a> {
 impl SourceDocument {
     fn table_at(&mut self, selection: TextRange) -> Option<Found<'_>> {
         let caret = clamp(selection, self.text.len()).start as usize;
+        let table = |g: &&Group| g.environment().is_some_and(|e| ENVIRONMENTS.contains(&e));
         let units = &self.text.units;
         let mut scanner = self.scans.resume(&self.text, caret, caret).scanner;
         scanner.run(units, caret, &mut ());
-        let table = |g: &&Group| g.environment().is_some_and(|e| ENVIRONMENTS.contains(&e));
         let open = scanner.groups().find(table)?.open;
         let mut scanner = self.scans.resume(&self.text, open, open).scanner;
         scanner.run(units, open, &mut ());
@@ -344,9 +344,8 @@ fn read(source: &Text, mut scanner: Scanner) -> Found<'_> {
     };
     if let (Some((start, on_row)), Some(close)) = (caption, &close) {
         // A caption after the last row needs no end.
-        let blank = |u: &&u16| tex_space(**u) || **u == NEWLINE;
-        let written = &units[start..close.start];
-        let end = close.start - written.iter().rev().take_while(blank).count();
+        let written = units[start..close.start].iter().rev();
+        let end = close.start - written.take_while(|&&u| tex_blank(u)).count();
         rows.item_on(start..end, on_row);
     }
     let range = open..close.as_ref().map_or(units.len(), |close| close.end);
@@ -371,8 +370,7 @@ fn table(
     let unread = messages::table_columns_unread;
     let spec_range = spec_range.unwrap_or_default();
     let written = &units[spec_range.clone()];
-    let spec = columns(written)
-        .ok_or_else(|| unread(format!("{{{}}}", String::from_utf16_lossy(written))))?;
+    let spec = columns(written).ok_or_else(|| unread(format!("{{{}}}", utf16::lossy(written))))?;
     for (index, row) in rows.iter_mut().enumerate() {
         for cell in &mut row.cells {
             let spans = |at| control_word(units, at).as_deref() == Some("multicolumn");
@@ -409,8 +407,8 @@ fn table(
         }
     }
     let second = rows.iter().find_map(|row| row.cells.get(1));
-    let blank = |&u: &u16| tex_space(u) || u == NEWLINE;
-    let spaced = second.is_none_or(|c| units.get(c.raw.start).is_some_and(blank));
+    let blank = |cell: &Cell| units.get(cell.raw.start).is_some_and(|&u| tex_blank(u));
+    let spaced = second.is_none_or(blank);
     Ok(Table {
         source,
         spec_range,
@@ -485,10 +483,10 @@ impl Building<'_> {
 }
 
 fn cell(units: &[u16], raw: Range<usize>) -> Cell {
-    let blank = |u: &u16| tex_space(*u) || *u == NEWLINE;
-    let start = raw.start + units[raw.clone()].iter().take_while(|u| blank(u)).count();
+    let leading = units[raw.clone()].iter().take_while(|&&u| tex_blank(u));
+    let start = raw.start + leading.count();
     let mut end = raw.end;
-    while end > start && blank(&units[end - 1]) && !escaped(units, end - 1) {
+    while end > start && tex_blank(units[end - 1]) && !escaped(units, end - 1) {
         end -= 1;
     }
     let spaced = raw.start < raw.end && matches!(units[raw.start], 0x20 | 0x09);
@@ -508,7 +506,7 @@ fn cell(units: &[u16], raw: Range<usize>) -> Cell {
 fn control_word(units: &[u16], at: usize) -> Option<String> {
     let rest = units.get(at..)?.strip_prefix(&[u16::from(b'\\')])?;
     let name = rest.iter().take_while(|&&u| letter(u)).count();
-    (name > 0).then(|| String::from_utf16_lossy(&rest[..name]))
+    (name > 0).then(|| utf16::lossy(&rest[..name]))
 }
 
 /// Whether a row ends at `at`: at `\\`, or at `\tabularnewline`, which ends one where a column has given `\\`
@@ -540,7 +538,7 @@ fn past_group(units: &[u16], at: usize) -> Option<usize> {
 /// Past a command's arguments, each opening with a character of `arguments` where it is there.
 fn arguments_end(units: &[u16], mut end: usize, arguments: &str) -> usize {
     for open in arguments.chars() {
-        let at = end + units[end..].iter().take_while(|&&u| tex_space(u)).count();
+        let at = spaces_end(units, end);
         if units.get(at).is_some_and(|&u| is(u, open))
             && let Some(past) = past_group(units, at)
         {
@@ -566,10 +564,7 @@ fn columns(spec: &[u16]) -> Option<Spec> {
             '*' => {
                 // Expand only at column level. Charge nested and empty repeats before copying.
                 let count = group()?;
-                let n: usize = String::from_utf16_lossy(&text[i + 2..count - 1])
-                    .trim()
-                    .parse()
-                    .ok()?;
+                let n: usize = utf16::lossy(&text[i + 2..count - 1]).trim().parse().ok()?;
                 let end = past_group(&text, count)?;
                 let copied = count + 1..end - 1;
                 let written = n.checked_mul(copied.len())?.max(1);
@@ -676,18 +671,15 @@ impl Found<'_> {
         let mut grid = TableGrid {
             environment: self.environment.clone(),
             range: span(self.range.start, self.range.len()),
-            columns: vec![],
-            rules: vec![],
-            rows: vec![],
-            after: vec![],
             refused: self.table.as_ref().err().cloned(),
+            ..TableGrid::default()
         };
         let Ok(table) = &self.table else {
             return grid;
         };
         let strings = |ranges: &[Range<usize>]| ranges.iter().map(|r| table.string(r)).collect();
         let spec = &table.spec;
-        let text = |range: Range<usize>| String::from_utf16_lossy(&spec.text[range]);
+        let text = |range: Range<usize>| utf16::lossy(&spec.text[range]);
         let column = |(column, core): (&Range<usize>, &Range<usize>)| TableGridColumn {
             align: match char::from_u32(u32::from(spec.text[core.start])) {
                 Some('l') => Some(ColumnAlign::Left),
@@ -721,7 +713,7 @@ impl Found<'_> {
 
 impl Table<'_> {
     fn string(&self, range: &Range<usize>) -> String {
-        String::from_utf16_lossy(&self.source.units[range.clone()])
+        self.source.string(range.clone())
     }
 
     fn gap(&self) -> &'static str {
@@ -789,7 +781,7 @@ impl Table<'_> {
             .chain(&self.rows)
             .map(|row| self.before(row.start()))
             .find(|before| blank_line(before))
-            .map_or_else(String::new, String::from_utf16_lossy)
+            .map_or_else(String::new, utf16::lossy)
     }
 
     /// The cells starting column `j` that a separator follows on their line, and the place of those separators, if
@@ -822,14 +814,12 @@ impl Table<'_> {
     }
 
     fn spec_rewrite(&self, spec: &[u16]) -> (Range<usize>, String) {
-        (self.spec_range.clone(), String::from_utf16_lossy(spec))
+        (self.spec_range.clone(), utf16::lossy(spec))
     }
 
     fn recount(&self, cell: &Cell, by: isize) -> (Range<usize>, String) {
-        let count = cell
-            .count
-            .clone()
-            .expect("a cell of several columns has a count");
+        let count = cell.count.clone();
+        let count = count.expect("a cell of several columns has a count");
         (count, cell.columns.saturating_add_signed(by).to_string())
     }
 
@@ -838,10 +828,8 @@ impl Table<'_> {
         &self,
         map: impl Fn(usize, usize) -> Option<(usize, usize)>,
     ) -> Vec<(Range<usize>, String)> {
-        let items = self
-            .rows
-            .iter()
-            .flat_map(|row| row.before.iter().chain(&row.after));
+        let rows = self.rows.iter();
+        let items = rows.flat_map(|row| row.before.iter().chain(&row.after));
         let renumber = |item: &Range<usize>| {
             let rule = self.string(item);
             let found = RULE_COLUMNS.captures(&rule)?;
@@ -887,10 +875,11 @@ impl Table<'_> {
         cell: usize,
         text: &str,
     ) -> Result<Option<Rewrite>, Message> {
-        let Some(r) = self.rows.get(row) else {
-            return Ok(None);
-        };
-        let Some(c) = r.cells.get(cell) else {
+        let row_and_cell = self
+            .rows
+            .get(row)
+            .and_then(|r| Some((r, r.cells.get(cell)?)));
+        let Some((r, c)) = row_and_cell else {
             return Ok(None);
         };
         let line = &self.source.units[c.text.end..self.source.around(c.text.end).next];
@@ -1008,14 +997,11 @@ impl Table<'_> {
             return line.trim_end().to_owned();
         };
         let rules = |row: &Row| {
-            let rules = row
-                .after
-                .iter()
-                .take_while(|item| !is(self.source.units[item.start], '%') && !self.stays(item));
-            rules
-                .map(|item| self.string(item))
-                .collect::<Vec<_>>()
-                .join(" ")
+            let kept =
+                |item: &&Range<usize>| !is(self.source.units[item.start], '%') && !self.stays(item);
+            let rules = row.after.iter().take_while(kept);
+            let rules: Vec<String> = rules.map(|item| self.string(item)).collect();
+            rules.join(" ")
         };
         let mut ends = self.rows.iter().map(rules);
         let first = ends.next().unwrap_or_default();
@@ -1037,10 +1023,8 @@ impl Table<'_> {
             rules.then_some(items.first()?.start..items.last()?.end)
         };
         let stays = |item: &Range<usize>| self.stays(item);
-        let below = self
-            .rows
-            .get(row + 1)
-            .map_or(&self.after, |next| &next.before);
+        let next = self.rows.get(row + 1);
+        let below = next.map_or(&self.after, |next| &next.before);
         let below = below.split(stays).next().unwrap_or_default();
         let below = if r.after.iter().any(stays) {
             &[]
@@ -1054,12 +1038,8 @@ impl Table<'_> {
             _ => None,
         };
         let removals = std::iter::once(r.start()..self.line_end(r)).chain(gone);
-        Some((
-            removals
-                .map(|range| (self.removal(range), String::new()))
-                .collect(),
-            None,
-        ))
+        let removals = removals.map(|range| (self.removal(range), String::new()));
+        Some((removals.collect(), None))
     }
 
     /// A blank column put left or right of a column, with a copy of its spec and an empty cell in every row that
@@ -1201,5 +1181,5 @@ fn contained(text: &str, follows: char) -> Result<String, Message> {
     if scanner.groups().next().is_some() {
         return Err(messages::table_cell_unbalanced());
     }
-    Ok(String::from_utf16_lossy(&written))
+    Ok(utf16::lossy(&written))
 }

@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use crate::facts::Place;
 
 const WORD_START: i64 = 8;
@@ -20,7 +18,6 @@ fn fold_into(s: &str, match_case: bool, out: &mut String) {
 
 pub struct Query {
     text: String,
-    chars: usize,
     match_case: bool,
     whole_word: bool,
 }
@@ -30,59 +27,57 @@ impl Query {
         let mut folded = String::new();
         fold_into(text, match_case, &mut folded);
         Self {
-            chars: folded.chars().count(),
             text: folded,
             match_case,
             whole_word,
         }
     }
 
-    fn in_line(&self, line: &str, folded: &mut String) -> Vec<Range<usize>> {
-        let mut found = Vec::new();
-        if self.text.is_empty() {
-            return found;
-        }
-        fold_into(line, self.match_case, folded);
-        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let (mut from, mut chars) = (0, 0);
-        while let Some(at) = folded[from..].find(&self.text) {
-            let (start, end) = (from + at, from + at + self.text.len());
-            chars += folded[from..start].chars().count();
-            if self.whole_word
-                && (word(folded[..start].chars().next_back()) || word(folded[end..].chars().next()))
-            {
-                let next = folded[start..].chars().next().map_or(1, char::len_utf8);
-                (from, chars) = (start + next, chars + 1);
-                continue;
-            }
-            found.push(chars..chars + self.chars);
-            (from, chars) = (end, chars + self.chars);
-        }
-        found
-    }
-
     pub fn places(&self, text: &str) -> Vec<Place> {
-        let (mut places, mut folded) = (Vec::new(), String::new());
-        for (i, line) in text.split('\n').enumerate() {
-            let found = self.in_line(line, &mut folded);
-            if found.is_empty() {
-                continue;
+        let mut places = Vec::new();
+        let Some(first) = self.text.chars().next() else {
+            return places;
+        };
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        // `\cite` begins with no letter, so one straight before it doesn't make it part of a longer word.
+        let edge = |c| self.whole_word && word(c);
+        let (starts, ends) = (edge(Some(first)), edge(self.text.chars().next_back()));
+        let mut folded = String::new();
+        for (line, source) in (1..).zip(text.split('\n')) {
+            fold_into(source, self.match_case, &mut folded);
+            let (mut columns, mut from) = (Vec::new(), 0);
+            while let Some(at) = folded[from..].find(&self.text) {
+                let (start, end) = (from + at, from + at + self.text.len());
+                if starts && word(folded[..start].chars().next_back())
+                    || ends && word(folded[end..].chars().next())
+                {
+                    from = start + first.len_utf8();
+                    continue;
+                }
+                if columns.is_empty() {
+                    columns = self.columns(source);
+                }
+                places.push(Place {
+                    line,
+                    column: columns[start],
+                    length: columns[end] - columns[start],
+                });
+                from = end;
             }
-            // Folding maps each source character to exactly one character.
-            let mut units = 0;
-            let offsets: Vec<usize> = std::iter::once(0)
-                .chain(line.chars().map(|c| {
-                    units += c.len_utf16();
-                    units
-                }))
-                .collect();
-            places.extend(found.into_iter().map(|at| Place {
-                line: i as u32 + 1,
-                column: offsets[at.start] as u32,
-                length: (offsets[at.end] - offsets[at.start]) as u32,
-            }));
         }
         places
+    }
+
+    /// The UTF-16 column each byte of a line's folded text comes from, and that of the line's end.
+    fn columns(&self, line: &str) -> Vec<u32> {
+        let (mut columns, mut units) = (Vec::with_capacity(line.len() + 1), 0);
+        for c in line.chars() {
+            let folded = if self.match_case { c } else { fold(c) };
+            columns.extend(std::iter::repeat_n(units, folded.len_utf8()));
+            units += c.len_utf16() as u32;
+        }
+        columns.push(units);
+        columns
     }
 }
 

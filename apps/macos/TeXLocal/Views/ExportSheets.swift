@@ -3,14 +3,14 @@ import UniformTypeIdentifiers
 
 struct PandocSheet: View {
     @Environment(WindowModel.self) private var window
-    let offer: PandocOffer
 
     var body: some View {
         DialogSheet(title: "Install Pandoc?",
                     message: "TeXLocal converts Word and other documents with Pandoc 3.1.6 or later, which it didn’t find on this Mac. It can download the official release from GitHub, about 36 MB, for its own use.",
                     action: "Install", enabled: true, working: "Downloading Pandoc…") {
             try await window.app.core.call(InstallPandoc())
-            window.afterPandoc = offer.resume
+            // Read now, as another document can have joined the offer while Pandoc downloaded.
+            if case .pandoc(let offer) = window.sheet { window.afterPandoc = offer.resume }
         } fields: {}
     }
 }
@@ -31,7 +31,8 @@ struct SubmissionSheet: View {
         .fileExporter(isPresented: $file.isPresent(), item: file, contentTypes: [.zip], defaultFilename: file?.name) { result in
             switch result {
             case .success: if exported?.isClean == true { dismiss() }
-            case .failure(let error): failure = error.localizedDescription
+            // No copy was saved, so what to check in it isn't shown.
+            case .failure(let error): (exported, failure) = (nil, error.localizedDescription)
             }
         }
         .fileExporterFilenameLabel("Export As:")

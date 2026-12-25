@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::scan::{self, Group, Scanner};
-use super::{INDENT, SourceDocument, Text, TextRange, catalog, indentation, is, range};
+use super::{INDENT, SourceDocument, Text, TextRange, catalog, is, range};
 use crate::facts::{Defined, Definitions, Facts, FilePlace, Input, Named, Place};
 use crate::utf16;
 use crate::{FileKind, file_kind, same_folded, segments};
@@ -164,7 +164,7 @@ impl SourceDocument {
         let cut = &text.units[start.min(from) as usize..from as usize];
         let run = cut.iter().rev().take_while(|&&u| is(u, '\\')).count();
         let from = start.max(from - run as u32);
-        let before = String::from_utf16_lossy(&text.units[from as usize..caret as usize]);
+        let before = text.string(from as usize..caret as usize);
         let catalog = &*catalog::CATALOG;
         let offer = |start: usize, kind: SymbolKind, items: Vec<Completion>| {
             (!items.is_empty()).then(|| Completions {
@@ -334,7 +334,7 @@ impl SourceDocument {
         let end = last.map_or_else(|| text.bounds(window).end, |last| text.lines[last] as usize);
         let start = text.lines[first] as usize;
         let from = start.max(scanner.i);
-        let paragraph = " ".repeat(from - start) + &utf16::lossy(&text.units[from..end]);
+        let paragraph = " ".repeat(from - start) + &text.string(from..end);
         let own = Facts::read(&paragraph, kind);
         self.symbol_in(&own, first, at)
     }
@@ -527,8 +527,7 @@ fn cited<'a>(citations: &[&'a Named], typed: &str) -> Vec<&'a Named> {
 }
 
 pub(crate) fn expand(source: &Text, at: u32, snippet: &str) -> (String, Vec<SnippetField>) {
-    let line = source.line(source.line_index(at));
-    let indentation = String::from_utf16_lossy(&line[..indentation(line)]);
+    let indentation = source.indent(source.line_index(at));
     let snippet = snippet
         .replace('\t', INDENT)
         .replace('\n', &format!("\n{indentation}"));

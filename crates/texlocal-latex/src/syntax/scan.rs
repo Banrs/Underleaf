@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use super::stack::Stack;
 use super::{NAME, NEWLINE, ascii, catalog::CATALOG, is, letter};
+use crate::utf16;
 
 pub(crate) fn closing_brace(body: &str) -> Option<usize> {
     let (mut depth, mut slashes) = (1, 0);
@@ -22,11 +23,15 @@ pub(crate) fn tex_space(u: u16) -> bool {
     matches!(u, 0x09 | 0x0d | 0x20)
 }
 
+pub(crate) fn tex_blank(u: u16) -> bool {
+    tex_space(u) || u == NEWLINE
+}
+
 pub(crate) fn blank_line(line: &[u16]) -> bool {
     line.iter().all(|&u| tex_space(u))
 }
 
-fn spaces_end(src: &[u16], from: usize) -> usize {
+pub(crate) fn spaces_end(src: &[u16], from: usize) -> usize {
     from + src[from..].iter().take_while(|&&u| tex_space(u)).count()
 }
 
@@ -34,7 +39,7 @@ pub(super) fn paragraph_end(src: &[u16], at: usize) -> bool {
     src.get(spaces_end(src, at + 1)) == Some(&NEWLINE)
 }
 
-pub(super) fn find(src: &[u16], from: usize, needle: &[u16]) -> Option<usize> {
+pub(crate) fn find(src: &[u16], from: usize, needle: &[u16]) -> Option<usize> {
     let tail = src.get(from..)?;
     if needle.is_empty() {
         return Some(from);
@@ -93,18 +98,20 @@ pub(crate) fn braced(units: &[u16], name_end: usize) -> (Option<(String, Range<u
         }
     });
     let span = span.filter(|_| closed);
-    let found = span.map(|span| (String::from_utf16_lossy(&text), span));
+    let found = span.map(|span| (utf16::lossy(&text), span));
     (found, stop)
+}
+
+/// Whether a command reads its first argument as written, where a `%` starts no comment.
+pub(super) fn takes_address(command: &str) -> bool {
+    matches!(command, "url" | "href" | "nolinkurl" | "path")
 }
 
 const NAME_WINDOW: usize = 64;
 
 pub(crate) fn environment_name(src: &[u16], from: usize) -> Option<(&[u16], usize)> {
     let window = &src[from..(from + NAME_WINDOW).min(src.len())];
-    let leading = window
-        .iter()
-        .take_while(|&&u| tex_space(u) || u == NEWLINE)
-        .count();
+    let leading = window.iter().take_while(|&&u| tex_blank(u)).count();
     let rest = &window[leading..];
     if !rest.first().is_some_and(|&u| is(u, '{')) {
         return None;
@@ -113,7 +120,7 @@ pub(crate) fn environment_name(src: &[u16], from: usize) -> Option<(&[u16], usiz
     is(rest[close], '}').then_some((&rest[1..close], from + leading + close + 1))
 }
 
-/// Where the code after `\verb`, `\lstinline` or `\mintinline` ends on its line: past its options and its closing
+/// Where the code after `\verb`, `\Verb`, `\lstinline` or `\mintinline` ends on its line: past its options and its closing
 /// delimiter, or at the line's end if nothing closes it.
 pub(crate) fn inline_code_end(line: &[u16], mut i: usize, name: &str) -> usize {
     let at = |i: usize, c| line.get(i).is_some_and(|&u| is(u, c));
@@ -279,7 +286,7 @@ impl Scanner {
         let command = self.stack.top().and_then(|group| group.command);
         command.is_some_and(|(start, name_end)| {
             let mut buf = [0; NAME];
-            matches!(ascii(&src[start + 1..name_end], &mut buf), "url" | "href")
+            takes_address(ascii(&src[start + 1..name_end], &mut buf))
         })
     }
 
@@ -366,7 +373,7 @@ impl Scanner {
         let mut buf = [0; NAME];
         let name = ascii(&src[name_start..name_end], &mut buf);
         let (code, read) = match name {
-            "verb" | "lstinline" | "mintinline" => (true, self.verb(src, name)),
+            "verb" | "Verb" | "lstinline" | "mintinline" => (true, self.verb(src, name)),
             "begin" | "end" => self.environment(src, start, name == "end", in_math, visit),
             _ => {
                 self.text_argument = in_math && CATALOG.text_commands.contains(name);
@@ -387,7 +394,8 @@ impl Scanner {
     fn verb(&mut self, src: &[u16], name: &str) -> usize {
         let line_end = find(src, self.i, &[NEWLINE]).unwrap_or(src.len());
         let line = &src[..line_end];
-        let starred = name == "verb" && line.get(self.i).is_some_and(|&u| is(u, '*'));
+        let starred =
+            matches!(name, "verb" | "Verb") && line.get(self.i).is_some_and(|&u| is(u, '*'));
         self.i = inline_code_end(line, self.i + starred as usize, name);
         line_end + 1
     }
@@ -404,7 +412,7 @@ impl Scanner {
         let Some((name, after)) = environment_name(src, self.i) else {
             return (false, read);
         };
-        let name = String::from_utf16_lossy(name);
+        let name = utf16::lossy(name);
         let name = name.trim();
         self.i = after;
         if end {

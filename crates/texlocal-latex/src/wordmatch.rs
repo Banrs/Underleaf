@@ -4,6 +4,7 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::diff::common;
 use crate::syntax::TextRange;
 use crate::utf16;
 
@@ -135,17 +136,9 @@ fn occurrences<'a>(text: &'a [char], word: &'a [char]) -> impl Iterator<Item = u
 }
 
 fn evidence(from: &Letters, word: &Range<usize>, to: &Letters, k: usize) -> (usize, usize, usize) {
-    let before = from.chars[..word.start]
-        .iter()
-        .rev()
-        .zip(to.chars[..k].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let after = from.chars[word.end..]
-        .iter()
-        .zip(&to.chars[k + word.len()..])
-        .take_while(|(a, b)| a == b)
-        .count();
+    let (earlier, later) = (&from.chars[..word.start], &from.chars[word.end..]);
+    let before = common(earlier.iter().rev(), to.chars[..k].iter().rev());
+    let after = common(later.iter(), to.chars[k + word.len()..].iter());
     (before, after, to.edges(k, word.len()))
 }
 

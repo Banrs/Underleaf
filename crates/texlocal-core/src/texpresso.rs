@@ -17,7 +17,7 @@ use crate::paths::{self, Project};
 use crate::process::{self, Processes, Tree};
 use crate::stamp::Stamp;
 use crate::tex::find_tool;
-use crate::{CoreError, lock, settings, sys, tail};
+use crate::{CoreError, Result, lock, settings, sys, tail};
 
 const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_LOG: usize = 16 * 1024 * 1024;
@@ -70,7 +70,7 @@ pub trait Preview: Send + Sync {
         texpresso_path: &str,
         path_env: &str,
         sink: Sink,
-    ) -> Result<Arc<dyn LiveRun>, CoreError>;
+    ) -> Result<Arc<dyn LiveRun>>;
 }
 
 /// A running TeXpresso, which takes the messages of its protocol; offsets are in bytes.
@@ -180,15 +180,12 @@ impl Session {
         (session, queued)
     }
     fn end(&self, error: Option<Message>) {
-        let link = {
-            let mut state = lock(&self.state);
-            let link = state.link.take();
-            if link.is_some() {
-                state.failed = error.is_some();
-            }
-            link
+        let mut state = lock(&self.state);
+        let Some(link) = state.link.take() else {
+            return;
         };
-        let Some(link) = link else { return };
+        state.failed = error.is_some();
+        drop(state);
         link.tree.kill();
         remove_pdf_folder(&self.pdf);
         (self.sink)(LiveEvent::Ended(error));
@@ -207,13 +204,8 @@ impl LiveRun for Session {
         self.send(&json!(["open", self.root.join(rel), text]));
     }
     fn change(&self, rel: &str, offset: usize, remove: usize, text: &str) {
-        self.send(&json!([
-            "change",
-            self.root.join(rel),
-            offset,
-            remove,
-            text
-        ]));
+        let path = self.root.join(rel);
+        self.send(&json!(["change", path, offset, remove, text]));
     }
     fn view(&self, first: u32, last: u32) {
         self.send(&json!(["view", first, last.max(first)]));
@@ -313,7 +305,7 @@ impl Preview for Manager {
         texpresso_path: &str,
         path_env: &str,
         sink: Sink,
-    ) -> Result<Arc<dyn LiveRun>, CoreError> {
+    ) -> Result<Arc<dyn LiveRun>> {
         let root = fs::canonicalize(&project.root)?;
         let main = settings::read_settings(&project.settings).main_file;
         let main = paths::safe_path(&root, &main)?;
@@ -446,12 +438,10 @@ async fn read_output(reader: impl AsyncRead + Unpin, session: Arc<Session>, prot
     }
 }
 
-fn apply_message(session: &Session, mut message: Value) {
-    let verb = message[0].as_str().unwrap_or_default();
-    let number = |index: usize| message[index].as_u64().and_then(|n| u32::try_from(n).ok());
+fn apply_message(session: &Session, message: Value) {
     let protocol_seen = {
         let mut state = lock(&session.state);
-        if !state.protocol_seen && verb == "live" && message[1] == LIVE_VERSION {
+        if !state.protocol_seen && message[0] == "live" && message[1] == LIVE_VERSION {
             state.protocol_seen = true;
             return;
         }
@@ -460,40 +450,39 @@ fn apply_message(session: &Session, mut message: Value) {
     if !protocol_seen {
         return session.end(Some(messages::live_unpatched()));
     }
-    let event = match verb {
-        "page" => match (number(1), message.get_mut(2).map(Value::take)) {
-            (Some(page), Some(Value::String(pdf))) => LiveEvent::Page { page, pdf },
-            _ => return,
-        },
-        "pdf" => match document(session, message) {
-            Some(event) => event,
-            None => return,
-        },
-        "done" => match serde_json::from_value(message.get_mut(1).map(Value::take).into()) {
-            Ok(run) => LiveEvent::Done(run),
-            Err(_) => return,
-        },
-        "synced" => match message[2].as_u64() {
-            Some(revision) => LiveEvent::Synced(revision),
-            None => return,
-        },
-        "truncate" | "append" => {
-            let mut state = lock(&session.state);
-            let output = match message[1].as_str() {
-                Some("out") => &mut state.output,
-                Some("log") => &mut state.log,
-                _ => return,
+    if let Some(event) = event(session, message) {
+        (session.sink)(event);
+    }
+}
+
+/// What a message says happened, if it is one of the protocol's.
+fn event(session: &Session, mut message: Value) -> Option<LiveEvent> {
+    Some(match message[0].as_str()? {
+        "page" => {
+            let page = u32::try_from(message[1].as_u64()?).ok()?;
+            let Value::String(pdf) = message.get_mut(2)?.take() else {
+                return None;
             };
-            match (verb, message[2].as_u64(), message[3].as_str()) {
-                ("truncate", Some(end), _) => output.truncate(end),
-                ("append", Some(offset), Some(text)) => output.append(offset, text.as_bytes()),
-                _ => return,
+            LiveEvent::Page { page, pdf }
+        }
+        "pdf" => document(session, message)?,
+        "done" => LiveEvent::Done(serde_json::from_value(message.get_mut(1)?.take()).ok()?),
+        "synced" => LiveEvent::Synced(message[2].as_u64()?),
+        verb @ ("truncate" | "append") => {
+            let mut state = lock(&session.state);
+            let output = match message[1].as_str()? {
+                "out" => &mut state.output,
+                "log" => &mut state.log,
+                _ => return None,
+            };
+            match (verb, message[2].as_u64()?, message[3].as_str()) {
+                ("truncate", end, _) => output.truncate(end),
+                (_, offset, text) => output.append(offset, text?.as_bytes()),
             }
             LiveEvent::Log
         }
-        _ => return,
-    };
-    (session.sink)(event);
+        _ => return None,
+    })
 }
 
 fn document(session: &Session, message: Value) -> Option<LiveEvent> {
@@ -542,10 +531,8 @@ mod tests {
     }
 
     fn typesets(events: &[LiveEvent]) -> usize {
-        events
-            .iter()
-            .filter(|e| matches!(e, LiveEvent::Done(_)))
-            .count()
+        let done = events.iter().filter(|e| matches!(e, LiveEvent::Done(_)));
+        done.count()
     }
 
     async fn typed(run: &dyn LiveRun, at: usize, keys: &str) {
@@ -679,8 +666,6 @@ mod tests {
     #[ignore = "needs TeX and TeXpresso"]
     async fn typing_typesets_the_view_then_the_rest_once_it_settles() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("p");
-        fs::create_dir(&root).unwrap();
         let para = "A sentence that fills a line of the page. ".repeat(60);
         let section = |n: usize| {
             let next = n % 8 + 1;
@@ -692,14 +677,7 @@ mod tests {
         let text = format!(
             "\\documentclass{{article}}\n\\begin{{document}}\n\\tableofcontents\n{sections}\\end{{document}}\n"
         );
-        fs::write(root.join("main.tex"), &text).unwrap();
-        let project = Project {
-            build: root.join("build"),
-            root,
-            settings: dir.path().join("settings.json"),
-            ui: dir.path().join("ui.json"),
-            history: dir.path().join("history"),
-        };
+        let project = crate::testing::project(&dir.path().join("p"), &[("main.tex", &text)]);
         let (tx, events) = channel();
         let sink: Sink = Box::new(move |event| drop(tx.send(event)));
         let manager = Manager::new(Arc::default(), dir.path().join("cache"));
@@ -724,14 +702,10 @@ mod tests {
                 _ => None,
             });
         let pages: Vec<u32> = pages.collect();
-        assert!(
-            !pages.is_empty() && pages.iter().all(|&page| page == 0),
-            "{pages:?}"
-        );
-        assert!(
-            (1..=3).contains(&typesets(&settling)),
-            "the rest once, then at most two passes"
-        );
+        assert!(!pages.is_empty(), "the page in view");
+        assert!(pages.iter().all(|&page| page == 0), "{pages:?}");
+        let rest = typesets(&settling);
+        assert!((1..=3).contains(&rest), "once, then at most two passes");
 
         let last = text.rfind("A sentence").unwrap();
         run.caret("main.tex", last);
@@ -740,10 +714,7 @@ mod tests {
 
         typed(&*run, text.find("{Part 1}").unwrap() + 5, "xy").await;
         let retitled = typesets(&heard(&events, Duration::from_secs(6)));
-        assert!(
-            (2..=3).contains(&retitled),
-            "the run and at most two passes"
-        );
+        assert!((2..=3).contains(&retitled), "the run and at most two");
         run.stop();
     }
 }

@@ -5,10 +5,6 @@ fn pasted(html: &str) -> String {
     latex(&html::read(html), false)
 }
 
-fn lines(lines: &[&str]) -> String {
-    lines.join("\n")
-}
-
 #[test]
 fn a_chrome_fragment_keeps_its_emphasis_link_and_nested_list() {
     let html = concat!(
@@ -17,17 +13,15 @@ fn a_chrome_fragment_keeps_its_emphasis_link_and_nested_list() {
         "<ul style=\"color: rgb(0, 0, 0);\"><li>One<ul><li>Nested <strong>item</strong></li></ul></li>",
         "<li>Two</li></ul><br class=\"Apple-interchange-newline\">",
     );
-    let expected = lines(&[
-        "Some \\textbf{bold}, \\emph{italic} and \\href{https://example.com/a?b=1\\#c}{a link}.",
-        "",
-        "\\begin{itemize}",
-        "  \\item One",
-        "    \\begin{itemize}",
-        "      \\item Nested \\textbf{item}",
-        "    \\end{itemize}",
-        "  \\item Two",
-        "\\end{itemize}",
-    ]);
+    let expected = r"Some \textbf{bold}, \emph{italic} and \href{https://example.com/a?b=1\#c}{a link}.
+
+\begin{itemize}
+  \item One
+    \begin{itemize}
+      \item Nested \textbf{item}
+    \end{itemize}
+  \item Two
+\end{itemize}";
     assert_eq!(pasted(html), expected);
 }
 
@@ -60,15 +54,13 @@ fn google_docs_formatting_comes_from_each_spans_style_inside_its_normal_weight_w
         "</p></li></ul></b>",
     ]
     .concat();
-    let expected = lines(&[
-        "\\subsection{Results}",
-        "",
-        "The \\textbf{mean} was \\emph{higher} in \\underline{every} trial\\textsuperscript{2}.",
-        "",
-        "\\begin{itemize}",
-        "  \\item A point",
-        "\\end{itemize}",
-    ]);
+    let expected = r"\subsection{Results}
+
+The \textbf{mean} was \emph{higher} in \underline{every} trial\textsuperscript{2}.
+
+\begin{itemize}
+  \item A point
+\end{itemize}";
     assert_eq!(pasted(&html), expected);
 }
 
@@ -99,27 +91,25 @@ fn word_list_paragraphs_become_nested_lists_without_their_markers() {
         "<!--EndFragment--></body></html>",
     ]
     .concat();
-    let expected = lines(&[
-        "\\section{Introduction}",
-        "",
-        "Word’s \\textbf{bold} and \\emph{italic} text.",
-        "",
-        "\\begin{itemize}",
-        "  \\item First point",
-        "    \\begin{itemize}",
-        "      \\item A \\textbf{detail}",
-        "    \\end{itemize}",
-        "  \\item Second point",
-        "\\end{itemize}",
-        "",
-        "\\begin{enumerate}",
-        "  \\item Step one",
-        "    \\begin{enumerate}",
-        "      \\item Part",
-        "    \\end{enumerate}",
-        "  \\item Step two",
-        "\\end{enumerate}",
-    ]);
+    let expected = r"\section{Introduction}
+
+Word’s \textbf{bold} and \emph{italic} text.
+
+\begin{itemize}
+  \item First point
+    \begin{itemize}
+      \item A \textbf{detail}
+    \end{itemize}
+  \item Second point
+\end{itemize}
+
+\begin{enumerate}
+  \item Step one
+    \begin{enumerate}
+      \item Part
+    \end{enumerate}
+  \item Step two
+\end{enumerate}";
     assert_eq!(pasted(&html), expected);
 }
 
@@ -151,17 +141,15 @@ ul.ul1 {list-style-type: disc}
 </body>
 </html>
 "#;
-    let expected = lines(&[
-        "A \\textbf{bold} and \\emph{italic} start.",
-        "",
-        "\\begin{itemize}",
-        "  \\item First",
-        "    \\begin{itemize}",
-        "      \\item Inner",
-        "    \\end{itemize}",
-        "  \\item Second",
-        "\\end{itemize}",
-    ]);
+    let expected = r"A \textbf{bold} and \emph{italic} start.
+
+\begin{itemize}
+  \item First
+    \begin{itemize}
+      \item Inner
+    \end{itemize}
+  \item Second
+\end{itemize}";
     assert_eq!(pasted(html), expected);
 }
 
@@ -171,48 +159,38 @@ fn a_table_is_ruled_under_its_header_with_numbers_on_the_right() {
         "<table><thead><tr><td>Name</td><td>Score</td></tr></thead><tbody>",
         "<tr><td>Ada</td><td>10</td></tr><tr><td><b>Bob</b> &amp; co</td><td>9.5</td></tr></tbody></table>",
     );
-    let expected = lines(&[
-        "\\begin{tabular}{lr}",
-        "  \\toprule",
-        "  Name & Score \\\\",
-        "  \\midrule",
-        "  Ada & 10 \\\\",
-        "  \\textbf{Bob} \\& co & 9.5 \\\\",
-        "  \\bottomrule",
-        "\\end{tabular}",
-    ]);
+    let expected = r"\begin{tabular}{lr}
+  \toprule
+  Name & Score \\
+  \midrule
+  Ada & 10 \\
+  \textbf{Bob} \& co & 9.5 \\
+  \bottomrule
+\end{tabular}";
     assert_eq!(latex(&html::read(html), true), expected);
     let headed = "<table><tr><th>x</th><th>y</th></tr><tr><td>1<br>2</td><td>b</td></tr></table>";
     assert!(pasted(headed).contains("x & y \\\\\n  \\hline\n  1 2 & b \\\\"));
     let plain = "<table><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></table>";
-    let expected = lines(&[
-        "\\begin{tabular}{lr}",
-        "  \\hline",
-        "  a & 1 \\\\",
-        "  b & 2 \\\\",
-        "  \\hline",
-        "\\end{tabular}",
-    ]);
+    let expected = r"\begin{tabular}{lr}
+  \hline
+  a & 1 \\
+  b & 2 \\
+  \hline
+\end{tabular}";
     assert_eq!(pasted(plain), expected);
 }
 
 #[test]
 fn a_pasted_table_keeps_merged_cells_in_their_columns() {
     let down = "<table><tr><td rowspan=\"2\">A</td><td>1</td></tr><tr><td>2</td></tr></table>";
-    assert!(
-        pasted(down).contains("  A & 1 \\\\\n  & 2 \\\\\n"),
-        "{}",
-        pasted(down)
-    );
+    let down = pasted(down);
+    assert!(down.contains("  A & 1 \\\\\n  & 2 \\\\\n"), "{down}");
     let across = concat!(
         "<table><tr><th colspan=\"2\">X</th><th>Y</th></tr>",
         "<tr><td>a</td><td>b</td><td>c</td></tr></table>",
     );
-    assert!(
-        pasted(across).contains("  X & & Y \\\\\n"),
-        "{}",
-        pasted(across)
-    );
+    let across = pasted(across);
+    assert!(across.contains("  X & & Y \\\\\n"), "{across}");
 }
 
 #[test]
@@ -227,20 +205,16 @@ fn a_pasted_cell_keeps_lists_quotes_and_nested_tables_on_one_line() {
 
 #[test]
 fn latex_specials_are_escaped_and_unicode_kept() {
-    assert_eq!(
-        pasted("<p>100% &amp; a_b #1 $5 {x} ~ ^ \\</p>"),
-        "100\\% \\& a\\_b \\#1 \\$5 \\{x\\} \\textasciitilde{} \\textasciicircum{} \\textbackslash{}"
-    );
+    let expected = "100\\% \\& a\\_b \\#1 \\$5 \\{x\\} \\textasciitilde{} \\textasciicircum{} \\textbackslash{}";
+    assert_eq!(pasted("<p>100% &amp; a_b #1 $5 {x} ~ ^ \\</p>"), expected);
     assert_eq!(
         pasted(
             "<p>&ldquo;Café&rdquo; &#8212; &#x2019;tis&nbsp;1&hellip; &bogus; &amp;c &lt;b&gt;</p>"
         ),
         "“Café” — ’tis~1… \\&bogus; \\&c <b>"
     );
-    assert_eq!(
-        pasted("<p><code>a_b {}</code></p>"),
-        "\\texttt{a\\_b \\{\\}}"
-    );
+    let expected = "\\texttt{a\\_b \\{\\}}";
+    assert_eq!(pasted("<p><code>a_b {}</code></p>"), expected);
 }
 
 #[test]
@@ -255,32 +229,28 @@ fn white_space_collapses_and_leaves_wrappers_and_paragraph_ends() {
         "\\textbf{very bold \\emph{words}}"
     );
     assert_eq!(pasted("<p>one<br>\n two<br></p>"), "one\\\\\ntwo");
-    assert_eq!(
-        pasted("<pre>\nfn main() {\n    x\n}\n</pre>"),
-        "\\begin{verbatim}\nfn main() {\n    x\n}\n\\end{verbatim}"
-    );
+    let expected = "\\begin{verbatim}\nfn main() {\n    x\n}\n\\end{verbatim}";
+    assert_eq!(pasted("<pre>\nfn main() {\n    x\n}\n</pre>"), expected);
 }
 
 #[test]
 fn headings_quotes_and_numbered_lists_take_their_environments() {
     let html = "<h1>A</h1><h3>B</h3><h5>C</h5><h6>D</h6><blockquote><p>Q</p></blockquote><ol><li>x</li></ol>";
-    let expected = lines(&[
-        "\\section{A}",
-        "",
-        "\\subsubsection{B}",
-        "",
-        "\\subparagraph{C}",
-        "",
-        "\\subparagraph{D}",
-        "",
-        "\\begin{quote}",
-        "  Q",
-        "\\end{quote}",
-        "",
-        "\\begin{enumerate}",
-        "  \\item x",
-        "\\end{enumerate}",
-    ]);
+    let expected = r"\section{A}
+
+\subsubsection{B}
+
+\subparagraph{C}
+
+\subparagraph{D}
+
+\begin{quote}
+  Q
+\end{quote}
+
+\begin{enumerate}
+  \item x
+\end{enumerate}";
     assert_eq!(pasted(html), expected);
 }
 
@@ -312,15 +282,13 @@ fn maths_with_a_tex_annotation_is_read_as_that_tex() {
         "<math display=\"block\"><semantics><mi>x</mi><annotation encoding=\"application/x-tex\">\\int_0^1 x\\,dx",
         "</annotation></semantics></math><p><math><mi>y</mi></math></p>",
     );
-    let expected = lines(&[
-        "So $E=mc^2$ holds.",
-        "",
-        "\\[",
-        "  \\int_0^1 x\\,dx",
-        "\\]",
-        "",
-        "y",
-    ]);
+    let expected = r"So $E=mc^2$ holds.
+
+\[
+  \int_0^1 x\,dx
+\]
+
+y";
     assert_eq!(pasted(html), expected);
 }
 
@@ -332,46 +300,50 @@ fn text(text: &str) -> Inline {
     Inline::Text(text.to_owned())
 }
 
+fn paragraph(of: &str) -> Block {
+    Block::Paragraph(vec![text(of)])
+}
+
 fn note(note: &str) -> Inline {
-    Inline::Footnote(vec![Block::Paragraph(vec![text(note)])])
+    Inline::Footnote(vec![paragraph(note)])
 }
 
 #[test]
 fn code_holding_the_end_of_verbatim_doesnt_end_its_verbatim_there() {
     let code = "\\begin{verbatim}\nx | y\n\\end{verbatim} done\nafter";
-    let expected = lines(&[
-        "\\begin{verbatim}",
-        "\\begin{verbatim}",
-        "x | y",
-        "\\end{verbatim}",
-        "\\noindent\\verb|\\end{verbatim} done|\\par",
-        "\\begin{verbatim}",
-        "after",
-        "\\end{verbatim}",
-    ]);
+    let expected = r"\begin{verbatim}
+\begin{verbatim}
+x | y
+\end{verbatim}
+\noindent\verb|\end{verbatim} done|\par
+\begin{verbatim}
+after
+\end{verbatim}";
     assert_eq!(written(&[Block::Code(code.to_owned())]), expected);
     let barred = "a|b \\end{verbatim}|";
-    assert_eq!(
-        written(&[Block::Code(barred.to_owned())]),
-        "\\noindent\\verb|a|\\verb+|+\\verb|b \\end{verbatim}|\\verb+|+\\par"
-    );
+    let expected = "\\noindent\\verb|a|\\verb+|+\\verb|b \\end{verbatim}|\\verb+|+\\par";
+    assert_eq!(written(&[Block::Code(barred.to_owned())]), expected);
 }
 
 #[test]
 fn code_in_a_footnote_is_typewriter_lines_as_verbatim_cant_go_in_an_argument() {
     let code = Block::Code("if x {\n  y()\n\n}".to_owned());
-    let noted = Inline::Footnote(vec![Block::Paragraph(vec![text("Run:")]), code]);
-    let expected = lines(&[
-        "See\\footnote{Run:",
-        "",
-        "\\noindent\\texttt{if~x~\\{}\\\\",
-        "\\mbox{}\\texttt{~~y()}\\\\",
-        "\\mbox{}\\\\",
-        "\\texttt{\\}}}",
-    ]);
+    let noted = Inline::Footnote(vec![paragraph("Run:"), code]);
+    let see = Block::Paragraph(vec![text("See"), noted]);
+    let expected = r"See\footnote{Run:
+
+\noindent\texttt{if~x~\{}\\
+\mbox{}\texttt{~~y()}\\
+\mbox{}\\
+\texttt{\}}}";
+    assert_eq!(written(&[see]), expected);
+}
+
+#[test]
+fn doubled_characters_in_code_are_kept_apart_as_the_font_would_join_them() {
     assert_eq!(
-        written(&[Block::Paragraph(vec![text("See"), noted])]),
-        expected
+        pasted("<p>a -- b <code>x --all &lt;&lt;&lt;''</code></p>"),
+        "a -- b \\texttt{x -{}-all <{}<{}<'{}'}"
     );
 }
 
@@ -380,32 +352,27 @@ fn code_in_a_list_or_a_quote_keeps_its_lines_as_they_are() {
     let code = || Block::Code("a\n  b".to_owned());
     let list = Block::List {
         ordered: false,
-        items: vec![
-            vec![Block::Paragraph(vec![text("Run")]), code()],
-            vec![code()],
-        ],
+        items: vec![vec![paragraph("Run"), code()], vec![code()]],
     };
-    let expected = lines(&[
-        "\\begin{itemize}",
-        "  \\item Run",
-        "",
-        "    \\begin{verbatim}",
-        "a",
-        "  b",
-        "\\end{verbatim}",
-        "  \\item \\begin{verbatim}",
-        "a",
-        "  b",
-        "\\end{verbatim}",
-        "\\end{itemize}",
-        "",
-        "\\begin{quote}",
-        "  \\begin{verbatim}",
-        "a",
-        "  b",
-        "\\end{verbatim}",
-        "\\end{quote}",
-    ]);
+    let expected = r"\begin{itemize}
+  \item Run
+
+    \begin{verbatim}
+a
+  b
+\end{verbatim}
+  \item \begin{verbatim}
+a
+  b
+\end{verbatim}
+\end{itemize}
+
+\begin{quote}
+  \begin{verbatim}
+a
+  b
+\end{verbatim}
+\end{quote}";
     assert_eq!(written(&[list, Block::Quote(vec![code()])]), expected);
     let pasted = pasted("<ul><li>Run<pre>a\n  b</pre></li></ul>");
     assert!(pasted.contains("\\begin{verbatim}\na\n  b\n\\end{verbatim}"));
@@ -413,50 +380,39 @@ fn code_in_a_list_or_a_quote_keeps_its_lines_as_they_are() {
 
 #[test]
 fn a_bracket_or_a_star_after_an_item_or_a_line_break_isnt_read_as_its_argument() {
-    let item = |item: &str| vec![Block::Paragraph(vec![text(item)])];
     let list = Block::List {
         ordered: true,
-        items: vec![item("[draft] one"), item("*two"), item("three")],
+        items: ["[draft] one", "*two", "three"]
+            .map(|item| vec![paragraph(item)])
+            .to_vec(),
     };
-    let broken = [
-        text("a"),
-        Inline::LineBreak,
-        text("[b]"),
-        Inline::LineBreak,
-        text("*c"),
-        Inline::LineBreak,
-        text("d"),
-    ];
+    let broken = ["a", "[b]", "*c", "d"].map(|line| vec![text(line)]);
+    let broken = Block::Paragraph(broken.join(&Inline::LineBreak));
     let row = |cells: [&str; 2]| cells.iter().map(|cell| vec![text(cell)]).collect();
     let table = Block::Table(Table {
         rows: vec![row(["[1]", "x"]), row(["*", "y"]), row(["", "[z]"])],
         header: false,
         caption: Vec::new(),
     });
-    let expected = lines(&[
-        "\\begin{enumerate}",
-        "  \\item{} [draft] one",
-        "  \\item *two",
-        "  \\item three",
-        "\\end{enumerate}",
-        "",
-        "a\\\\{}",
-        "[b]\\\\{}",
-        "*c\\\\",
-        "d",
-        "",
-        "\\begin{tabular}{ll}",
-        "  \\hline",
-        "  {}[1] & x \\\\",
-        "  {}* & y \\\\",
-        "  & [z] \\\\",
-        "  \\hline",
-        "\\end{tabular}",
-    ]);
-    assert_eq!(
-        written(&[list, Block::Paragraph(broken.to_vec()), table]),
-        expected
-    );
+    let expected = r"\begin{enumerate}
+  \item{} [draft] one
+  \item *two
+  \item three
+\end{enumerate}
+
+a\\{}
+[b]\\{}
+*c\\
+d
+
+\begin{tabular}{ll}
+  \hline
+  {}[1] & x \\
+  {}* & y \\
+  & [z] \\
+  \hline
+\end{tabular}";
+    assert_eq!(written(&[list, broken, table]), expected);
 }
 
 #[test]
@@ -479,43 +435,43 @@ fn a_footnote_in_a_heading_a_caption_or_a_cell_keeps_its_text() {
         path: "plot.pdf".to_owned(),
         caption: vec![text("A plot"), note("From 2020.")],
     };
-    let mark = |n: u8| format!("\\footnotemark[\\numexpr\\value{{footnote}}+{n}\\relax]");
-    let expected = [
-        "\\section[{Aims]}]{Aims]\\footnote{Revised.}}".to_owned(),
-        String::new(),
-        "\\begin{tabular}{ll}".to_owned(),
-        "  \\hline".to_owned(),
-        format!("  a{} & b{} \\\\", mark(1), mark(2)),
-        "  \\hline".to_owned(),
-        "\\end{tabular}".to_owned(),
-        "\\stepcounter{footnote}\\footnotetext{One.}".to_owned(),
-        "\\stepcounter{footnote}\\footnotetext{Two.}".to_owned(),
-        String::new(),
-        "\\begin{table}".to_owned(),
-        "  \\centering".to_owned(),
-        format!("  \\caption[{{Counts}}]{{Counts{}}}", mark(1)),
-        "  \\begin{tabular}{ll}".to_owned(),
-        "    \\hline".to_owned(),
-        format!("    a{} & b{} \\\\", mark(2), mark(3)),
-        "    \\hline".to_owned(),
-        "  \\end{tabular}".to_owned(),
-        "\\end{table}".to_owned(),
-        "\\stepcounter{footnote}\\footnotetext{Source.}".to_owned(),
-        "\\stepcounter{footnote}\\footnotetext{One.}".to_owned(),
-        "\\stepcounter{footnote}\\footnotetext{Two.}".to_owned(),
-        String::new(),
-        "\\begin{figure}".to_owned(),
-        "  \\centering".to_owned(),
-        "  \\includegraphics{plot.pdf}".to_owned(),
-        format!("  \\caption[{{A plot}}]{{A plot{}}}", mark(1)),
-        "\\end{figure}".to_owned(),
-        "\\stepcounter{footnote}\\footnotetext{From 2020.}".to_owned(),
-    ];
+    let expected = r"\section[{Aims]}]{Aims]\footnote{Revised.}}
+
+\begin{tabular}{ll}
+  \hline
+  a@1 & b@2 \\
+  \hline
+\end{tabular}
+\stepcounter{footnote}\footnotetext{One.}
+\stepcounter{footnote}\footnotetext{Two.}
+
+\begin{table}
+  \centering
+  \caption[{Counts}]{Counts@1}
+  \begin{tabular}{ll}
+    \hline
+    a@2 & b@3 \\
+    \hline
+  \end{tabular}
+\end{table}
+\stepcounter{footnote}\footnotetext{Source.}
+\stepcounter{footnote}\footnotetext{One.}
+\stepcounter{footnote}\footnotetext{Two.}
+
+\begin{figure}
+  \centering
+  \includegraphics{plot.pdf}
+  \caption[{A plot}]{A plot@1}
+\end{figure}
+\stepcounter{footnote}\footnotetext{From 2020.}";
+    // `@1` stands for the mark of the first footnote after those before it.
+    let expected = (1..=3).fold(expected.to_owned(), |expected, n| {
+        let mark = format!("\\footnotemark[\\numexpr\\value{{footnote}}+{n}\\relax]");
+        expected.replace(&format!("@{n}"), &mark)
+    });
     let captioned = table(vec![text("Counts"), note("Source.")]);
-    assert_eq!(
-        written(&[heading, table(Vec::new()), captioned, image]),
-        expected.join("\n")
-    );
+    let blocks = [heading, table(Vec::new()), captioned, image];
+    assert_eq!(written(&blocks), expected);
 }
 
 #[test]
@@ -542,10 +498,8 @@ fn text_a_page_hides_isnt_pasted() {
 #[test]
 fn adjacent_bold_runs_merge_once_even_with_varying_emphasis_inside() {
     let html = "<b>a<i>b</i></b>".repeat(4_000);
-    assert_eq!(
-        pasted(&html),
-        format!("\\textbf{{{}}}", "a\\emph{b}".repeat(4_000))
-    );
+    let expected = format!("\\textbf{{{}}}", "a\\emph{b}".repeat(4_000));
+    assert_eq!(pasted(&html), expected);
 }
 
 #[test]
@@ -571,16 +525,14 @@ fn html_with_nothing_to_paste_reads_as_no_blocks() {
 }
 
 #[test]
-fn elements_nested_without_end_are_read_without_exhausting_the_stack() {
-    let html = format!("{}deep", "<b><i>".repeat(100_000));
-    assert_eq!(pasted(&html), "\\textbf{\\emph{deep}}");
-}
-
-#[test]
-fn word_list_markers_opened_without_end_are_read_without_exhausting_the_stack() {
-    for marker in ["<![if !supportLists]>", "<!--[if !supportLists]-->"] {
-        let html = format!("<p>kept</p>{}marker", marker.repeat(100_000));
-        assert_eq!(pasted(&html), "kept");
+fn what_is_nested_without_end_is_read_without_exhausting_the_stack() {
+    for (opened, before, read) in [
+        ("<b><i>", "", "\\textbf{\\emph{deep}}"),
+        ("<![if !supportLists]>", "<p>kept</p>", "kept"),
+        ("<!--[if !supportLists]-->", "<p>kept</p>", "kept"),
+    ] {
+        let html = format!("{before}{}deep", opened.repeat(100_000));
+        assert_eq!(pasted(&html), read, "{opened}");
     }
 }
 

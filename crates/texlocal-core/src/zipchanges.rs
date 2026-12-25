@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -19,7 +19,7 @@ use crate::projects::{
 };
 use crate::settings::read_settings;
 use crate::zipexport::left_out;
-use crate::{CoreError, lf, messages, newline, sys};
+use crate::{CoreError, Result, if_there, lf, messages, newline, sys};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -170,7 +170,7 @@ struct Unzipped {
 }
 
 impl Beside {
-    fn open(project: &Project, src: &Path) -> Result<Self, CoreError> {
+    fn open(project: &Project, src: &Path) -> Result<Self> {
         let (mut zip, mut zipped) = zip_files(src)?;
         let main = read_settings(&project.settings).main_file;
         // A project that keeps everything in one folder has that folder in its zip too, where it wraps nothing.
@@ -216,7 +216,7 @@ impl Beside {
 
     /// Reads every file of the zip once: what each comes to, the bytes of those `kept`, and what they all come to
     /// together, which a later reading gives again only if the zip still holds the same.
-    fn read(&mut self, kept: impl Fn(&str) -> bool) -> Result<Unzipped, CoreError> {
+    fn read(&mut self, kept: impl Fn(&str) -> bool) -> Result<Unzipped> {
         let (mut sums, mut bytes) = (BTreeMap::new(), Vec::new());
         let mut listing = Vec::new();
         for (path, (at, i)) in &self.zipped {
@@ -244,20 +244,15 @@ impl Beside {
     }
 
     /// What the project's file comes to, with the text of an open document for it.
-    fn ours(
-        &self,
-        path: &str,
-        edited: &HashMap<String, String>,
-    ) -> Result<Option<Summed>, CoreError> {
+    fn ours(&self, path: &str, edited: &HashMap<String, String>) -> Result<Option<Summed>> {
         let Some(abs) = self.files.get(path) else {
             return Ok(None);
         };
         if let Some(text) = edited.get(path) {
             return Ok(Some(Sum::of(text.as_bytes())));
         }
-        let mut file = match File::open(abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            file => file.map_err(CoreError::at(abs))?,
+        let Some(mut file) = if_there(File::open(abs)).map_err(CoreError::at(abs))? else {
+            return Ok(None);
         };
         let mut sum = Sum::default();
         io::copy(&mut file, &mut sum).map_err(CoreError::at(abs))?;
@@ -270,40 +265,36 @@ pub(crate) fn changes(
     project: &Project,
     src: &Path,
     edited: &HashMap<String, String>,
-) -> Result<ZipChanges, CoreError> {
+) -> Result<ZipChanges> {
     let mut beside = Beside::open(project, src)?;
     let Unzipped { sums, compared, .. } = beside.read(|_| false)?;
     let (mut files, mut same) = (Vec::new(), 0);
-    for (path, theirs) in &sums {
+    let paths: BTreeSet<&String> = sums.keys().chain(beside.files.keys()).collect();
+    for path in paths {
+        let theirs = sums.get(path);
+        // The main file stays whatever the zip holds, so it's never offered as one to lose.
+        if theirs.is_none() && same_folded(path, &beside.main) {
+            continue;
+        }
         let ours = beside.ours(path, edited)?;
-        let change = match &ours {
-            Some(ours) if ours.same(theirs) => {
+        let change = match (&ours, theirs) {
+            (Some(ours), Some(theirs)) if ours.same(theirs) => {
                 same += 1;
                 continue;
             }
-            Some(_) => ZipChangeKind::Changed,
-            None => ZipChangeKind::Added,
+            (Some(_), Some(_)) => ZipChangeKind::Changed,
+            (None, Some(_)) => ZipChangeKind::Added,
+            (Some(_), None) => ZipChangeKind::Missing,
+            (None, None) => continue,
         };
+        let either = |is: fn(&Summed) -> bool| ours.iter().chain(theirs).any(is);
         files.push(ZipChange {
             path: path.clone(),
             change,
-            binary: theirs.binary() || ours.as_ref().is_some_and(Summed::binary),
-            too_large: theirs.too_large() || ours.as_ref().is_some_and(Summed::too_large),
+            binary: either(Summed::binary),
+            too_large: either(Summed::too_large),
         });
     }
-    // The main file stays whatever the zip holds, so it's never offered as one to lose.
-    let lacked = |path: &&String| !sums.contains_key(*path) && !same_folded(path, &beside.main);
-    for path in beside.files.keys().filter(lacked) {
-        if let Some(ours) = beside.ours(path, edited)? {
-            files.push(ZipChange {
-                path: path.clone(),
-                change: ZipChangeKind::Missing,
-                binary: ours.binary(),
-                too_large: ours.too_large(),
-            });
-        }
-    }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(ZipChanges {
         same_project: sums.keys().any(|path| same_folded(path, &beside.main)),
         files,
@@ -319,7 +310,7 @@ pub(crate) fn diff(
     src: &Path,
     path: &str,
     edited: Option<String>,
-) -> Result<Vec<DiffLine>, CoreError> {
+) -> Result<Vec<DiffLine>> {
     let mut beside = Beside::open(project, src)?;
     let theirs = match beside.zipped.values().find(|(at, _)| at == path) {
         Some(&(_, i)) if beside.zip.by_index_raw(i)?.size() >= MAX_OUTPUT => {
@@ -350,7 +341,7 @@ pub(crate) fn accepted(
     src: &Path,
     paths: &[RelPath],
     compared: &str,
-) -> Result<Accepted, CoreError> {
+) -> Result<Accepted> {
     let mut beside = Beside::open(project, src)?;
     let chosen: BTreeSet<&str> = paths.iter().map(|path| path.0.as_str()).collect();
     let unzipped = beside.read(|path| chosen.contains(path))?;
@@ -410,10 +401,7 @@ fn with_endings(bytes: Vec<u8>, was: &[u8]) -> Vec<u8> {
 }
 
 /// Writes the zip's files, all or none, passing over those the project has alike. Says which it wrote.
-pub(crate) fn write(
-    project: &Project,
-    files: Vec<(String, Vec<u8>)>,
-) -> Result<Vec<String>, CoreError> {
+pub(crate) fn write(project: &Project, files: Vec<(String, Vec<u8>)>) -> Result<Vec<String>> {
     let root = fs::canonicalize(&project.root)?;
     write_all(files, |(rel, bytes)| {
         let abs = safe_write_path(project, &rel)?;
@@ -428,10 +416,7 @@ pub(crate) fn write(
         if fs::metadata(&abs).is_ok_and(|meta| meta.len() > MAX_KEPT) {
             return Err(CoreError::bad_request(messages::too_large_to_keep(&rel)));
         }
-        let was = match fs::read(&abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            read => Some(read?),
-        };
+        let was = if_there(fs::read(&abs))?;
         let bytes = match &was {
             Some(was) => with_endings(bytes, was),
             None => bytes,
@@ -439,21 +424,12 @@ pub(crate) fn write(
         if was.is_some() && bytes.len() as u64 > MAX_KEPT {
             return Err(CoreError::bad_request(messages::too_large_to_keep(&rel)));
         }
-        let changed = was.as_ref() != Some(&bytes);
-        Ok(changed.then_some(Planned {
-            abs,
-            bytes,
-            was,
-            done: rel,
-        }))
+        Ok(Planned::if_changed(abs, bytes, was, rel))
     })
 }
 
 /// Moves files to the Trash, all or none, passing over one that is gone already. Says where each went.
-pub(crate) fn trash(
-    project: &Project,
-    paths: Vec<String>,
-) -> Result<Vec<(String, PathBuf)>, CoreError> {
+pub(crate) fn trash(project: &Project, paths: Vec<String>) -> Result<Vec<(String, PathBuf)>> {
     let root = fs::canonicalize(&project.root)?;
     let mut trashed = Vec::new();
     for path in paths {
@@ -518,12 +494,14 @@ mod tests {
 
     #[test]
     fn a_text_written_over_a_file_keeps_the_files_line_endings() {
-        assert_eq!(
-            with_endings(b"a\nb\n".to_vec(), b"x\r\ny\r\n"),
-            b"a\r\nb\r\n"
-        );
-        assert_eq!(with_endings(b"a\r\nb\r\n".to_vec(), b"x\ny\n"), b"a\nb\n");
-        assert_eq!(with_endings(b"\0\r\n".to_vec(), b"x\ny\n"), b"\0\r\n");
-        assert_eq!(with_endings(b"a\r\n".to_vec(), b"\0\n"), b"a\r\n");
+        for (text, over, written) in [
+            ("a\nb\n", "x\r\ny\r\n", "a\r\nb\r\n"),
+            ("a\r\nb\r\n", "x\ny\n", "a\nb\n"),
+            ("\0\r\n", "x\ny\n", "\0\r\n"),
+            ("a\r\n", "\0\n", "a\r\n"),
+        ] {
+            let kept = with_endings(text.into(), over.as_bytes());
+            assert_eq!(kept, written.as_bytes(), "{text:?} over {over:?}");
+        }
     }
 }

@@ -2,8 +2,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -16,12 +15,15 @@ use super::files::{occupied, untrash};
 use super::opened::{self, is_opened};
 use super::skip_unreadable;
 use super::tree::{listed, shown, walk};
-use crate::error::CoreError;
-use crate::messages;
-use crate::paths::{Project, fold_case, safe_rel_file, same_folded, sanitize_name, ui_file};
+use crate::agents::millis;
+use crate::error::{CoreError, Result};
+use crate::paths::{
+    Project, fold_case, relative, safe_rel_file, same_folded, sanitize_name, ui_file,
+};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, read_settings, write_settings};
 use crate::{SETTINGS_FILE, atomic, sys};
+use crate::{if_there, messages};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -72,7 +74,7 @@ pub(crate) struct RestorationProject {
 pub(crate) fn restoration_project(
     service: &Service,
     id: &str,
-) -> Result<Option<RestorationProject>, CoreError> {
+) -> Result<Option<RestorationProject>> {
     if !texlocal_latex::segments(id).is_some_and(|segments| segments == [id]) {
         return Ok(None);
     }
@@ -97,10 +99,7 @@ pub struct Located {
 }
 
 fn mtime_ms(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_millis() as u64)
+    meta.modified().map_or(0, millis)
 }
 
 fn newest(project: &Project) -> u64 {
@@ -116,7 +115,7 @@ fn newest(project: &Project) -> u64 {
     newest
 }
 
-pub fn list_projects(service: &Service) -> Result<Vec<ProjectInfo>, CoreError> {
+pub fn list_projects(service: &Service) -> Result<Vec<ProjectInfo>> {
     let mut projects = Vec::new();
     for entry in fs::read_dir(&service.data_dir)? {
         let entry = entry?;
@@ -137,13 +136,11 @@ pub fn create_project(
     name: &str,
     template: ProjectTemplate,
     engine: Option<Engine>,
-) -> Result<ProjectInfo, CoreError> {
+) -> Result<ProjectInfo> {
     new_project(service, name, |root| {
         for (file, content) in template.files() {
             let path = root.join(file);
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder)?;
-            }
+            fs::create_dir_all(path.parent().unwrap_or(root))?;
             fs::write(path, content)?;
         }
         let settings = SettingsPatch {
@@ -157,25 +154,21 @@ pub fn create_project(
 pub(crate) fn new_project(
     service: &Service,
     name: &str,
-    fill: impl FnOnce(&Path) -> Result<(), CoreError>,
-) -> Result<ProjectInfo, CoreError> {
+    fill: impl FnOnce(&Path) -> Result<()>,
+) -> Result<ProjectInfo> {
     let temp = project_folder(service)?;
     fill(temp.path())?;
     name_project(service, name, temp)
 }
 
 /// A temporary folder in the library to make a project in, which `name_project` then names.
-pub(crate) fn project_folder(service: &Service) -> Result<TempDir, CoreError> {
+pub(crate) fn project_folder(service: &Service) -> Result<TempDir> {
     fs::create_dir_all(&service.data_dir)?;
     Ok(atomic::temp_builder().tempdir_in(&service.data_dir)?)
 }
 
 /// Gives the project made in `temp` the first free name from `name`.
-pub(crate) fn name_project(
-    service: &Service,
-    name: &str,
-    temp: TempDir,
-) -> Result<ProjectInfo, CoreError> {
+pub(crate) fn name_project(service: &Service, name: &str, temp: TempDir) -> Result<ProjectInfo> {
     let (name, data_dir) = (sanitize_name(name)?, &service.data_dir);
     let id: String = project_names(&name)
         .find_map(
@@ -189,14 +182,11 @@ pub(crate) fn name_project(
     Ok(ProjectInfo::read(service, &id)?)
 }
 
-pub fn free_project_name(data_dir: &Path) -> Result<String, CoreError> {
-    let taken: HashSet<String> = match fs::read_dir(data_dir) {
-        Ok(entries) => entries
-            .map(|entry| entry.map(|e| fold_case(&e.file_name().to_string_lossy())))
-            .collect::<Result<_, _>>()?,
-        Err(err) if err.kind() == ErrorKind::NotFound => HashSet::new(),
-        Err(err) => return Err(err.into()),
-    };
+pub fn free_project_name(data_dir: &Path) -> Result<String> {
+    let entries = if_there(fs::read_dir(data_dir))?.into_iter().flatten();
+    let taken: HashSet<String> = entries
+        .map(|entry| entry.map(|e| fold_case(&e.file_name().to_string_lossy())))
+        .collect::<Result<_, _>>()?;
     Ok(project_names("Untitled")
         .find(|name| !taken.contains(&fold_case(name)))
         .expect("a free name"))
@@ -206,7 +196,7 @@ fn project_names(clean: &str) -> impl Iterator<Item = String> {
     std::iter::once(clean.to_owned()).chain((2..).map(move |n| format!("{clean} {n}")))
 }
 
-pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> {
+pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>> {
     let mut tex = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -219,10 +209,7 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
     }
     tex.sort();
     let starts_document = |path: &Path| {
-        fs::read(path).is_ok_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
-            document_class(&text).is_some()
-        })
+        fs::read(path).is_ok_and(|bytes| document_class(&String::from_utf8_lossy(&bytes)).is_some())
     };
     let top = tex
         .iter()
@@ -231,7 +218,7 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
     if let Some(top) = top {
         return Ok(Some(top.clone()));
     }
-    let mut nested: Option<(bool, usize, String)> = None;
+    let mut nested = Vec::new();
     for entry in walk(root, listed, false) {
         let entry = entry?;
         let (path, rel) = (&entry.path, &entry.rel);
@@ -241,17 +228,11 @@ pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> 
         }
         let name = rel.rsplit('/').next().unwrap_or(rel);
         if main_candidate(rel) && starts_document(path) {
-            let found = (
-                !same_folded(name, "main.tex"),
-                rel.matches('/').count(),
-                rel.to_owned(),
-            );
-            if nested.as_ref().is_none_or(|best| found < *best) {
-                nested = Some(found);
-            }
+            let depth = rel.matches('/').count();
+            nested.push((!same_folded(name, "main.tex"), depth, rel.to_owned()));
         }
     }
-    let document = nested.map(|(_, _, rel)| rel);
+    let document = nested.into_iter().min().map(|(.., rel)| rel);
     Ok(document.or_else(|| tex.into_iter().next()))
 }
 
@@ -260,7 +241,7 @@ pub(crate) fn main_candidate(rel: &str) -> bool {
     file_kind(rel) == FileKind::Tex && listed(rel) && safe_rel_file(rel).is_ok()
 }
 
-pub fn rename_project(service: &Service, id: &str, name: &str) -> Result<ProjectInfo, CoreError> {
+pub fn rename_project(service: &Service, id: &str, name: &str) -> Result<ProjectInfo> {
     if is_opened(id) {
         return Err(CoreError::bad_request(messages::opened_elsewhere()));
     }
@@ -280,21 +261,21 @@ pub fn rename_project(service: &Service, id: &str, name: &str) -> Result<Project
     Ok(ProjectInfo::read(service, &clean)?)
 }
 
-pub fn trash_project(service: &Service, id: &str) -> Result<PathBuf, CoreError> {
+pub fn trash_project(service: &Service, id: &str) -> Result<PathBuf> {
     if is_opened(id) {
         return Err(CoreError::bad_request(messages::opened_elsewhere()));
     }
     sys::trash(&service.project(id)?.root)
 }
 
-pub fn put_back_project(service: &Service, id: &str, trashed: &Path) -> Result<(), CoreError> {
+pub fn put_back_project(service: &Service, id: &str, trashed: &Path) -> Result<()> {
     untrash(trashed, &service.data_dir.join(sanitize_name(id)?))
 }
 
 pub(crate) fn real_path(path: &Path) -> PathBuf {
     let (mut head, mut tail) = (path, Vec::new());
     loop {
-        if let Ok(real) = std::fs::canonicalize(head) {
+        if let Ok(real) = fs::canonicalize(head) {
             return tail.iter().rev().fold(real, |real, name| real.join(name));
         }
         let (Some(parent), Some(name)) = (head.parent(), head.file_name()) else {
@@ -305,35 +286,24 @@ pub(crate) fn real_path(path: &Path) -> PathBuf {
     }
 }
 
-pub fn locate(service: &Service, path: &Path) -> Result<Option<Located>, CoreError> {
+pub fn locate(service: &Service, path: &Path) -> Result<Option<Located>> {
     if !path.is_absolute() {
         return Ok(None);
     }
     let real = real_path(path);
-    let segments = |rest: &Path| -> Option<Vec<String>> {
-        (rest.components())
-            .map(|part| match part {
-                Component::Normal(name) => name.to_str().map(str::to_owned),
-                _ => None,
-            })
-            .collect()
-    };
     let data_dir = &service.data_dir;
-    if let Ok(rest) = real.strip_prefix(std::fs::canonicalize(data_dir)?) {
-        let segments = segments(rest);
-        let Some([id, inside @ ..]) = segments.as_deref() else {
-            return Ok(None);
-        };
-        if id.starts_with('.') || !data_dir.join(id).is_dir() {
+    if let Some(rel) = relative(&fs::canonicalize(data_dir)?, &real) {
+        let (id, path) = rel.split_once('/').unwrap_or((&rel, ""));
+        if id.is_empty() || id.starts_with('.') || !data_dir.join(id).is_dir() {
             return Ok(None);
         }
-        let (id, path) = (id.clone(), inside.join("/"));
+        let (id, path) = (id.to_owned(), path.to_owned());
         return Ok(Some(Located { id, path }));
     }
     let mut folders = opened::folders(&service.state_dir);
     folders.sort_by_key(|(_, folder)| Reverse(folder.path.as_os_str().len()));
     Ok(folders.into_iter().find_map(|(id, folder)| {
-        let path = segments(real.strip_prefix(&folder.path).ok()?)?.join("/");
+        let path = relative(&folder.path, &real)?;
         Some(Located { id, path })
     }))
 }
@@ -355,25 +325,12 @@ mod tests {
         fs::remove_dir(&data).unwrap();
 
         assert!(list_projects(&service).is_err());
-        let target = restoration_project(&service, &info.id).unwrap().unwrap();
+        let resolved = |id: &str| restoration_project(&service, id).unwrap();
+        let target = resolved(&info.id).unwrap();
         assert_eq!(target.name, "External");
         assert!(!target.missing);
         fs::remove_dir_all(&root).unwrap();
-        assert!(
-            restoration_project(&service, &info.id)
-                .unwrap()
-                .unwrap()
-                .missing
-        );
-        assert!(
-            restoration_project(&service, "forgotten")
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            restoration_project(&service, "../External")
-                .unwrap()
-                .is_none()
-        );
+        assert!(resolved(&info.id).unwrap().missing);
+        assert!(resolved("forgotten").is_none() && resolved("../External").is_none());
     }
 }

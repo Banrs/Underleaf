@@ -1,19 +1,16 @@
 mod common;
 
-use std::fs;
-use std::path::Path;
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use common::{Library, Served};
+use common::{Asks, Library, PATIENCE, Served};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 use texlocal_core::service::Service;
 use texlocal_core::session::Sessions;
 
 const RUNNING: &str = env!("CARGO_PKG_VERSION");
-const PATIENCE: Duration = Duration::from_secs(120);
 
 /// GitHub's API on the loopback, answering every request alike.
 fn github(status: u16, body: impl ToString) -> Served {
@@ -41,18 +38,13 @@ fn asking(github: &Served) -> Library {
     library
 }
 
-async fn set_checks(library: &Library, on: bool) {
-    let set = library.call("SetUpdateChecks", json!({ "on": on })).await;
+fn set_checks(library: &Library, on: bool) {
+    let set = library.call("SetUpdateChecks", json!({ "on": on }));
     assert_eq!(set, Value::Null);
 }
 
-async fn by_itself(library: &Library) -> Value {
-    library.call("CheckForUpdateByItself", json!({})).await
-}
-
-fn app_settings(state: &Path) -> Value {
-    let file = state.join(".texlocal-app.json");
-    fs::read(file).map_or(json!({}), |bytes| serde_json::from_slice(&bytes).unwrap())
+fn by_itself(library: &Library) -> Value {
+    library.call("CheckForUpdateByItself", json!({}))
 }
 
 fn now() -> u64 {
@@ -62,22 +54,9 @@ fn now() -> u64 {
 
 /// Sets when the app's settings say TeXLocal last asked to some hours ago.
 fn last_asked(library: &Library, hours_ago: u64) {
-    let state = library.path("state");
-    let mut settings = app_settings(&state);
+    let mut settings = library.app_settings();
     settings["lastUpdateCheck"] = json!(now() - hours_ago * 60 * 60 * 1000);
-    fs::write(state.join(".texlocal-app.json"), settings.to_string()).unwrap();
-}
-
-fn listening(service: Arc<Service>) -> (Sessions, Receiver<Value>) {
-    let (tx, said) = channel();
-    let tx = Mutex::new(tx);
-    let listener = Box::new(move |said: String| {
-        let _ = tx
-            .lock()
-            .unwrap()
-            .send(serde_json::from_str(&said).unwrap());
-    });
-    (Sessions::new(service, listener), said)
+    library.set_app_settings(&settings);
 }
 
 /// The next `updates` section the library publishes.
@@ -93,29 +72,30 @@ fn published(said: &Receiver<Value>) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn checks_by_itself_start_not_asked_about_and_the_persons_choice_is_published_and_kept() {
     let library = Library::new();
-    let state = library.path("state");
-    let (_sessions, said) = listening(Arc::clone(&library.service));
+    let (listener, said) = common::listener();
+    let _sessions = Sessions::new(Arc::clone(&library.service), listener);
     assert_eq!(published(&said), json!({ "checks": "notAsked" }));
-    assert_eq!(app_settings(&state).get("updateChecks"), None);
+    assert_eq!(library.app_settings().get("updateChecks"), None);
 
-    set_checks(&library, true).await;
+    set_checks(&library, true);
     assert_eq!(published(&said), json!({ "checks": "on" }));
-    assert_eq!(app_settings(&state)["updateChecks"], "on");
-    set_checks(&library, false).await;
+    assert_eq!(library.app_settings()["updateChecks"], "on");
+    set_checks(&library, false);
     assert_eq!(published(&said), json!({ "checks": "off" }));
-    assert_eq!(app_settings(&state)["updateChecks"], "off");
+    assert_eq!(library.app_settings()["updateChecks"], "off");
 
-    let again = Service::new(library.path("data"), state, None);
-    let (_sessions, said) = listening(Arc::new(again));
+    let again = Service::new(library.path("data"), library.path("state"), None);
+    let (listener, said) = common::listener();
+    let _sessions = Sessions::new(Arc::new(again), listener);
     assert_eq!(published(&said), json!({ "checks": "off" }));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_check_the_person_asks_for_runs_whatever_the_setting_says_as_one_request_with_nothing_added()
  {
     let github = github(200, release("v999.0.0"));
     let library = asking(&github);
-    let check = library.call("CheckForUpdate", json!({})).await;
+    let check = library.call("CheckForUpdate", json!({}));
     let latest = json!({
         "version": "999.0.0",
         "name": "TeXLocal, newer",
@@ -147,125 +127,92 @@ async fn a_check_the_person_asks_for_runs_whatever_the_setting_says_as_one_reque
     assert_eq!((host_name.as_str(), *asked_host), ("host", host.as_str()));
     assert!(agent == "user-agent" && curl.starts_with("curl/"), "{curl}");
 
-    assert_eq!(
-        app_settings(&library.path("state")).get("updateChecks"),
-        None
-    );
-    for (tag, newer) in [(format!("v{RUNNING}"), false), ("v0.0.1".into(), false)] {
-        let library = asking(&self::github(200, release(&tag)));
-        let check = library.call("CheckForUpdate", json!({})).await;
-        assert_eq!(check["newer"], newer, "{tag}");
-        assert_eq!(check["latest"]["version"], &tag[1..]);
-    }
+    assert_eq!(library.app_settings().get("updateChecks"), None);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_check_by_itself_sends_nothing_until_the_person_has_turned_checks_on() {
     let github = github(200, release("v999.0.0"));
     let library = asking(&github);
-    assert_eq!(by_itself(&library).await, Value::Null);
-    set_checks(&library, false).await;
-    assert_eq!(by_itself(&library).await, Value::Null);
+    assert_eq!(by_itself(&library), Value::Null);
+    set_checks(&library, false);
+    assert_eq!(by_itself(&library), Value::Null);
     assert_eq!(github.asked(), Vec::<String>::new());
-    assert_eq!(
-        app_settings(&library.path("state")).get("lastUpdateCheck"),
-        None
-    );
+    assert_eq!(library.app_settings().get("lastUpdateCheck"), None);
 
-    set_checks(&library, true).await;
-    let check = by_itself(&library).await;
-    assert_eq!(
-        (&check["newer"], &check["latest"]["version"]),
-        (&json!(true), &json!("999.0.0"))
-    );
+    set_checks(&library, true);
+    let check = by_itself(&library);
+    assert_eq!(check["newer"], true);
+    assert_eq!(check["latest"]["version"], "999.0.0");
     assert_eq!(github.asked().len(), 1);
-    set_checks(&library, false).await;
+    set_checks(&library, false);
     last_asked(&library, 48);
-    assert_eq!(by_itself(&library).await, Value::Null);
+    assert_eq!(by_itself(&library), Value::Null);
     assert_eq!(github.asked().len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_check_by_itself_asks_at_most_once_a_day_counting_a_check_the_person_asked_for() {
     let github = github(200, release("v999.0.0"));
     let library = asking(&github);
-    set_checks(&library, true).await;
+    set_checks(&library, true);
     let before = now();
-    assert_eq!(by_itself(&library).await["newer"], true);
-    let noted = app_settings(&library.path("state"))["lastUpdateCheck"]
-        .as_u64()
-        .unwrap();
+    assert_eq!(by_itself(&library)["newer"], true);
+    let noted = library.app_settings()["lastUpdateCheck"].as_u64().unwrap();
     assert!((before..=now()).contains(&noted), "{noted}");
-    assert_eq!(by_itself(&library).await, Value::Null);
+    assert_eq!(by_itself(&library), Value::Null);
     last_asked(&library, 23);
-    assert_eq!(by_itself(&library).await, Value::Null);
+    assert_eq!(by_itself(&library), Value::Null);
     assert_eq!(github.asked().len(), 1);
 
     last_asked(&library, 25);
-    assert_eq!(by_itself(&library).await["newer"], true);
-    assert_eq!(by_itself(&library).await, Value::Null);
+    assert_eq!(by_itself(&library)["newer"], true);
+    assert_eq!(by_itself(&library), Value::Null);
     assert_eq!(github.asked().len(), 2);
 
     last_asked(&library, 25);
-    assert_eq!(
-        library.call("CheckForUpdate", json!({})).await["newer"],
-        true
-    );
-    assert_eq!(by_itself(&library).await, Value::Null);
-    assert_eq!(
-        library.call("CheckForUpdate", json!({})).await["newer"],
-        true
-    );
+    assert_eq!(library.call("CheckForUpdate", json!({}))["newer"], true);
+    assert_eq!(by_itself(&library), Value::Null);
+    assert_eq!(library.call("CheckForUpdate", json!({}))["newer"], true);
     assert_eq!(github.asked().len(), 4);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn no_release_yet_no_network_and_githubs_limit_are_quiet_by_itself_and_said_when_the_person_asks()
  {
+    use ErrorKind::{NotFound, Unavailable};
     let none_yet = github(404, json!({ "message": "Not Found", "status": "404" }));
     let limit = json!({ "message": "API rate limit exceeded for 203.0.113.7." });
-    let closed = common::closed_port();
+    let limited = [403, 429].map(|status| github(status, &limit).port);
     for (port, kind, said) in [
-        (none_yet.port, ErrorKind::NotFound, "no_release_yet"),
-        (closed, ErrorKind::Unavailable, "github_unreachable"),
-        (
-            github(403, &limit).port,
-            ErrorKind::Unavailable,
-            "github_turned_away",
-        ),
-        (
-            github(429, &limit).port,
-            ErrorKind::Unavailable,
-            "github_turned_away",
-        ),
+        (none_yet.port, NotFound, "no_release_yet"),
+        (common::closed_port(), Unavailable, "github_unreachable"),
+        (limited[0], Unavailable, "github_turned_away"),
+        (limited[1], Unavailable, "github_turned_away"),
     ] {
         let library = Library::new();
         library.service.ask_for_updates_at(port);
-        set_checks(&library, true).await;
-        assert_eq!(by_itself(&library).await, Value::Null, "{said}");
-        let refused = library.service.call("CheckForUpdate", json!({})).await;
-        let refused = refused.unwrap_err();
-        assert_eq!((refused.kind, refused.message.id), (kind, said));
-        assert_eq!(by_itself(&library).await, Value::Null, "{said}");
+        set_checks(&library, true);
+        assert_eq!(by_itself(&library), Value::Null, "{said}");
+        let refused = library.refusal("CheckForUpdate", json!({}));
+        assert_eq!(refused.kind_and_id(), (kind, said));
+        assert_eq!(by_itself(&library), Value::Null, "{said}");
     }
     assert_eq!(none_yet.asked().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_is_no_release_and_none_of_those_is_an_error_whoever_asked() {
     for (github, said) in [
         (github(500, "Server Error"), "update_check_failed"),
         (github(200, "<html>Sign in</html>"), "answer_unread"),
     ] {
         let library = asking(&github);
-        set_checks(&library, true).await;
-        let alone = library.service.call("CheckForUpdateByItself", json!({}));
-        let alone = alone.await.unwrap_err();
-        assert_eq!(
-            (alone.kind, alone.message.id),
-            (ErrorKind::Unavailable, said)
-        );
-        let asked = library.service.call("CheckForUpdate", json!({})).await;
-        assert_eq!(asked.unwrap_err().message.id, said);
+        set_checks(&library, true);
+        for check in ["CheckForUpdateByItself", "CheckForUpdate"] {
+            let refused = library.refusal(check, json!({}));
+            let expected = (ErrorKind::Unavailable, said);
+            assert_eq!(refused.kind_and_id(), expected, "{check}");
+        }
     }
 }

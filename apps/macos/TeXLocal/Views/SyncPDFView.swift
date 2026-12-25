@@ -174,7 +174,6 @@ final class SyncPDFView: PDFView, PDFPageOverlayViewProvider {
         overlay.addSubview(mark)
     }
 
-
     override func setFrameSize(_ newSize: NSSize) {
         guard newSize != frame.size else { return }
         let place = hasShownArea ? shownPlace : nil

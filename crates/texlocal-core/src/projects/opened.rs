@@ -9,7 +9,7 @@ use super::MAX_FILES;
 use super::library::{Located, ProjectInfo, locate};
 use super::tree::{listed, walk};
 use crate::atomic::{self, Flush};
-use crate::error::{CoreError, ErrorKind};
+use crate::error::{CoreError, ErrorKind, Result};
 use crate::messages;
 use crate::paths::{Project, identity, utf8_name};
 use crate::service::Service;
@@ -91,7 +91,7 @@ pub(super) fn recorded(state_dir: &Path, id: &str) -> Option<Project> {
     read(&store).map(|folder| project(&folder.path, &store))
 }
 
-pub(crate) fn find(state_dir: &Path, id: &str) -> Result<Project, CoreError> {
+pub(crate) fn find(state_dir: &Path, id: &str) -> Result<Project> {
     let project = recorded(state_dir, id)
         .ok_or_else(|| CoreError::not_found(messages::no_such_project(id)))?;
     if !project.root.is_dir() {
@@ -101,7 +101,7 @@ pub(crate) fn find(state_dir: &Path, id: &str) -> Result<Project, CoreError> {
     Ok(project)
 }
 
-pub fn open_path(service: &Service, path: &Path) -> Result<Opening, CoreError> {
+pub fn open_path(service: &Service, path: &Path) -> Result<Opening> {
     let meta = fs::metadata(path).map_err(CoreError::at(path))?;
     fs::create_dir_all(&service.data_dir)?;
     let found = locate(service, path)?;
@@ -136,11 +136,7 @@ pub fn open_path(service: &Service, path: &Path) -> Result<Opening, CoreError> {
     Ok(Opening { project, file })
 }
 
-fn open_folder(
-    service: &Service,
-    root: &Path,
-    chosen: Option<&str>,
-) -> Result<ProjectInfo, CoreError> {
+fn open_folder(service: &Service, root: &Path, chosen: Option<&str>) -> Result<ProjectInfo> {
     let state_dir = &service.state_dir;
     let name = root.file_name().unwrap_or(root.as_os_str()).display();
     let library = fs::canonicalize(&service.data_dir)?;
@@ -190,7 +186,7 @@ fn open_folder(
     Ok(ProjectInfo::of(id_of(&store), &project(root, &store)))
 }
 
-pub fn forget_folder(service: &Service, id: &str) -> Result<(), CoreError> {
+pub fn forget_folder(service: &Service, id: &str) -> Result<()> {
     if !is_opened(id) {
         return Err(CoreError::bad_request(messages::only_opened_forgotten()));
     }

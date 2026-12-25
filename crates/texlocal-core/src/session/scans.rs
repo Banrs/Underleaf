@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::facts::{Facts, Place};
+use texlocal_latex::project::Scan;
 use texlocal_latex::search::Query;
 use texlocal_latex::syntax::{self, SymbolKind};
 use texlocal_latex::{file_kind, is_source, is_text};
@@ -12,7 +14,7 @@ use texlocal_latex::{file_kind, is_source, is_text};
 use super::actor::Actor;
 use super::{Document, Pending};
 use crate::projects::{self, SearchGroup};
-use crate::{CoreError, lf, lossy_string, paths};
+use crate::{Result, file_text, paths};
 
 /// The most matches a project search gives.
 pub const SEARCH_MAX: usize = 100;
@@ -31,17 +33,11 @@ impl Actor {
         docs
     }
 
-    pub(super) fn source_scan(
-        &self,
-        docs: &HashMap<String, Document>,
-    ) -> Result<texlocal_latex::project::Scan, CoreError> {
+    /// The project's sources read now, `docs` as the editor has them, for a request that can't wait on the outline's scan.
+    pub(super) fn source_scan(&self, docs: &HashMap<String, Document>) -> Result<Scan> {
         let read = projects::scan_facts(&self.core.project, &self.tree.facts, &texts(docs))?;
         let files = read.keys().cloned().collect();
-        Ok(texlocal_latex::project::Scan::new(
-            read,
-            files,
-            Default::default(),
-        ))
+        Ok(Scan::new(read, files, Arc::default()))
     }
 
     pub fn search(&self, query: Query, agent: bool, reply: Pending<Vec<SearchGroup>>) {
@@ -120,6 +116,6 @@ pub(super) fn current_text(
         Some(doc) => Some(doc.snapshot().0),
         None => fs::read(paths::safe_path(root, rel).ok()?)
             .ok()
-            .map(|bytes| lf(lossy_string(bytes))),
+            .map(file_text),
     }
 }

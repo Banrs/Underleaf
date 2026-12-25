@@ -31,7 +31,6 @@ use super::state::{Lifecycle, Stopped};
 use super::tagging::TaggingFindings;
 use super::watch::Tree;
 use super::{Compiler, Msg, OnActor, Pending, Preview, Reply, SessionSection, Sessions};
-use crate::CoreError;
 use crate::changes::ChangesMade;
 use crate::convert::ExportedDocument;
 use crate::events::{Event, Said, Sent, SessionEvent};
@@ -40,13 +39,14 @@ use crate::import::{ImportConflict, Imported};
 use crate::messages;
 use crate::pageimage::{Region, RenderedPage};
 use crate::paths::{Project, RelPath};
-use crate::projects::{self, Job, Reason, RenameResult, SearchGroup, Snapshot};
+use crate::projects::{Job, Reason, RenameResult, SearchGroup, Snapshot};
 use crate::protocol::requests;
 use crate::service::{InSession, Service};
 use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
 use crate::zipchanges::ZipChanges;
-use crate::zipexport::ExportedSubmission;
+use crate::zipexport::{ExportedSubmission, export_submission, export_zip};
+use crate::{CoreError, Result};
 
 requests! {
     Session(actor: Actor, pending, agent) {
@@ -124,10 +124,10 @@ requests! {
         LiveLog { shown: bool } -> () = Ok(actor.live.show_log(&mut actor.core, &actor.docs, shown)),
         ImportFiles { dir: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> Imported
             = actor.import(&dir, &paths, conflict),
-        ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(dest, for_arxiv, agent, pending),
+        ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(export_zip, dest, for_arxiv, agent, pending),
         ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, agent, pending),
         ExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
-            => actor.export_submission(dest, anonymous, agent, pending),
+            => actor.export(export_submission, dest, anonymous, agent, pending),
         CompareZip { zip: PathBuf } -> ZipChanges => actor.zip_compare(zip, pending),
         ZipDiff { zip: PathBuf, path: RelPath } -> Vec<DiffLine> => actor.zip_diff(zip, path.0, pending),
         AcceptZip { zip: PathBuf, paths: Vec<RelPath>, compared: String } -> ProjectEdits
@@ -321,14 +321,13 @@ impl Actor {
         opening: OpenProject,
         docs: Docs,
         tx: mpsc::UnboundedSender<Msg>,
-    ) -> Result<(Self, UiState), CoreError> {
+    ) -> Result<(Self, UiState)> {
         let OpenProject {
             id: project_id,
             auto_compile,
         } = opening;
         let (project, in_session) = sessions.service.in_session(&project_id)?;
-        let nodes = projects::file_tree(&project)?;
-        let tree = Tree::new(&project, &nodes, sessions.watch.then(|| tx.clone()));
+        let (tree, nodes) = Tree::open(&project, sessions.watch.then(|| tx.clone()))?;
         let pdf = Shown {
             built: built_pdf(&project),
             ..Shown::default()

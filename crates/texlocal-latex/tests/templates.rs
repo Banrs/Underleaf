@@ -1,11 +1,12 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
+mod common;
 
-use texlocal_latex::facts::Facts;
-use texlocal_latex::project::{self, Scan};
+use std::collections::BTreeSet;
+
+use common::scan;
+use texlocal_latex::project;
+use texlocal_latex::submission;
 use texlocal_latex::syntax::Installed;
 use texlocal_latex::templates::ProjectTemplate;
-use texlocal_latex::{file_kind, is_source, submission};
 
 /// Every template, with the name a request gives it, as the request's schema lists them.
 fn templates() -> Vec<(String, ProjectTemplate)> {
@@ -29,19 +30,12 @@ fn every_template_passes_the_project_checks_from_its_main_file() {
     for (name, template) in templates() {
         let files = template.files();
         assert_eq!(files[0].0, "main.tex", "{name}");
-        let sources = files.iter().filter(|(path, _)| is_source(path));
-        let read = |&(path, text): &(&str, &str)| {
-            let facts = Facts::read(text, file_kind(path));
-            (path.to_owned(), Arc::new(facts))
-        };
-        let every = files.iter().map(|(path, _)| (*path).to_owned()).collect();
         // With an input TeX has, the checks no longer take a missing file for one of TeX's own.
         let installed = Installed {
             inputs: vec!["size10".to_owned()],
             ..Installed::default()
         };
-        let scan = Scan::new(sources.map(read).collect(), every, Arc::new(installed));
-        let found = project::check(&scan, "main.tex");
+        let found = project::check(&scan(files, installed), "main.tex");
         assert!(found.is_empty(), "{name}: {found:#?}");
     }
 }

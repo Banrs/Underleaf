@@ -26,21 +26,14 @@ pub fn compare(old: &str, new: &str) -> Vec<DiffLine> {
     let head = common(a.iter(), b.iter());
     let tail = common(a[head..].iter().rev(), b[head..].iter().rev());
     let (x, y) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
-    let mut rows: Vec<DiffLine> = a[..head]
-        .iter()
-        .map(|&line| DiffLine::Same(line.into()))
-        .collect();
+    let mut rows: Vec<DiffLine> = each(&a[..head], DiffLine::Same).collect();
     if let Some(changed) = myers(x, y) {
         rows.extend(changed);
     } else {
-        rows.extend(x.iter().map(|&line| DiffLine::Removed(line.into())));
-        rows.extend(y.iter().map(|&line| DiffLine::Added(line.into())));
+        rows.extend(each(x, DiffLine::Removed));
+        rows.extend(each(y, DiffLine::Added));
     }
-    rows.extend(
-        a[a.len() - tail..]
-            .iter()
-            .map(|&line| DiffLine::Same(line.into())),
-    );
+    rows.extend(each(&a[a.len() - tail..], DiffLine::Same));
 
     let mut shown = vec![false; rows.len()];
     for (i, row) in rows.iter().enumerate() {
@@ -60,6 +53,10 @@ pub fn compare(old: &str, new: &str) -> Vec<DiffLine> {
         }
     }
     folded
+}
+
+fn each(lines: &[&str], row: fn(String) -> DiffLine) -> impl DoubleEndedIterator<Item = DiffLine> {
+    lines.iter().map(move |&line| row(line.into()))
 }
 
 fn myers(a: &[&str], b: &[&str]) -> Option<Vec<DiffLine>> {
@@ -122,7 +119,7 @@ fn backtrack(a: &[&str], b: &[&str], trace: &[Vec<usize>]) -> Vec<DiffLine> {
             rows.push(DiffLine::Removed(a[x].into()));
         }
     }
-    rows.extend(a[..x].iter().rev().map(|&line| DiffLine::Same(line.into())));
+    rows.extend(each(&a[..x], DiffLine::Same).rev());
     rows.reverse();
     rows
 }
@@ -155,7 +152,11 @@ pub fn map_line(old: &str, new: &str, line: u32) -> u32 {
     mapped as u32
 }
 
-fn common<T: PartialEq>(a: impl Iterator<Item = T>, b: impl Iterator<Item = T>) -> usize {
+/// How many items two sequences start with in common.
+pub(crate) fn common<T: PartialEq>(
+    a: impl Iterator<Item = T>,
+    b: impl Iterator<Item = T>,
+) -> usize {
     a.zip(b).take_while(|(a, b)| a == b).count()
 }
 

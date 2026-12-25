@@ -44,7 +44,9 @@ extension ProjectModel {
         showNavigator(.search)
     }
 
-    func quickHelp(in path: String, at offset: Int) async -> QuickHelp? {
+    /// Finding nothing, or failing, is said only of help that was asked for, not of what the pointer happens to rest on.
+    func quickHelp(in path: String, at offset: Int, asked: Bool = true) async -> QuickHelp? {
+        guard asked else { return try? await session.call(LookUp(path: path, offset: offset)) }
         guard let answer = await alerting("Couldn’t Show Quick Help", {
             try await session.call(LookUp(path: path, offset: offset))
         }) else { return nil }
@@ -62,8 +64,9 @@ extension ProjectModel {
         let added = try await session.call(AddReference(id: id))
         let name = String(localized: "Add Citation")
         if let edits = added.edits { try await applying(edits, named: name) }
-        // Only where it was asked for: the person may have moved to another file while it was fetched.
-        if openPath == citing { views?.perform(.cite(added.key)) }
+        // Only where it was asked for, as the person may have moved to another file while it was fetched, and only in LaTeX,
+        // as a paper's PDF can be imported with the bibliography itself open.
+        if openPath == citing, isLaTeX { views?.perform(.cite(added.key)) }
         notices.note(added.edits == nil ? String(localized: "Cited “\(added.key)” from “\(added.file)”")
                      : String(localized: "Added “\(added.key)” to “\(added.file)”"))
     }

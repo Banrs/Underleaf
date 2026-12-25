@@ -19,7 +19,7 @@ use super::scans::texts;
 use super::state::{ProjectState, SessionSection};
 use crate::paths::{Project, disk_spelling, fold_case, relative, within};
 use crate::projects::{self, TreeNode, real_path, shown};
-use crate::{CoreError, HISTORY_DIR, SETTINGS_FILE, lock, settings, tex};
+use crate::{HISTORY_DIR, Result, SETTINGS_FILE, lock, settings, tex};
 
 pub(crate) struct Change {
     pub path: PathBuf,
@@ -45,18 +45,20 @@ impl Deref for Tree {
 }
 
 impl Tree {
-    pub fn new(
+    /// Watches the project from before its files are listed, so that no change falls between the two. What its links
+    /// lead to is watched once `show` is given the files.
+    pub fn open(
         project: &Project,
-        tree: &[TreeNode],
         tx: Option<mpsc::UnboundedSender<Msg>>,
-    ) -> Self {
-        let index = TreeIndex::of(tree);
-        let watcher = tx.and_then(|tx| watch(project, &index, tx));
-        Self {
-            index,
+    ) -> Result<(Self, Vec<TreeNode>)> {
+        let watcher = tx.and_then(|tx| watch(project, tx));
+        let nodes = projects::file_tree(project)?;
+        let tree = Self {
+            index: TreeIndex::of(&nodes),
             watcher,
             ..Self::default()
-        }
+        };
+        Ok((tree, nodes))
     }
 
     pub fn show(&mut self, cx: &mut Core, tree: Vec<TreeNode>) -> bool {
@@ -132,7 +134,7 @@ impl Tree {
     pub fn scanned(
         &self,
         seq: u64,
-        result: Result<Box<(Scan, Vec<LogItem>, Analysis)>, CoreError>,
+        result: Result<Box<(Scan, Vec<LogItem>, Analysis)>>,
     ) -> Option<(Vec<LogItem>, Analysis, Vec<FileThreads>)> {
         let (scan, checks, outline) = *result.ok().filter(|_| seq == self.scans)?;
         let threads = project::threads(&scan.facts);
@@ -147,11 +149,11 @@ struct Watching {
     links: Arc<Mutex<BTreeMap<PathBuf, PathBuf>>>,
 }
 
-fn watch(project: &Project, index: &TreeIndex, tx: mpsc::UnboundedSender<Msg>) -> Option<Watching> {
+fn watch(project: &Project, tx: mpsc::UnboundedSender<Msg>) -> Option<Watching> {
     let base = project.clone();
     let links = Arc::new(Mutex::new(BTreeMap::new()));
     let aliases = Arc::clone(&links);
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let changes = match event {
             Ok(event) if !event.need_rescan() => changes(event, &base, &lock(&aliases)),
             _ => vec![Change {
@@ -164,16 +166,13 @@ fn watch(project: &Project, index: &TreeIndex, tx: mpsc::UnboundedSender<Msg>) -
         }
     })
     .ok()?;
-    let mut watching = Watching {
+    watcher.watch(&project.root, Recursive).ok()?;
+    let paths = BTreeMap::from([(project.root.clone(), true)]);
+    Some(Watching {
         watcher,
-        paths: BTreeMap::new(),
+        paths,
         links,
-    };
-    watching.refresh(project, index);
-    watching
-        .paths
-        .contains_key(&project.root)
-        .then_some(watching)
+    })
 }
 
 impl Watching {
@@ -219,7 +218,8 @@ fn linked(project: &Project, index: &TreeIndex) -> BTreeMap<PathBuf, PathBuf> {
     let mut links = BTreeMap::new();
     let folders = std::iter::once("").chain(index.folders.iter().map(String::as_str));
     for folder in folders {
-        let Ok(entries) = fs::read_dir(project.root.join(folder)) else {
+        let dir = project.root.join(folder);
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -234,11 +234,7 @@ fn linked(project: &Project, index: &TreeIndex) -> BTreeMap<PathBuf, PathBuf> {
                 continue;
             }
             if let Ok(target) = fs::read_link(&path) {
-                let target = path
-                    .parent()
-                    .expect("a directory entry has a parent")
-                    .join(target);
-                links.insert(path, real_path(&target));
+                links.insert(path, real_path(&dir.join(target)));
             }
         }
     }

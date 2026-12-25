@@ -12,10 +12,10 @@ pub use texlocal_latex::rich::write::Engine;
 
 use crate::agents::{AgentAccess, AgentGrant};
 use crate::atomic::{self, Flush};
-use crate::error::CoreError;
-use crate::messages;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, identity, safe_rel_file};
 use crate::update::UpdateChecks;
+use crate::{if_there, messages};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -57,7 +57,7 @@ impl StoredSettings {
         }
     }
 
-    pub fn output(&self, build: &Path, ext: &str) -> Result<PathBuf, CoreError> {
+    pub fn output(&self, build: &Path, ext: &str) -> Result<PathBuf> {
         let main = safe_rel_file(&self.main_file)?;
         let base = Path::new(&main).file_stem().unwrap_or_default();
         let name = format!("{}.{ext}", base.to_string_lossy());
@@ -77,7 +77,7 @@ struct ProjectFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct DeviceFile {
-    #[serde(skip_serializing_if = "StoredUi::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     ui: StoredUi,
     #[serde(rename = "shellEscapeFor", skip_serializing_if = "Option::is_none")]
     shell_escape_for: Option<(u64, u64)>,
@@ -85,18 +85,21 @@ struct DeviceFile {
     rest: Map<String, Value>,
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 const MAX_FILE: u64 = 1 << 20;
 
-fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CoreError> {
+fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let unreadable = |why: Message| CoreError::conflict(messages::unreadable(&name, why));
-    let mut bytes = Vec::new();
-    match fs::File::open(path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(T::default()),
-        opened => opened
-            .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
-            .map_err(|err| unreadable(CoreError::from(err).message))?,
+    let failed = |err| unreadable(CoreError::from(err).message);
+    let Some(file) = if_there(fs::File::open(path)).map_err(failed)? else {
+        return Ok(T::default());
     };
+    let mut bytes = Vec::new();
+    (file.take(MAX_FILE + 1).read_to_end(&mut bytes)).map_err(failed)?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(unreadable(messages::over_one_mb()));
     }
@@ -105,12 +108,11 @@ fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CoreError> {
 
 fn update<T: DeserializeOwned + Default + Serialize>(
     path: &Path,
-    change: impl FnOnce(&mut T) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+    change: impl FnOnce(&mut T) -> Result<()>,
+) -> Result<()> {
     let mut value = load(path)?;
     change(&mut value)?;
-    let bytes = serde_json::to_vec_pretty(&value)
-        .map_err(|e| CoreError::internal(messages::unexpected(e)))?;
+    let bytes = serde_json::to_vec_pretty(&value).map_err(CoreError::unexpected)?;
     if bytes.len() as u64 > MAX_FILE {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         return Err(CoreError::bad_request(messages::not_saved(
@@ -126,13 +128,13 @@ fn read_device(file: &Path) -> DeviceFile {
     load(file).unwrap_or_default()
 }
 
-fn update_device(
-    file: &Path,
-    change: impl FnOnce(&mut DeviceFile) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+fn update_device(file: &Path, change: impl FnOnce(&mut DeviceFile)) -> Result<()> {
     match fs::create_dir(file.parent().expect("a file is in a folder")) {
         Err(err) if err.kind() != ErrorKind::AlreadyExists => Err(err.into()),
-        _ => update(file, change),
+        _ => update(file, |device| {
+            change(device);
+            Ok(())
+        }),
     }
 }
 
@@ -143,7 +145,6 @@ pub(crate) fn copy_ui(from: &Project, to: &Path) {
                 shell_escape_for: None,
                 ..device
             };
-            Ok(())
         });
     }
 }
@@ -152,7 +153,7 @@ pub fn read_settings(file: &Path) -> StoredSettings {
     load::<ProjectFile>(file).unwrap_or_default().settings
 }
 
-pub fn write_settings(file: &Path, patch: &SettingsPatch) -> Result<(), CoreError> {
+pub fn write_settings(file: &Path, patch: &SettingsPatch) -> Result<()> {
     update(file, |file: &mut ProjectFile| {
         let settings = &mut file.settings;
         if let Some(main_file) = &patch.main_file {
@@ -184,10 +185,9 @@ pub fn granted(project: &Project) -> bool {
     granted.is_some_and(|folder| identity(&project.root) == Some(folder))
 }
 
-pub fn grant(project: &Project, on: bool) -> Result<(), CoreError> {
+pub fn grant(project: &Project, on: bool) -> Result<()> {
     update_device(&project.ui, |device| {
         device.shell_escape_for = on.then(|| identity(&project.root)).flatten();
-        Ok(())
     })
 }
 
@@ -216,24 +216,17 @@ impl ProjectSettings {
 pub fn shown(project: &Project, main: Option<String>) -> ProjectSettings {
     let stored = read_settings(&project.settings);
     let Limits { words, pages } = stored.limits();
-    let StoredSettings {
-        main_file,
-        engine,
-        stop_on_first_error,
-        word_limit: _,
-        page_limit: _,
-    } = stored;
     ProjectSettings {
-        main_file: main.unwrap_or(main_file),
-        engine,
-        stop_on_first_error,
+        main_file: main.unwrap_or(stored.main_file),
+        engine: stored.engine,
+        stop_on_first_error: stored.stop_on_first_error,
         shell_escape: granted(project),
         word_limit: words,
         page_limit: pages,
     }
 }
 
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub main_file: Option<String>,
@@ -247,32 +240,21 @@ pub struct SettingsPatch {
 
 impl SettingsPatch {
     pub(crate) fn is_shell_escape_only(&self) -> bool {
-        matches!(
-            self,
-            Self {
-                main_file: None,
-                engine: None,
-                stop_on_first_error: None,
-                shell_escape: Some(_),
-                word_limit: None,
-                page_limit: None,
-            }
-        )
+        let only = Self {
+            shell_escape: self.shell_escape,
+            ..Self::default()
+        };
+        self.shell_escape.is_some() && *self == only
     }
 
     /// Whether the patch sets limits and nothing else, which changes nothing a build reads.
     pub(crate) fn is_limits_only(&self) -> bool {
-        let builds_the_same = matches!(
-            self,
-            Self {
-                main_file: None,
-                engine: None,
-                stop_on_first_error: None,
-                shell_escape: None,
-                ..
-            }
-        );
-        builds_the_same && (self.word_limit.is_some() || self.page_limit.is_some())
+        let only = Self {
+            word_limit: self.word_limit,
+            page_limit: self.page_limit,
+            ..Self::default()
+        };
+        *self != Self::default() && *self == only
     }
 }
 
@@ -281,11 +263,11 @@ impl SettingsPatch {
 pub(crate) struct AppSettings {
     pub tex_dir: Option<PathBuf>,
     pub texpresso_dir: Option<PathBuf>,
-    #[serde(skip_serializing_if = "AgentAccess::is_never")]
+    #[serde(skip_serializing_if = "is_default")]
     pub agent_access: AgentAccess,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agent_grants: Vec<AgentGrant>,
-    #[serde(skip_serializing_if = "UpdateChecks::is_not_asked")]
+    #[serde(skip_serializing_if = "is_default")]
     pub update_checks: UpdateChecks,
     // When TeXLocal last asked for its latest release, in milliseconds since 1970.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -301,7 +283,7 @@ impl AppSettings {
         load(&dir.join(APP_SETTINGS_FILE)).unwrap_or_default()
     }
 
-    pub(crate) fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> Result<(), CoreError> {
+    pub(crate) fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         // Independent library requests share this file. A stale copy could restore a revoked agent grant.
         static WRITER: Mutex<()> = Mutex::new(());
         let _writer = crate::lock(&WRITER);
@@ -324,12 +306,6 @@ pub struct StoredUi {
     pub live_preview: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
-}
-
-impl StoredUi {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -367,18 +343,14 @@ pub fn read_ui(file: &Path) -> UiState {
     }
 }
 
-pub(crate) fn store_ui(
-    file: &Path,
-    change: impl FnOnce(&mut StoredUi) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+pub(crate) fn store_ui(file: &Path, change: impl FnOnce(&mut StoredUi)) -> Result<()> {
     update_device(file, |device| {
         let ui = &mut device.ui;
-        change(ui)?;
+        change(ui);
         for list in [&mut ui.expanded_folders, &mut ui.folded_headings] {
             list.sort();
             list.dedup();
         }
-        Ok(())
     })
 }
 
@@ -426,45 +398,28 @@ impl Zoom {
     }
 }
 
-pub fn write_ui(file: &Path, patch: UiPatch) -> Result<(), CoreError> {
+pub fn write_ui(file: &Path, patch: UiPatch) -> Result<()> {
     store_ui(file, |state| {
-        let UiPatch {
-            expanded_folders,
-            folded_headings,
-            place,
-        } = patch;
-        if let Some(folders) = expanded_folders {
+        if let Some(folders) = patch.expanded_folders {
             state.expanded_folders = folders;
         }
-        if let Some(headings) = folded_headings {
+        if let Some(headings) = patch.folded_headings {
             state.folded_headings = headings;
         }
-        if let Some(UiPlace {
-            file,
-            line,
-            zoom,
-            pdf_place,
-        }) = place
-        {
-            (state.file, state.line) = (file, line);
-            (state.zoom, state.pdf_place) = (zoom.map(Zoom::stored), pdf_place);
+        if let Some(place) = patch.place {
+            (state.file, state.line) = (place.file, place.line);
+            (state.zoom, state.pdf_place) = (place.zoom.map(Zoom::stored), place.pdf_place);
         }
-        Ok(())
     })
 }
 
 pub(crate) fn move_ui(file: &Path, moved: impl Fn(&str) -> Option<String>) {
     let before = read_device(file).ui;
     let mut state = before.clone();
-    for folder in &mut state.expanded_folders {
-        if let Some(new) = moved(folder) {
-            *folder = new;
+    for path in state.expanded_folders.iter_mut().chain(&mut state.file) {
+        if let Some(new) = moved(path) {
+            *path = new;
         }
-    }
-    if let Some(shown) = &mut state.file
-        && let Some(new) = moved(shown)
-    {
-        *shown = new;
     }
     for key in &mut state.folded_headings {
         if let Some((file, rest)) = key.split_once('\t')
@@ -474,10 +429,7 @@ pub(crate) fn move_ui(file: &Path, moved: impl Fn(&str) -> Option<String>) {
         }
     }
     if state != before {
-        let _ = store_ui(file, |saved| {
-            *saved = state;
-            Ok(())
-        });
+        let _ = store_ui(file, |saved| *saved = state);
     }
 }
 
