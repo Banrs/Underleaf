@@ -31,7 +31,6 @@ use super::state::{Lifecycle, Stopped};
 use super::tagging::TaggingFindings;
 use super::watch::Tree;
 use super::{Compiler, Msg, OnActor, Pending, Preview, Reply, SessionSection, Sessions};
-use crate::CoreError;
 use crate::changes::ChangesMade;
 use crate::convert::ExportedDocument;
 use crate::events::{Event, Said, Sent, SessionEvent};
@@ -47,6 +46,7 @@ use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
 use crate::zipchanges::ZipChanges;
 use crate::zipexport::{ExportedSubmission, export_submission, export_zip};
+use crate::{CoreError, Result};
 
 requests! {
     Session(actor: Actor, pending, agent) {
@@ -321,7 +321,7 @@ impl Actor {
         opening: OpenProject,
         docs: Docs,
         tx: mpsc::UnboundedSender<Msg>,
-    ) -> Result<(Self, UiState), CoreError> {
+    ) -> Result<(Self, UiState)> {
         let OpenProject {
             id: project_id,
             auto_compile,

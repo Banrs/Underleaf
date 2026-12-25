@@ -13,7 +13,7 @@ use std::path::Path;
 
 use texlocal_latex::diff::{DiffLine, compare};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::fold_case;
 use crate::process::MAX_OUTPUT;
 use crate::{file_text, if_there, messages};
@@ -43,14 +43,14 @@ pub use symbols::{Files, scan_facts};
 pub use tree::{TreeNode, file_tree};
 pub(crate) use tree::{shown, walk};
 
-fn skip_unreadable<T>(result: std::io::Result<T>) -> Result<Option<T>, CoreError> {
+fn skip_unreadable<T>(result: std::io::Result<T>) -> Result<Option<T>> {
     match result {
         Err(err) if matches!(err.kind(), NotFound | PermissionDenied) => Ok(None),
         result => Ok(Some(result?)),
     }
 }
 
-pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, CoreError> {
+pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>> {
     let Some(file) = skip_unreadable(File::open(path))? else {
         return Ok(None);
     };
@@ -60,7 +60,7 @@ pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, Core
 }
 
 /// Keep only as much as the Git and zip diff readers need to tell a file is too large.
-pub(crate) fn read_for_diff(path: &Path) -> Result<Option<Vec<u8>>, CoreError> {
+pub(crate) fn read_for_diff(path: &Path) -> Result<Option<Vec<u8>>> {
     let Some(file) = if_there(File::open(path)).map_err(CoreError::at(path))? else {
         return Ok(None);
     };
@@ -78,7 +78,7 @@ pub(crate) fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_PREFIX)].contains(&0)
 }
 
-pub(crate) fn diff(path: &str, old: Vec<u8>, new: Vec<u8>) -> Result<Vec<DiffLine>, CoreError> {
+pub(crate) fn diff(path: &str, old: Vec<u8>, new: Vec<u8>) -> Result<Vec<DiffLine>> {
     let text = |bytes: Vec<u8>| match bytes {
         _ if bytes.len() as u64 >= MAX_OUTPUT => {
             Err(CoreError::bad_request(messages::too_large(path)))

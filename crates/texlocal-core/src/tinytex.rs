@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::packages::{checked, run};
 use crate::process::{self, Tools};
 use crate::tex::{executable, join_path};
@@ -18,12 +18,12 @@ pub(crate) fn bin(root: &Path) -> PathBuf {
     root.join("bin/universal-darwin")
 }
 
-pub(crate) async fn install(tools: &Tools) -> Result<(), CoreError> {
+pub(crate) async fn install(tools: &Tools) -> Result<()> {
     let root = root().ok_or_else(|| CoreError::internal(messages::no_home()))?;
     install_into(tools, &root).await
 }
 
-async fn install_into(tools: &Tools, root: &Path) -> Result<(), CoreError> {
+async fn install_into(tools: &Tools, root: &Path) -> Result<()> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = INSTALLING.lock().await;
     if root.exists() {
@@ -45,7 +45,7 @@ async fn install_into(tools: &Tools, root: &Path) -> Result<(), CoreError> {
     done
 }
 
-async fn tlmgr(tools: &Tools, root: &Path, args: &[&str]) -> Result<(), CoreError> {
+async fn tlmgr(tools: &Tools, root: &Path, args: &[&str]) -> Result<()> {
     let path = join_path(std::iter::once(bin(root)).chain(std::env::split_paths(&tools.path)));
     let tlmgr = executable(&bin(root), "tlmgr")
         .ok_or_else(|| CoreError::internal(messages::no_tinytex_tlmgr()))?;

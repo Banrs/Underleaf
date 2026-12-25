@@ -12,7 +12,7 @@ pub use texlocal_latex::rich::write::Engine;
 
 use crate::agents::{AgentAccess, AgentGrant};
 use crate::atomic::{self, Flush};
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, identity, safe_rel_file};
 use crate::update::UpdateChecks;
 use crate::{if_there, messages};
@@ -57,7 +57,7 @@ impl StoredSettings {
         }
     }
 
-    pub fn output(&self, build: &Path, ext: &str) -> Result<PathBuf, CoreError> {
+    pub fn output(&self, build: &Path, ext: &str) -> Result<PathBuf> {
         let main = safe_rel_file(&self.main_file)?;
         let base = Path::new(&main).file_stem().unwrap_or_default();
         let name = format!("{}.{ext}", base.to_string_lossy());
@@ -91,7 +91,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 const MAX_FILE: u64 = 1 << 20;
 
-fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CoreError> {
+fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let unreadable = |why: Message| CoreError::conflict(messages::unreadable(&name, why));
     let failed = |err| unreadable(CoreError::from(err).message);
@@ -108,8 +108,8 @@ fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CoreError> {
 
 fn update<T: DeserializeOwned + Default + Serialize>(
     path: &Path,
-    change: impl FnOnce(&mut T) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+    change: impl FnOnce(&mut T) -> Result<()>,
+) -> Result<()> {
     let mut value = load(path)?;
     change(&mut value)?;
     let bytes = serde_json::to_vec_pretty(&value).map_err(CoreError::unexpected)?;
@@ -128,7 +128,7 @@ fn read_device(file: &Path) -> DeviceFile {
     load(file).unwrap_or_default()
 }
 
-fn update_device(file: &Path, change: impl FnOnce(&mut DeviceFile)) -> Result<(), CoreError> {
+fn update_device(file: &Path, change: impl FnOnce(&mut DeviceFile)) -> Result<()> {
     match fs::create_dir(file.parent().expect("a file is in a folder")) {
         Err(err) if err.kind() != ErrorKind::AlreadyExists => Err(err.into()),
         _ => update(file, |device| {
@@ -153,7 +153,7 @@ pub fn read_settings(file: &Path) -> StoredSettings {
     load::<ProjectFile>(file).unwrap_or_default().settings
 }
 
-pub fn write_settings(file: &Path, patch: &SettingsPatch) -> Result<(), CoreError> {
+pub fn write_settings(file: &Path, patch: &SettingsPatch) -> Result<()> {
     update(file, |file: &mut ProjectFile| {
         let settings = &mut file.settings;
         if let Some(main_file) = &patch.main_file {
@@ -185,7 +185,7 @@ pub fn granted(project: &Project) -> bool {
     granted.is_some_and(|folder| identity(&project.root) == Some(folder))
 }
 
-pub fn grant(project: &Project, on: bool) -> Result<(), CoreError> {
+pub fn grant(project: &Project, on: bool) -> Result<()> {
     update_device(&project.ui, |device| {
         device.shell_escape_for = on.then(|| identity(&project.root)).flatten();
     })
@@ -283,7 +283,7 @@ impl AppSettings {
         load(&dir.join(APP_SETTINGS_FILE)).unwrap_or_default()
     }
 
-    pub(crate) fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> Result<(), CoreError> {
+    pub(crate) fn update(dir: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         // Independent library requests share this file. A stale copy could restore a revoked agent grant.
         static WRITER: Mutex<()> = Mutex::new(());
         let _writer = crate::lock(&WRITER);
@@ -343,7 +343,7 @@ pub fn read_ui(file: &Path) -> UiState {
     }
 }
 
-pub(crate) fn store_ui(file: &Path, change: impl FnOnce(&mut StoredUi)) -> Result<(), CoreError> {
+pub(crate) fn store_ui(file: &Path, change: impl FnOnce(&mut StoredUi)) -> Result<()> {
     update_device(file, |device| {
         let ui = &mut device.ui;
         change(ui);
@@ -398,7 +398,7 @@ impl Zoom {
     }
 }
 
-pub fn write_ui(file: &Path, patch: UiPatch) -> Result<(), CoreError> {
+pub fn write_ui(file: &Path, patch: UiPatch) -> Result<()> {
     store_ui(file, |state| {
         if let Some(folders) = patch.expanded_folders {
             state.expanded_folders = folders;

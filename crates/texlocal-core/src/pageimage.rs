@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::service::Service;
-use crate::{CoreError, messages, sys};
+use crate::{CoreError, Result, messages, sys};
 
 /// The width a whole page is rendered at when no scale is asked for, in pixels.
 const PAGE_WIDTH: f64 = 1200.0;
@@ -61,11 +61,7 @@ pub(crate) type Drawn = (Vec<u8>, (f64, f64), Fit);
 
 /// The region asked for cut to the page, and the scale: the one asked for, else a page about 1200 pixels wide, at most
 /// 2000 pixels on the long side either way.
-pub(crate) fn fit(
-    page: (f64, f64),
-    region: Option<Region>,
-    scale: Option<f64>,
-) -> Result<Fit, CoreError> {
+pub(crate) fn fit(page: (f64, f64), region: Option<Region>, scale: Option<f64>) -> Result<Fit> {
     let (page_width, page_height) = page;
     let asked = region.unwrap_or(Region {
         x: 0.0,
@@ -115,7 +111,7 @@ pub(crate) async fn render(
     page: u32,
     region: Option<Region>,
     scale: Option<f64>,
-) -> Result<RenderedPage, CoreError> {
+) -> Result<RenderedPage> {
     if page < 1 {
         return Err(CoreError::bad_request(messages::no_page(page)));
     }

@@ -18,7 +18,7 @@ use super::history::Then;
 use super::scans::{current_text, usages_in};
 use super::{Msg, Pending};
 use crate::projects::Reason;
-use crate::{CoreError, convert, messages};
+use crate::{CoreError, Result, convert, messages};
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct ImportedReferences {
@@ -50,14 +50,14 @@ impl Bibliography {
             .any(|entry| entry.name.eq_ignore_ascii_case(key))
     }
 
-    fn merge_file(&self, remove: &str, keep: &str) -> Result<String, CoreError> {
+    fn merge_file(&self, remove: &str, keep: &str) -> Result<String> {
         tidy::mergeable(&self.files, remove, keep).map_err(CoreError::conflict)
     }
 }
 
 impl Actor {
     /// Resolve names and citations against the same sources, even during the outline debounce.
-    pub(super) fn bibliography(&self) -> Result<Bibliography, CoreError> {
+    pub(super) fn bibliography(&self) -> Result<Bibliography> {
         let docs = self.settled_docs();
         let scan = self.source_scan(&docs)?;
         let mut paths = self
@@ -92,7 +92,7 @@ impl Actor {
 
     /// Makes a change tidying proposed, if the bibliographies still call for it. A merge takes the entry out and cites
     /// the one kept wherever it was cited.
-    pub fn tidy_fix(&mut self, fix: TidyFix, agent: bool) -> Result<Then<ProjectEdits>, CoreError> {
+    pub fn tidy_fix(&mut self, fix: TidyFix, agent: bool) -> Result<Then<ProjectEdits>> {
         let Merge { remove, keep } = match fix {
             TidyFix::Merge(merge) => merge,
             TidyFix::Rename(rename) => {
@@ -180,7 +180,7 @@ impl Actor {
         agent: bool,
         reason: Reason,
         reply: Pending<T>,
-        prepare: impl Fn(&Bibliography) -> Result<(A, String), CoreError> + Send + 'static,
+        prepare: impl Fn(&Bibliography) -> Result<(A, String)> + Send + 'static,
     ) {
         // What is added can have been fetched while the session began to close.
         if self.closing() {

@@ -6,17 +6,14 @@ use serde::Deserialize;
 use texlocal_latex::message::Message;
 pub(crate) use texlocal_latex::{fold_case, same_folded};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::projects::{self, is_opened};
 use crate::service::Service;
 use crate::settings::read_settings;
 use crate::{BUILD_DIR, HISTORY_DIR, SETTINGS_FILE, sys};
 
-pub(crate) fn normalize_segments(
-    rel: &str,
-    escape: fn() -> Message,
-) -> Result<Vec<&str>, CoreError> {
+pub(crate) fn normalize_segments(rel: &str, escape: fn() -> Message) -> Result<Vec<&str>> {
     texlocal_latex::segments(rel).ok_or_else(|| CoreError::bad_request(escape()))
 }
 
@@ -30,7 +27,7 @@ pub struct Project {
 }
 
 impl Project {
-    pub fn find(service: &Service, id: &str) -> Result<Self, CoreError> {
+    pub fn find(service: &Service, id: &str) -> Result<Self> {
         let [name] = normalize_segments(id, messages::bad_project_id)?[..] else {
             return Err(CoreError::bad_request(messages::bad_project_id()));
         };
@@ -82,7 +79,7 @@ pub(crate) fn identity(path: &Path) -> Option<(u64, u64)> {
     Some(sys::identity(&fs::metadata(path).ok()?))
 }
 
-fn safe_segments(rel: &str) -> Result<Vec<&str>, CoreError> {
+fn safe_segments(rel: &str) -> Result<Vec<&str>> {
     if rel.is_empty() {
         return Err(CoreError::bad_request(messages::missing_path()));
     }
@@ -96,11 +93,11 @@ fn safe_segments(rel: &str) -> Result<Vec<&str>, CoreError> {
     }
 }
 
-pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, CoreError> {
+pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(root.join(rel_key(rel)?))
 }
 
-pub fn safe_write_path(project: &Project, rel: &str) -> Result<PathBuf, CoreError> {
+pub fn safe_write_path(project: &Project, rel: &str) -> Result<PathBuf> {
     let rel = rel_key(rel)?;
     if project.builds_in(&rel) {
         return Err(CoreError::bad_request(messages::build_folder()));
@@ -122,7 +119,7 @@ pub(crate) fn relative(root: &Path, path: &Path) -> Option<String> {
     Some(parts?.join("/"))
 }
 
-pub(crate) fn utf8_name(path: &Path) -> Result<&str, CoreError> {
+pub(crate) fn utf8_name(path: &Path) -> Result<&str> {
     let name = path.file_name().unwrap_or_default();
     name.to_str()
         .ok_or_else(|| CoreError::bad_request(messages::not_utf8_name(path.display())))
@@ -152,7 +149,7 @@ pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
     entry(a).is_some_and(|a| entry(b) == Some(a))
 }
 
-pub fn rel_key(rel: &str) -> Result<String, CoreError> {
+pub fn rel_key(rel: &str) -> Result<String> {
     Ok(safe_segments(rel)?.join("/"))
 }
 
@@ -164,12 +161,12 @@ pub(crate) struct RelPath(pub String);
 impl TryFrom<String> for RelPath {
     type Error = CoreError;
 
-    fn try_from(path: String) -> Result<Self, CoreError> {
+    fn try_from(path: String) -> Result<Self> {
         rel_key(&path).map(Self)
     }
 }
 
-pub fn safe_rel_file(rel: &str) -> Result<String, CoreError> {
+pub fn safe_rel_file(rel: &str) -> Result<String> {
     let segments = safe_segments(rel)?;
     if segments.iter().any(|s| s.starts_with('-')) {
         return Err(CoreError::bad_request(messages::dash_segment()));
@@ -177,7 +174,7 @@ pub fn safe_rel_file(rel: &str) -> Result<String, CoreError> {
     Ok(segments.join("/"))
 }
 
-pub fn sanitize_name(name: &str) -> Result<String, CoreError> {
+pub fn sanitize_name(name: &str) -> Result<String> {
     let clean: String = name
         .trim()
         .chars()

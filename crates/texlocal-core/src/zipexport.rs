@@ -16,7 +16,7 @@ use texlocal_latex::{FileKind, file_kind, is_text};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths::{Project, fold_case, rel_key, relative, safe_rel_file, same_folded};
 use crate::projects::{is_litter, real_path, walk};
@@ -28,7 +28,7 @@ pub(crate) fn export_zip(
     dest: &Path,
     for_arxiv: bool,
     replace: bool,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     let added = match for_arxiv {
         true => arxiv_files(project)?,
         false => Vec::new(),
@@ -84,7 +84,7 @@ pub(crate) fn export_submission(
     dest: &Path,
     anonymous: bool,
     replace: bool,
-) -> Result<ExportedSubmission, CoreError> {
+) -> Result<ExportedSubmission> {
     let settings = read_settings(&project.settings);
     let main = publication_main(project, &settings)?;
     let mut spelt = HashMap::new();
@@ -170,7 +170,7 @@ pub(crate) fn export_submission(
 }
 
 /// Moves a finished export into place, over a file there only if `replace`.
-pub(crate) fn persist(temp: TempPath, dest: &Path, replace: bool) -> Result<(), CoreError> {
+pub(crate) fn persist(temp: TempPath, dest: &Path, replace: bool) -> Result<()> {
     let persisted = match replace {
         true => temp.persist(dest),
         false => temp.persist_noclobber(dest),
@@ -184,7 +184,7 @@ pub(crate) fn persist(temp: TempPath, dest: &Path, replace: bool) -> Result<(), 
 }
 
 /// Publishing a project must not follow aliases to private files or sources outside it.
-fn publication_source(project: &Project, rel: &str) -> Result<PathBuf, CoreError> {
+fn publication_source(project: &Project, rel: &str) -> Result<PathBuf> {
     let path = fs::canonicalize(project.root.join(rel))?;
     if relative(&project.root, &path).is_none_or(|path| left_out(project, &path)) {
         return Err(CoreError::bad_request(messages::not_in_project(rel)));
@@ -192,7 +192,7 @@ fn publication_source(project: &Project, rel: &str) -> Result<PathBuf, CoreError
     Ok(path)
 }
 
-fn publication_main(project: &Project, settings: &StoredSettings) -> Result<String, CoreError> {
+fn publication_main(project: &Project, settings: &StoredSettings) -> Result<String> {
     let main = safe_rel_file(&settings.main_file)?;
     if left_out(project, &main) || !project.root.join(&main).is_file() {
         return Err(CoreError::bad_request(messages::main_file_missing(main)));
@@ -200,7 +200,7 @@ fn publication_main(project: &Project, settings: &StoredSettings) -> Result<Stri
     Ok(main)
 }
 
-fn read_tex(file: File, rel: &str) -> Result<String, CoreError> {
+fn read_tex(file: File, rel: &str) -> Result<String> {
     io::read_to_string(file).map_err(|err| match err.kind() {
         io::ErrorKind::InvalidData => CoreError::bad_request(messages::not_utf8_file(rel)),
         _ => CoreError::at(Path::new(rel))(err),
@@ -208,12 +208,7 @@ fn read_tex(file: File, rel: &str) -> Result<String, CoreError> {
 }
 
 /// Publishing strips comment threads. Only a plain zip copies the original TeX unmodified.
-fn add_file(
-    writer: &mut ZipWriter<File>,
-    rel: &str,
-    path: &Path,
-    publish: bool,
-) -> Result<(), CoreError> {
+fn add_file(writer: &mut ZipWriter<File>, rel: &str, path: &Path, publish: bool) -> Result<()> {
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let options = options(meta.modified()).large_file(meta.len() >= 3 << 30);
@@ -232,7 +227,7 @@ fn add_file(
     Ok(())
 }
 
-fn arxiv_files(project: &Project) -> Result<Vec<(String, Vec<u8>)>, CoreError> {
+fn arxiv_files(project: &Project) -> Result<Vec<(String, Vec<u8>)>> {
     let settings = read_settings(&project.settings);
     if granted(project) {
         return Err(CoreError::conflict(messages::arxiv_shell_escape()));
@@ -258,7 +253,7 @@ fn build_file(
     project: &Project,
     settings: &StoredSettings,
     ext: &str,
-) -> Result<Option<(String, Vec<u8>)>, CoreError> {
+) -> Result<Option<(String, Vec<u8>)>> {
     let output = settings.output(&project.build, ext)?;
     let name = output.file_name().unwrap_or_default().to_string_lossy();
     if output.is_symlink() || project.build.is_symlink() {

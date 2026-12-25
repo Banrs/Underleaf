@@ -11,14 +11,14 @@ use super::{Msg, Pending};
 use crate::git::{Git, GitState};
 use crate::paths::RelPath;
 use crate::projects::{History, Reason, Taken};
-use crate::{CoreError, messages};
+use crate::{CoreError, Result, messages};
 
 impl Actor {
     /// Saves the open documents, then answers with what `run` makes of the project's git.
     pub fn git<T, F>(&mut self, run: impl FnOnce(Git) -> F, reply: Pending<T>)
     where
         T: Serialize + 'static,
-        F: Future<Output = Result<T, CoreError>> + Send + 'static,
+        F: Future<Output = Result<T>> + Send + 'static,
     {
         let saved = self.docs.save_first(&mut self.core);
         match saved.and_then(|()| self.git_here()) {
@@ -36,7 +36,7 @@ impl Actor {
         reply: Pending<T>,
     ) where
         T: Serialize + 'static,
-        F: Future<Output = Result<T, CoreError>> + Send + 'static,
+        F: Future<Output = Result<T>> + Send + 'static,
     {
         match self.git_reaches(&paths, agent) {
             Ok(()) => self.git(|git| run(git, paths), reply),
@@ -56,7 +56,7 @@ impl Actor {
     }
 
     /// Refuses an agent a file out of its reach, and a folder, which can hold one.
-    fn git_reaches(&self, paths: &[RelPath], agent: bool) -> Result<(), CoreError> {
+    fn git_reaches(&self, paths: &[RelPath], agent: bool) -> Result<()> {
         for path in paths.iter().filter(|_| agent) {
             if self.agent_path(&path.0)?.is_dir() {
                 let refused = messages::git_names_files(&path.0);
@@ -73,7 +73,7 @@ impl Actor {
         run: impl FnOnce(Git) -> F + Send + 'static,
         reply: Pending<GitState>,
     ) where
-        F: Future<Output = Result<GitState, CoreError>> + Send + 'static,
+        F: Future<Output = Result<GitState>> + Send + 'static,
     {
         let git = match self.text_to_edit().and_then(|_| self.git_here()) {
             Ok(git) => git,
@@ -102,7 +102,7 @@ impl Actor {
         });
     }
 
-    fn git_here(&self) -> Result<Git, CoreError> {
+    fn git_here(&self) -> Result<Git> {
         Git::new(
             &self.core.service,
             Some(self.core.children),

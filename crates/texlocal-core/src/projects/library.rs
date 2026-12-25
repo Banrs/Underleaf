@@ -16,7 +16,7 @@ use super::opened::{self, is_opened};
 use super::skip_unreadable;
 use super::tree::{listed, shown, walk};
 use crate::agents::millis;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, fold_case, safe_rel_file, same_folded, sanitize_name, ui_file};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, read_settings, write_settings};
@@ -72,7 +72,7 @@ pub(crate) struct RestorationProject {
 pub(crate) fn restoration_project(
     service: &Service,
     id: &str,
-) -> Result<Option<RestorationProject>, CoreError> {
+) -> Result<Option<RestorationProject>> {
     if !texlocal_latex::segments(id).is_some_and(|segments| segments == [id]) {
         return Ok(None);
     }
@@ -113,7 +113,7 @@ fn newest(project: &Project) -> u64 {
     newest
 }
 
-pub fn list_projects(service: &Service) -> Result<Vec<ProjectInfo>, CoreError> {
+pub fn list_projects(service: &Service) -> Result<Vec<ProjectInfo>> {
     let mut projects = Vec::new();
     for entry in fs::read_dir(&service.data_dir)? {
         let entry = entry?;
@@ -134,7 +134,7 @@ pub fn create_project(
     name: &str,
     template: ProjectTemplate,
     engine: Option<Engine>,
-) -> Result<ProjectInfo, CoreError> {
+) -> Result<ProjectInfo> {
     new_project(service, name, |root| {
         for (file, content) in template.files() {
             let path = root.join(file);
@@ -152,25 +152,21 @@ pub fn create_project(
 pub(crate) fn new_project(
     service: &Service,
     name: &str,
-    fill: impl FnOnce(&Path) -> Result<(), CoreError>,
-) -> Result<ProjectInfo, CoreError> {
+    fill: impl FnOnce(&Path) -> Result<()>,
+) -> Result<ProjectInfo> {
     let temp = project_folder(service)?;
     fill(temp.path())?;
     name_project(service, name, temp)
 }
 
 /// A temporary folder in the library to make a project in, which `name_project` then names.
-pub(crate) fn project_folder(service: &Service) -> Result<TempDir, CoreError> {
+pub(crate) fn project_folder(service: &Service) -> Result<TempDir> {
     fs::create_dir_all(&service.data_dir)?;
     Ok(atomic::temp_builder().tempdir_in(&service.data_dir)?)
 }
 
 /// Gives the project made in `temp` the first free name from `name`.
-pub(crate) fn name_project(
-    service: &Service,
-    name: &str,
-    temp: TempDir,
-) -> Result<ProjectInfo, CoreError> {
+pub(crate) fn name_project(service: &Service, name: &str, temp: TempDir) -> Result<ProjectInfo> {
     let (name, data_dir) = (sanitize_name(name)?, &service.data_dir);
     let id: String = project_names(&name)
         .find_map(
@@ -184,7 +180,7 @@ pub(crate) fn name_project(
     Ok(ProjectInfo::read(service, &id)?)
 }
 
-pub fn free_project_name(data_dir: &Path) -> Result<String, CoreError> {
+pub fn free_project_name(data_dir: &Path) -> Result<String> {
     let entries = if_there(fs::read_dir(data_dir))?.into_iter().flatten();
     let taken: HashSet<String> = entries
         .map(|entry| entry.map(|e| fold_case(&e.file_name().to_string_lossy())))
@@ -198,7 +194,7 @@ fn project_names(clean: &str) -> impl Iterator<Item = String> {
     std::iter::once(clean.to_owned()).chain((2..).map(move |n| format!("{clean} {n}")))
 }
 
-pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>, CoreError> {
+pub(crate) fn guess_main_file(root: &Path) -> Result<Option<String>> {
     let mut tex = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -243,7 +239,7 @@ pub(crate) fn main_candidate(rel: &str) -> bool {
     file_kind(rel) == FileKind::Tex && listed(rel) && safe_rel_file(rel).is_ok()
 }
 
-pub fn rename_project(service: &Service, id: &str, name: &str) -> Result<ProjectInfo, CoreError> {
+pub fn rename_project(service: &Service, id: &str, name: &str) -> Result<ProjectInfo> {
     if is_opened(id) {
         return Err(CoreError::bad_request(messages::opened_elsewhere()));
     }
@@ -263,14 +259,14 @@ pub fn rename_project(service: &Service, id: &str, name: &str) -> Result<Project
     Ok(ProjectInfo::read(service, &clean)?)
 }
 
-pub fn trash_project(service: &Service, id: &str) -> Result<PathBuf, CoreError> {
+pub fn trash_project(service: &Service, id: &str) -> Result<PathBuf> {
     if is_opened(id) {
         return Err(CoreError::bad_request(messages::opened_elsewhere()));
     }
     sys::trash(&service.project(id)?.root)
 }
 
-pub fn put_back_project(service: &Service, id: &str, trashed: &Path) -> Result<(), CoreError> {
+pub fn put_back_project(service: &Service, id: &str, trashed: &Path) -> Result<()> {
     untrash(trashed, &service.data_dir.join(sanitize_name(id)?))
 }
 
@@ -288,7 +284,7 @@ pub(crate) fn real_path(path: &Path) -> PathBuf {
     }
 }
 
-pub fn locate(service: &Service, path: &Path) -> Result<Option<Located>, CoreError> {
+pub fn locate(service: &Service, path: &Path) -> Result<Option<Located>> {
     if !path.is_absolute() {
         return Ok(None);
     }

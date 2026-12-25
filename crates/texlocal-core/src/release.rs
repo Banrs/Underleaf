@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use tokio::process::Command;
 
 use crate::curl::{self, HTTPS, LOOPBACK, Unanswered};
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::packages::{run, said};
 use crate::process::{self, Tools};
@@ -39,7 +39,7 @@ pub(crate) fn download<'a>(
 
 /// A folder to unpack into beside `target`, where the program goes once it is ready, after removing what unfinished
 /// installs left there.
-pub(crate) fn beside(target: &Path, unfinished: &str) -> Result<TempDir, CoreError> {
+pub(crate) fn beside(target: &Path, unfinished: &str) -> Result<TempDir> {
     let parent = target.parent().expect("a program's folder is in another");
     std::fs::create_dir_all(parent)?;
     for entry in std::fs::read_dir(parent)?.filter_map(Result::ok) {
@@ -60,7 +60,7 @@ pub(crate) async fn unpack(
     latest: &str,
     named: (&str, &str),
     into: &Path,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     let release = into.join("release.json");
     fetch(tools, program, latest, &release).await?;
     let release =
@@ -74,7 +74,7 @@ pub(crate) async fn unpack(
 }
 
 /// Refuses a download that isn't the file its SHA-256 says.
-fn check(program: &str, archive: &Path, digest: &str) -> Result<(), CoreError> {
+fn check(program: &str, archive: &Path, digest: &str) -> Result<()> {
     if crate::sha256(&std::fs::read(archive)?) != digest {
         return Err(CoreError::internal(messages::download_mismatch(program)));
     }
@@ -86,7 +86,7 @@ pub(crate) async fn extract(
     program: &str,
     archive: &Path,
     into: &Path,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     let mut tar = tools.command("/usr/bin/tar");
     tar.arg("-xf").arg(archive).arg("-C").arg(into);
     match run(tools, tar).await? {
@@ -101,7 +101,7 @@ pub(crate) async fn extract(
 const GITHUB_API: &str = "https://api.github.com";
 
 /// A download that curl was asked for, by how the request ended.
-fn of_download(program: &str, ended: Result<u16, Unanswered>) -> Result<(), CoreError> {
+fn of_download(program: &str, ended: Result<u16, Unanswered>) -> Result<()> {
     let failed = |said| CoreError::internal(messages::download_failed(program, said));
     Err(match ended {
         Ok(200..=299) => return Ok(()),
@@ -116,7 +116,7 @@ fn of_download(program: &str, ended: Result<u16, Unanswered>) -> Result<(), Core
     })
 }
 
-async fn fetch(tools: &Tools, program: &str, url: &str, to: &Path) -> Result<(), CoreError> {
+async fn fetch(tools: &Tools, program: &str, url: &str, to: &Path) -> Result<()> {
     let curl = curl(tools, url, &HTTPS);
     of_download(program, curl::status(tools, curl, to, None).await?)
 }
@@ -128,7 +128,7 @@ pub(crate) async fn described(
     tools: &Tools,
     latest: &str,
     stand_in: Option<u16>,
-) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
+) -> Result<Result<(u16, Vec<u8>), Unanswered>> {
     let mut curl = match stand_in {
         None => curl(tools, latest, &HTTPS),
         Some(port) => {

@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::packages::said;
 use crate::process::Tools;
@@ -36,7 +36,7 @@ fn own(state_dir: &Path) -> PathBuf {
 
 /// The Pandoc that runs: the first from Pandoc 3.1.6 on in the TeX tools' path, which has the usual places, else
 /// TeXLocal's own.
-pub(crate) async fn found(service: &Service) -> Result<PandocStatus, CoreError> {
+pub(crate) async fn found(service: &Service) -> Result<PandocStatus> {
     let tools = service.tools(None);
     let dirs = std::env::split_paths(&tools.path).chain([own(&service.state_dir).join("bin")]);
     let mut older = None;
@@ -71,7 +71,7 @@ fn new_enough(version: &str) -> bool {
 }
 
 /// Runs Pandoc for at most two minutes, giving its exit code and what it said.
-pub(crate) async fn run(tools: &Tools, command: Command) -> Result<(i32, String), CoreError> {
+pub(crate) async fn run(tools: &Tools, command: Command) -> Result<(i32, String)> {
     match tools.run(command, TIMEOUT).await? {
         (.., true) => Err(CoreError::unavailable(messages::pandoc_timed_out())),
         (code, said, false) => Ok((code, said)),
@@ -84,7 +84,7 @@ pub(crate) fn failed(said: &str) -> CoreError {
 
 /// Downloads the latest Pandoc into TeXLocal's own folder, over the one there before, once the download is the file
 /// GitHub's digest for it says.
-pub(crate) async fn install(service: &Service) -> Result<PandocStatus, CoreError> {
+pub(crate) async fn install(service: &Service) -> Result<PandocStatus> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = INSTALLING.lock().await;
     let target = own(&service.state_dir);
@@ -110,7 +110,7 @@ fn named(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Moves the folder a release unpacked to, the one with `bin/pandoc`, into place, so only a whole one is used.
-fn place(unpacked: &Path, target: &Path) -> Result<(), CoreError> {
+fn place(unpacked: &Path, target: &Path) -> Result<()> {
     let folders = std::fs::read_dir(unpacked)?.filter_map(Result::ok);
     let mut folders = folders.map(|entry| entry.path());
     let folder = folders.find(|folder| executable(&folder.join("bin"), "pandoc").is_some());

@@ -13,10 +13,10 @@ use crate::messages;
 use crate::paths::{self, Project, within};
 use crate::projects::{self, RenameResult};
 use crate::settings::{self, SettingsPatch, UiPatch};
-use crate::{CoreError, sys};
+use crate::{CoreError, Result, sys};
 
 impl Actor {
-    pub fn trash(&mut self, path: &str, agent: bool) -> Result<Option<PathBuf>, CoreError> {
+    pub fn trash(&mut self, path: &str, agent: bool) -> Result<Option<PathBuf>> {
         if agent {
             self.agent_path(path)?;
         }
@@ -47,7 +47,7 @@ impl Actor {
     }
 
     /// Puts `path` back from the Trash: for an agent only what is in the Trash, and only where it may write.
-    pub fn put_back(&mut self, path: &str, trashed: &Path, agent: bool) -> Result<(), CoreError> {
+    pub fn put_back(&mut self, path: &str, trashed: &Path, agent: bool) -> Result<()> {
         if agent {
             self.agent_path(path)?;
             if !sys::in_trash(trashed) {
@@ -61,12 +61,7 @@ impl Actor {
         Ok(())
     }
 
-    pub fn create_entry(
-        &mut self,
-        folder: &str,
-        name: &str,
-        dir: bool,
-    ) -> Result<String, CoreError> {
+    pub fn create_entry(&mut self, folder: &str, name: &str, dir: bool) -> Result<String> {
         let path = paths::in_folder(folder, name);
         let made = projects::create_free(&self.core.project, &path, dir)?;
         self.core.wrote(vec![made.clone()]);
@@ -131,7 +126,7 @@ impl Actor {
         dir: &str,
         paths: &[PathBuf],
         conflict: Option<ImportConflict>,
-    ) -> Result<Imported, CoreError> {
+    ) -> Result<Imported> {
         let imported = import::import_files(&self.core.project, dir, paths, conflict, |_| Ok(()))?;
         self.core.wrote(imported.paths.clone());
         self.reload_tree();
@@ -144,7 +139,7 @@ impl Actor {
         agent: bool,
         dest: &Path,
         extension: &str,
-    ) -> Result<(), CoreError> {
+    ) -> Result<()> {
         if agent {
             self.agent_destination(dest, extension)?;
         }
@@ -155,7 +150,7 @@ impl Actor {
     /// the export asks of it: a copy for arXiv, or an anonymous one.
     pub fn export<T: Serialize + 'static>(
         &mut self,
-        write: fn(&Project, &Path, bool, bool) -> Result<T, CoreError>,
+        write: fn(&Project, &Path, bool, bool) -> Result<T>,
         dest: PathBuf,
         option: bool,
         agent: bool,
@@ -193,11 +188,11 @@ impl Actor {
         });
     }
 
-    pub fn write_ui(&self, patch: UiPatch) -> Result<(), CoreError> {
+    pub fn write_ui(&self, patch: UiPatch) -> Result<()> {
         settings::write_ui(&self.core.project.ui, patch)
     }
 
-    pub fn rename(&mut self, from: &str, to: &str) -> Result<Option<RenameResult>, CoreError> {
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<Option<RenameResult>> {
         if !self.docs.save_edits(&mut self.core, true)? {
             return Ok(None);
         }
@@ -229,7 +224,7 @@ impl Actor {
         Ok(Some(renamed))
     }
 
-    pub fn set_settings(&mut self, patch: &SettingsPatch, build: bool) -> Result<(), CoreError> {
+    pub fn set_settings(&mut self, patch: &SettingsPatch, build: bool) -> Result<()> {
         let main = self.tree.main.clone();
         let project = &self.core.project;
         if !patch.is_shell_escape_only() {

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::now;
 use crate::curl::Unanswered;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::release;
 use crate::service::{LibrarySection, Service};
@@ -149,13 +149,13 @@ type Asked = Result<(u16, Vec<u8>), Unanswered>;
 
 /// Asks for the latest release, once the time is noted beside the app's settings, so a request that learns nothing
 /// counts as one too.
-async fn ask(service: &Service, now: u64) -> Result<Asked, CoreError> {
+async fn ask(service: &Service, now: u64) -> Result<Asked> {
     AppSettings::update(&service.state_dir, |app| app.last_update_check = Some(now))?;
     release::described(&service.tools(None), RELEASE, service.update_stand_in()).await
 }
 
 /// What a request came to: what it learned of the latest release, or why it learned of none.
-fn learned(asked: Asked) -> Result<UpdateCheck, CoreError> {
+fn learned(asked: Asked) -> Result<UpdateCheck> {
     let failed = |said| CoreError::unavailable(messages::update_check_failed(said));
     let unread = || CoreError::unavailable(messages::answer_unread("GitHub"));
     Err(match asked {
@@ -171,7 +171,7 @@ fn learned(asked: Asked) -> Result<UpdateCheck, CoreError> {
 }
 
 /// A check the person asked for. It runs whatever the setting says, and says why when it learns of no release.
-pub(crate) async fn check(service: &Service) -> Result<UpdateCheck, CoreError> {
+pub(crate) async fn check(service: &Service) -> Result<UpdateCheck> {
     let _one = service.update_check.lock().await;
     learned(ask(service, now()).await?)
 }
@@ -180,7 +180,7 @@ pub(crate) async fn check(service: &Service) -> Result<UpdateCheck, CoreError> {
 /// a check they asked for. It answers nothing when it doesn't ask, and when there is no release yet, GitHub can't be
 /// reached or GitHub turned the request away, as its API does with 403 or 429 to a network that has asked more often
 /// than it allows one without an account, 60 times an hour.
-pub(crate) async fn check_by_itself(service: &Service) -> Result<Option<UpdateCheck>, CoreError> {
+pub(crate) async fn check_by_itself(service: &Service) -> Result<Option<UpdateCheck>> {
     let _one = service.update_check.lock().await;
     let app = AppSettings::read(&service.state_dir);
     let now = now();
@@ -194,7 +194,7 @@ pub(crate) async fn check_by_itself(service: &Service) -> Result<Option<UpdateCh
 }
 
 impl Service {
-    pub(crate) fn set_update_checks(&self, on: bool) -> Result<(), CoreError> {
+    pub(crate) fn set_update_checks(&self, on: bool) -> Result<()> {
         let checks = match on {
             true => UpdateChecks::On,
             false => UpdateChecks::Off,

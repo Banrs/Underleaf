@@ -12,7 +12,7 @@ use texlocal_latex::utf16;
 use texlocal_latex::wordmatch::find_in_source;
 use tokio::task::JoinHandle;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths::{Project, disk_spelling, source_rel};
 use crate::stamp::Kept;
@@ -97,7 +97,7 @@ impl Parsed {
     }
 
     /// The SyncTeX of the live PDF given, else of the project's built one.
-    pub fn of(&self, project: &Project, live: Option<&Path>) -> Result<Arc<SyncTex>, CoreError> {
+    pub fn of(&self, project: &Project, live: Option<&Path>) -> Result<Arc<SyncTex>> {
         let parsed = match live {
             Some(live) => beside(&self.live, live),
             None => {
@@ -136,7 +136,7 @@ pub(crate) fn forward(
     project: &Project,
     file: &str,
     lines: &SyncLines,
-) -> Result<ForwardLoc, CoreError> {
+) -> Result<ForwardLoc> {
     let tag = tagged(sync, project, file)?;
     let mut matches: Vec<_> = (sync.forward(tag, lines).into_iter())
         .filter(|shown| shown.page >= 1)
@@ -184,7 +184,7 @@ pub(crate) fn areas(
     }
 }
 
-fn tagged(sync: &SyncTex, project: &Project, file: &str) -> Result<i32, CoreError> {
+fn tagged(sync: &SyncTex, project: &Project, file: &str) -> Result<i32> {
     sync.inputs()
         .find(|(_, name)| source_file(project, name).as_deref() == Some(file))
         .map(|(tag, _)| tag)
@@ -213,11 +213,7 @@ pub struct PageSpan {
 
 /// The project's source lines on a page, by file in the order the page reaches them. Files outside the project, such
 /// as a class or a package, are left out.
-pub(crate) fn page_lines(
-    sync: &SyncTex,
-    project: &Project,
-    page: u32,
-) -> Result<Vec<PageSpan>, CoreError> {
+pub(crate) fn page_lines(sync: &SyncTex, project: &Project, page: u32) -> Result<Vec<PageSpan>> {
     let page = i32::try_from(page).ok().filter(|page| *page >= 1);
     let lines = page.and_then(|page| sync.page_lines(page));
     let lines = lines.ok_or_else(|| CoreError::bad_request(messages::no_such_page()))?;
@@ -243,7 +239,7 @@ pub(crate) fn inverse(
     y: f64,
     click: Option<PageClick>,
     typeset: &dyn Fn(&str) -> Option<String>,
-) -> Result<InverseLoc, CoreError> {
+) -> Result<InverseLoc> {
     if !(page.is_finite() && x.is_finite() && y.is_finite()) || page < 1.0 {
         return Err(CoreError::bad_request(messages::invalid_pdf_place()));
     }

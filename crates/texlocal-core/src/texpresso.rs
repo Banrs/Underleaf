@@ -17,7 +17,7 @@ use crate::paths::{self, Project};
 use crate::process::{self, Processes, Tree};
 use crate::stamp::Stamp;
 use crate::tex::find_tool;
-use crate::{CoreError, lock, settings, sys, tail};
+use crate::{CoreError, Result, lock, settings, sys, tail};
 
 const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_LOG: usize = 16 * 1024 * 1024;
@@ -70,7 +70,7 @@ pub trait Preview: Send + Sync {
         texpresso_path: &str,
         path_env: &str,
         sink: Sink,
-    ) -> Result<Arc<dyn LiveRun>, CoreError>;
+    ) -> Result<Arc<dyn LiveRun>>;
 }
 
 /// A running TeXpresso, which takes the messages of its protocol; offsets are in bytes.
@@ -310,7 +310,7 @@ impl Preview for Manager {
         texpresso_path: &str,
         path_env: &str,
         sink: Sink,
-    ) -> Result<Arc<dyn LiveRun>, CoreError> {
+    ) -> Result<Arc<dyn LiveRun>> {
         let root = fs::canonicalize(&project.root)?;
         let main = settings::read_settings(&project.settings).main_file;
         let main = paths::safe_path(&root, &main)?;

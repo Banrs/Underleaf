@@ -22,7 +22,7 @@ use super::{Msg, Pending};
 use crate::messages;
 use crate::projects::{self, Reason, Replacements, Written};
 use crate::settings::{Engine, SettingsPatch};
-use crate::{CoreError, citations, packages};
+use crate::{CoreError, Result, citations, packages};
 
 type Said = fn(&str) -> Message;
 
@@ -81,12 +81,7 @@ pub(crate) struct FoundReference {
 }
 
 impl Actor {
-    pub fn replace(
-        &mut self,
-        query: Query,
-        to: String,
-        agent: bool,
-    ) -> Result<Then<ProjectEdits>, CoreError> {
+    pub fn replace(&mut self, query: Query, to: String, agent: bool) -> Result<Then<ProjectEdits>> {
         let found = move |_: &str, text: &str| query.places(text);
         self.edit_project(agent, texlocal_latex::is_text, found, to)
     }
@@ -97,7 +92,7 @@ impl Actor {
         from: String,
         to: String,
         agent: bool,
-    ) -> Result<Then<ProjectEdits>, CoreError> {
+    ) -> Result<Then<ProjectEdits>> {
         let (bad_name, undefined, exists): (fn() -> Message, Said, Said) = match kind {
             SymbolKind::Label => (
                 messages::bad_label_name,
@@ -177,11 +172,7 @@ impl Actor {
         reply.send(set.map(|()| T::from(AgentFixed::default())));
     }
 
-    pub(super) fn add_package(
-        &mut self,
-        name: String,
-        agent: bool,
-    ) -> Result<Then<ProjectEdits>, CoreError> {
+    pub(super) fn add_package(&mut self, name: String, agent: bool) -> Result<Then<ProjectEdits>> {
         let main = self.tree.main.clone();
         let line = format!("\n\\usepackage{{{name}}}");
         let found = move |_: &str, text: &str| {
@@ -273,7 +264,7 @@ impl Actor {
 
     /// The shown document's text, after saving every edit and closing documents a failed save had kept open, so every
     /// other file's text is on disk.
-    pub fn text_to_edit(&mut self) -> Result<Option<OpenText>, CoreError> {
+    pub fn text_to_edit(&mut self) -> Result<Option<OpenText>> {
         let unsettled = |doc: &&Doc| doc.conflict.is_some();
         if let Some(doc) = self.docs.values().find(unsettled) {
             return Err(CoreError::conflict(messages::changed_on_disk(&doc.path)));
@@ -298,7 +289,7 @@ impl Actor {
         chosen: impl Fn(&str) -> bool + Send + 'static,
         found: impl Fn(&str, &str) -> Vec<Place> + Send + 'static,
         to: String,
-    ) -> Result<Then<ProjectEdits>, CoreError> {
+    ) -> Result<Then<ProjectEdits>> {
         let found = move |rel: &str, text: &str| {
             let places = found(rel, text).into_iter();
             places.map(|place| (place, to.clone())).collect()
@@ -316,7 +307,7 @@ impl Actor {
         agent: bool,
         chosen: impl Fn(&str) -> bool + Send + 'static,
         found: impl Fn(&str, &str) -> Replacements + Send + 'static,
-    ) -> Result<Then<ProjectEdits>, CoreError> {
+    ) -> Result<Then<ProjectEdits>> {
         self.text_to_edit()?;
         Ok(Box::new(move |actor, snapshot| {
             let open = actor.text_to_edit()?.filter(|_| !agent);

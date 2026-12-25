@@ -14,7 +14,7 @@ use tokio::process::Command;
 
 use crate::convert::source;
 use crate::curl::{self, HTTPS, LOOPBACK, Unanswered};
-use crate::error::{CoreError, ErrorKind};
+use crate::error::{CoreError, ErrorKind, Result};
 use crate::process::Tools;
 use crate::service::Service;
 use crate::{messages, sys};
@@ -30,11 +30,7 @@ const PAGES: usize = 2;
 const ZOTERO: &str = "Zotero";
 
 /// The BibTeX for a DOI, an arXiv identifier or an item of the Zotero library, and whether its key is the person's own.
-pub(crate) async fn fetch(
-    service: &Service,
-    owner: u64,
-    id: &str,
-) -> Result<(String, bool), CoreError> {
+pub(crate) async fn fetch(service: &Service, owner: u64, id: &str) -> Result<(String, bool)> {
     if let Some(key) = lookup::zotero_key(id) {
         return from_zotero(service, owner, key).await;
     }
@@ -50,7 +46,7 @@ pub(crate) async fn fetch(
 }
 
 /// What Crossref and PubMed find for some words, asked at once and merged in that order. Only the words are sent.
-pub(crate) async fn search(tools: &Tools, query: &str) -> Result<Vec<Candidate>, CoreError> {
+pub(crate) async fn search(tools: &Tools, query: &str) -> Result<Vec<Candidate>> {
     if query.trim().is_empty() {
         return Err(CoreError::bad_request(messages::nothing_to_find()));
     }
@@ -79,7 +75,7 @@ pub(crate) async fn in_zotero(
     service: &Service,
     owner: u64,
     query: &str,
-) -> Result<Vec<Candidate>, CoreError> {
+) -> Result<Vec<Candidate>> {
     if query.trim().is_empty() {
         return Err(CoreError::bad_request(messages::nothing_to_find()));
     }
@@ -92,11 +88,7 @@ pub(crate) async fn in_zotero(
 
 /// An item of the Zotero library as BibTeX: Better BibTeX's export, under the person's own key, where it is installed
 /// and keys the item, else Zotero's.
-async fn from_zotero(
-    service: &Service,
-    owner: u64,
-    key: &str,
-) -> Result<(String, bool), CoreError> {
+async fn from_zotero(service: &Service, owner: u64, key: &str) -> Result<(String, bool)> {
     let rpc = |request| zotero(service, owner, BETTER_BIBTEX, Some(request));
     if let (200..=299, answer) = rpc(lookup::better_bibtex_key(key)).await? {
         let keys = lookup::better_bibtex_result(&answer).ok_or_else(zotero_unread)?;
@@ -117,11 +109,7 @@ async fn from_zotero(
 }
 
 /// The DOI or arXiv identifier a paper's PDF gives, and the title its metadata gives.
-pub(crate) async fn in_pdf(
-    service: &Service,
-    owner: u64,
-    path: &Path,
-) -> Result<PdfReference, CoreError> {
+pub(crate) async fn in_pdf(service: &Service, owner: u64, path: &Path) -> Result<PdfReference> {
     let (name, meta) = source(path)?;
     if meta.len() > MAX_PDF {
         return Err(CoreError::bad_request(messages::pdf_too_large(name)));
@@ -141,13 +129,13 @@ pub(crate) async fn in_pdf(
 }
 
 /// What a service answered `url`, read as JSON by `read`.
-async fn ask<T>(tools: &Tools, url: &str, read: fn(&str) -> Option<T>) -> Result<T, CoreError> {
+async fn ask<T>(tools: &Tools, url: &str, read: fn(&str) -> Option<T>) -> Result<T> {
     let answer = get(tools, url, "application/json").await?;
     read(&answer).ok_or_else(|| CoreError::unavailable(messages::answer_unread(host(url))))
 }
 
 /// The body of a successful answer from `url`.
-async fn get(tools: &Tools, url: &str, accept: &str) -> Result<String, CoreError> {
+async fn get(tools: &Tools, url: &str, accept: &str) -> Result<String> {
     let host = host(url);
     let mut command = curl(tools, url);
     command.arg("--location").args(HTTPS);
@@ -168,7 +156,7 @@ async fn zotero(
     owner: u64,
     path: &str,
     request: Option<String>,
-) -> Result<(u16, String), CoreError> {
+) -> Result<(u16, String)> {
     let url = format!("{}{path}", service.zotero());
     let tools = service.tools(Some(owner));
     let mut command = curl(&tools, &url);
@@ -199,7 +187,7 @@ async fn answer(
     command: Command,
     host: &str,
     unreachable: Message,
-) -> Result<(u16, String), CoreError> {
+) -> Result<(u16, String)> {
     let timed_out = || CoreError::unavailable(messages::reference_timed_out(host));
     match curl::answer(tools, command, Some(TIMEOUT)).await? {
         Ok((status, body)) => Ok((status, crate::lossy_string(body))),

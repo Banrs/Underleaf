@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::atomic::{self, Flush};
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, after_entry, rel_key, safe_path, safe_write_path, same_entry};
 use crate::settings::{SettingsPatch, move_ui, read_settings, write_settings};
 use crate::stamp::Stamp;
@@ -22,7 +22,7 @@ pub struct RenameResult {
     pub main_moved: bool,
 }
 
-pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String, CoreError> {
+pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String> {
     for path in copy_paths(&rel_key(rel)?) {
         let abs = safe_write_path(project, &path)?;
         let error = |err| {
@@ -47,7 +47,7 @@ pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String, Co
     unreachable!("a free name")
 }
 
-pub(crate) fn write_creating(abs: &Path, contents: &[u8]) -> Result<Stamp, CoreError> {
+pub(crate) fn write_creating(abs: &Path, contents: &[u8]) -> Result<Stamp> {
     abs.parent()
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| atomic::write(abs, contents, Flush::Full))
@@ -102,8 +102,8 @@ pub(crate) fn remove_links(folder: &Path) -> std::io::Result<()> {
 
 pub(crate) fn write_all<T, D>(
     items: impl IntoIterator<Item = T>,
-    mut plan: impl FnMut(T) -> Result<Option<Planned<D>>, CoreError>,
-) -> Result<Vec<D>, CoreError> {
+    mut plan: impl FnMut(T) -> Result<Option<Planned<D>>>,
+) -> Result<Vec<D>> {
     let mut written = Vec::new();
     let writing = items.into_iter().try_for_each(|item| {
         if let Some(mut planned) = plan(item)? {
@@ -153,7 +153,7 @@ pub(super) fn occupied(src: &Path, dest: &Path) -> bool {
     fs::symlink_metadata(dest).is_ok() && !same_entry(src, dest)
 }
 
-pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameResult, CoreError> {
+pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameResult> {
     let root = &project.root;
     let (src, dest) = (safe_path(root, from)?, safe_write_path(project, to)?);
     let (from, to) = (rel_key(from)?, rel_key(to)?);
@@ -193,7 +193,7 @@ pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameRes
     })
 }
 
-pub(crate) fn untrash(trashed: &Path, to: &Path) -> Result<(), CoreError> {
+pub(crate) fn untrash(trashed: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to.parent().unwrap_or(to))?;
     sys::put_back(trashed, to).map_err(|err| match err.kind() {
         ErrorKind::AlreadyExists => {

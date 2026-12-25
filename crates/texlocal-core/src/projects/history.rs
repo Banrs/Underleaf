@@ -13,7 +13,7 @@ use super::files::{Planned, inside, remove_links, write_all};
 use super::tree::{listed, shown, walk};
 use super::{MAX_FILES, read_capped, skip_unreadable};
 use crate::atomic::{self, Flush};
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::paths::{Project, safe_write_path, within};
 use crate::stamp::Kept;
 use crate::{if_there, messages};
@@ -168,7 +168,7 @@ impl History {
         self.dir.join("snapshots").join(format!("{id}.json"))
     }
 
-    fn ids(&self) -> Result<Vec<i64>, CoreError> {
+    fn ids(&self) -> Result<Vec<i64>> {
         let Some(read) = skip_unreadable(fs::read_dir(self.dir.join("snapshots")))? else {
             return Ok(Vec::new());
         };
@@ -182,13 +182,13 @@ impl History {
         Ok(ids)
     }
 
-    fn read(&self, id: i64) -> Result<Version, CoreError> {
+    fn read(&self, id: i64) -> Result<Version> {
         let gone = || CoreError::not_found(messages::version_gone());
         let bytes = skip_unreadable(fs::read(self.record(id)))?.ok_or_else(gone)?;
         serde_json::from_slice(&bytes).map_err(CoreError::unexpected)
     }
 
-    fn write(&self, id: i64, snapshot: &Version) -> Result<(), CoreError> {
+    fn write(&self, id: i64, snapshot: &Version) -> Result<()> {
         let record = self.record(id);
         fs::create_dir_all(record.parent().expect("in the snapshots folder"))?;
         let bytes = serde_json::to_vec(snapshot).map_err(CoreError::unexpected)?;
@@ -197,7 +197,7 @@ impl History {
     }
 
     /// The project's files, or only those at or under the paths in `scope`.
-    fn files_now(&self, project: &Project, scope: Option<&[String]>) -> Result<Files, CoreError> {
+    fn files_now(&self, project: &Project, scope: Option<&[String]>) -> Result<Files> {
         let objects = self.objects();
         let mut files = Files::new();
         let near = |rel: &str| {
@@ -221,19 +221,19 @@ impl History {
     }
 
     /// The latest version that can be read.
-    fn latest(&self) -> Result<Option<(i64, Version)>, CoreError> {
+    fn latest(&self) -> Result<Option<(i64, Version)>> {
         let mut ids = self.ids()?.into_iter();
         Ok(ids.find_map(|id| Some((id, self.read(id).ok()?))))
     }
 
-    fn add(&self, version: &Version) -> Result<i64, CoreError> {
+    fn add(&self, version: &Version) -> Result<i64> {
         let id = (self.ids()?.first()).map_or(now(), |id| now().max(id + 1));
         self.write(id, version)?;
         self.added.set(true);
         Ok(id)
     }
 
-    pub fn take(&self, project: &Project, taken: Taken) -> Result<Option<i64>, CoreError> {
+    pub fn take(&self, project: &Project, taken: Taken) -> Result<Option<i64>> {
         let latest = self.latest()?;
         let recent = |(id, _): &(i64, Version)| (0..=10 * MINUTE).contains(&(now() - id));
         if matches!(taken, Taken::Auto) && latest.as_ref().is_some_and(recent) {
@@ -261,7 +261,7 @@ impl History {
     }
 
     /// Keeps `files` as a version, unless the latest version holds them already.
-    fn keep(&self, files: Files, reason: Reason) -> Result<(), CoreError> {
+    fn keep(&self, files: Files, reason: Reason) -> Result<()> {
         if (self.latest()?).is_none_or(|(_, latest)| latest.files != files) {
             self.add(&Version {
                 name: None,
@@ -284,7 +284,7 @@ impl History {
         serde_json::from_slice(&bytes).ok()
     }
 
-    fn set_working(&self, files: &Files) -> Result<(), CoreError> {
+    fn set_working(&self, files: &Files) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
         let bytes = serde_json::to_vec(files).map_err(CoreError::unexpected)?;
         // Losing it costs at most a version of a change that wasn't from outside.
@@ -297,7 +297,7 @@ impl History {
         &self,
         project: &Project,
         scope: Option<&[String]>,
-    ) -> Result<(Option<Files>, Files), CoreError> {
+    ) -> Result<(Option<Files>, Files)> {
         let working = self.working();
         // A first record is of every file, or the rest would later look like changes from outside.
         let scope = scope.filter(|_| working.is_some());
@@ -311,7 +311,7 @@ impl History {
     }
 
     /// Notes what TeXLocal itself wrote, at or under `paths`, so that it isn't taken for a change from outside.
-    pub fn note(&self, project: &Project, paths: &[String]) -> Result<(), CoreError> {
+    pub fn note(&self, project: &Project, paths: &[String]) -> Result<()> {
         let (working, updated) = self.updated(project, Some(paths))?;
         if working.as_ref() == Some(&updated) {
             return Ok(());
@@ -321,7 +321,7 @@ impl History {
 
     /// Looks for changes from outside TeXLocal at or under `scope`, or anywhere. The first of a burst keeps the files
     /// as they were before it as a version. Says whether anything changed.
-    pub fn outside(&self, project: &Project, scope: Option<&[String]>) -> Result<bool, CoreError> {
+    pub fn outside(&self, project: &Project, scope: Option<&[String]>) -> Result<bool> {
         let (working, updated) = self.updated(project, scope)?;
         if working.as_ref() == Some(&updated) {
             return Ok(false);
@@ -337,7 +337,7 @@ impl History {
     }
 
     /// Once changes from outside have been quiet a while, keeps the files as they are now as a version.
-    pub fn settled(&self, project: &Project) -> Result<(), CoreError> {
+    pub fn settled(&self, project: &Project) -> Result<()> {
         if self.outside.get() {
             self.outside(project, None)?;
             self.outside.set(false);
@@ -347,7 +347,7 @@ impl History {
     }
 
     /// On opening, keeps a version of what changed while the project was closed.
-    pub fn opened(&self, project: &Project) -> Result<(), CoreError> {
+    pub fn opened(&self, project: &Project) -> Result<()> {
         if self.outside(project, None)? {
             self.keep(self.working().unwrap_or_default(), Reason::WhileClosed)?;
         }
@@ -389,7 +389,7 @@ impl History {
     }
 
     /// The versions from the newest, each with what it changed since the one before it.
-    fn snapshots(&self) -> Result<impl Iterator<Item = Snapshot>, CoreError> {
+    fn snapshots(&self) -> Result<impl Iterator<Item = Snapshot>> {
         let versions = self.ids()?.into_iter();
         let mut versions = versions.filter_map(|id| Some((id, self.read(id).ok()?)));
         let mut next = versions.next();
@@ -408,19 +408,15 @@ impl History {
         }))
     }
 
-    pub fn list(&self) -> Result<Vec<Snapshot>, CoreError> {
+    pub fn list(&self) -> Result<Vec<Snapshot>> {
         Ok(self.snapshots()?.collect())
     }
 
-    pub fn newest(&self) -> Result<Option<Snapshot>, CoreError> {
+    pub fn newest(&self) -> Result<Option<Snapshot>> {
         Ok(self.snapshots()?.next())
     }
 
-    pub fn files(
-        &self,
-        id: &str,
-        chosen: impl Fn(&str) -> bool,
-    ) -> Result<Vec<(String, Vec<u8>)>, CoreError> {
+    pub fn files(&self, id: &str, chosen: impl Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>> {
         let id = id
             .parse()
             .map_err(|_| CoreError::bad_request(messages::bad_version_id()));
@@ -441,7 +437,7 @@ impl History {
 }
 
 /// Keeps a new project's files as its first version, under a name.
-pub(crate) fn first_version(project: &Project, name: String) -> Result<(), CoreError> {
+pub(crate) fn first_version(project: &Project, name: String) -> Result<()> {
     let history = History::at(project.history.clone());
     history.take(project, Taken::Named(name)).map(drop)
 }
@@ -464,7 +460,7 @@ fn changes(before: &Files, after: &Files) -> Vec<ChangedFile> {
     changed
 }
 
-fn store(objects: &Path, abs: &Path) -> Result<Option<String>, CoreError> {
+fn store(objects: &Path, abs: &Path) -> Result<Option<String>> {
     let Some(bytes) = read_capped(abs, MAX_KEPT)? else {
         return Ok(None);
     };
@@ -477,10 +473,7 @@ fn store(objects: &Path, abs: &Path) -> Result<Option<String>, CoreError> {
     Ok(Some(hash))
 }
 
-pub(crate) fn put_back(
-    project: &Project,
-    files: Vec<(String, Vec<u8>)>,
-) -> Result<Vec<String>, CoreError> {
+pub(crate) fn put_back(project: &Project, files: Vec<(String, Vec<u8>)>) -> Result<Vec<String>> {
     write_all(files, |(rel, bytes)| {
         let abs = safe_write_path(project, &rel)?;
         if !inside(&project.root, &abs)

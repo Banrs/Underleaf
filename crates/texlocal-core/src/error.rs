@@ -19,6 +19,9 @@ pub enum ErrorKind {
     Internal,
 }
 
+/// What the core answers with, or its error.
+pub(crate) type Result<T, E = CoreError> = std::result::Result<T, E>;
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CoreError {
     pub kind: ErrorKind,

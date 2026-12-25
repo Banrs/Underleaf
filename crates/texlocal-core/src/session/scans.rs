@@ -14,7 +14,7 @@ use texlocal_latex::{file_kind, is_source, is_text};
 use super::actor::Actor;
 use super::{Document, Pending};
 use crate::projects::{self, SearchGroup};
-use crate::{CoreError, file_text, paths};
+use crate::{Result, file_text, paths};
 
 /// The most matches a project search gives.
 pub const SEARCH_MAX: usize = 100;
@@ -34,7 +34,7 @@ impl Actor {
     }
 
     /// The project's sources read now, `docs` as the editor has them, for a request that can't wait on the outline's scan.
-    pub(super) fn source_scan(&self, docs: &HashMap<String, Document>) -> Result<Scan, CoreError> {
+    pub(super) fn source_scan(&self, docs: &HashMap<String, Document>) -> Result<Scan> {
         let read = projects::scan_facts(&self.core.project, &self.tree.facts, &texts(docs))?;
         let files = read.keys().cloned().collect();
         Ok(Scan::new(read, files, Arc::default()))

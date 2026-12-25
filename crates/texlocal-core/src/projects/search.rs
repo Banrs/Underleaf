@@ -12,7 +12,7 @@ use super::files::{Planned, write_all};
 use super::history::MAX_KEPT;
 use super::read_capped;
 use super::tree::{Entry, shown_files};
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths::Project;
 use crate::{file_text, lf, newline};
@@ -63,7 +63,7 @@ pub fn search_project(
     chosen: &dyn Fn(&str) -> bool,
     found: &dyn Fn(&str, &str) -> Vec<Place>,
     limit: usize,
-) -> Result<Vec<SearchGroup>, CoreError> {
+) -> Result<Vec<SearchGroup>> {
     let mut groups = Vec::new();
     let mut count = 0;
     for entry in shown_files(project) {
@@ -137,8 +137,8 @@ pub(crate) fn replace_in_files(
     open: Option<&str>,
     chosen: &dyn Fn(&str) -> bool,
     found: &dyn Fn(&str, &str) -> Replacements,
-) -> Result<Vec<Written>, CoreError> {
-    let replace = |abs: &Path, rel: &str| -> Result<Option<(String, usize, String)>, CoreError> {
+) -> Result<Vec<Written>> {
+    let replace = |abs: &Path, rel: &str| -> Result<Option<(String, usize, String)>> {
         let Some(bytes) = read_capped(abs, cap(rel))? else {
             return Ok(None);
         };

@@ -16,7 +16,7 @@ use texlocal_latex::rich::{pandoc as tree, write};
 use texlocal_latex::{FileKind, file_kind};
 use zip::ZipArchive;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths;
 use crate::projects::{self, ProjectInfo, copy_paths};
@@ -50,7 +50,7 @@ pub struct LeftOut {
 }
 
 /// A file the person or an agent named by its full path: its name, and what it is.
-pub(crate) fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
+pub(crate) fn source(path: &Path) -> Result<(&str, fs::Metadata)> {
     if !path.is_absolute() {
         return Err(CoreError::bad_request(messages::not_absolute(
             path.display(),
@@ -64,7 +64,7 @@ pub(crate) fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
 
 /// Makes a project of a document: its main file, its images in `figures`, its references in `references.bib`, and a
 /// first version named for it.
-pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDocument, CoreError> {
+pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDocument> {
     let (name, meta) = source(path)?;
     if file_kind(name) == FileKind::Tex {
         return Err(CoreError::bad_request(messages::latex_already(name)));
@@ -189,11 +189,7 @@ fn engine(main: &write::MainFile) -> (Option<Engine>, Vec<Message>) {
 
 /// A reference manager's library as BibTeX, and whether its keys are its own: a `.bib` as it is, and a RIS file, an
 /// EndNote XML library or CSL JSON through Pandoc, which makes up keys for the first two.
-pub(crate) async fn library(
-    service: &Service,
-    owner: u64,
-    path: &Path,
-) -> Result<(String, bool), CoreError> {
+pub(crate) async fn library(service: &Service, owner: u64, path: &Path) -> Result<(String, bool)> {
     let (name, meta) = source(path)?;
     let from = match extension(path).as_str() {
         _ if !meta.is_file() => None,
@@ -252,7 +248,7 @@ pub(crate) async fn export(
     bibliographies: &[String],
     to: &Path,
     replace: bool,
-) -> Result<ExportedDocument, CoreError> {
+) -> Result<ExportedDocument> {
     let pandoc = pandoc::found(service).await?;
     let folder = to.parent().unwrap_or(Path::new("."));
     let (_, temp) = atomic::create_temp(folder).map_err(CoreError::at(to))?;

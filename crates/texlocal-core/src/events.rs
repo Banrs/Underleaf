@@ -12,7 +12,7 @@ use crate::service::LibrarySection;
 use crate::session::{DocumentEdits, SessionSection};
 use crate::synctex::ForwardLoc;
 use crate::texpresso::PageRange;
-use crate::{CoreError, lock};
+use crate::{CoreError, Result, lock};
 
 pub type Listener = Box<dyn Fn(String) + Send>;
 
@@ -45,8 +45,8 @@ pub enum Answered {
     Error(CoreError),
 }
 
-impl From<Result<Value, CoreError>> for Answered {
-    fn from(answer: Result<Value, CoreError>) -> Self {
+impl From<Result<Value>> for Answered {
+    fn from(answer: Result<Value>) -> Self {
         match answer {
             Ok(value) => Self::Ok(value),
             Err(error) => Self::Error(error),

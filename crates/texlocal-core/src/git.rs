@@ -21,7 +21,7 @@ use serde::Serialize;
 use texlocal_latex::diff::DiffLine;
 
 use crate::atomic::temp_builder;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::packages::said;
 use crate::paths::{Project, RelPath, relative, sanitize_name};
 use crate::process::{MAX_OUTPUT, Ran, Tools};
@@ -133,11 +133,7 @@ pub(crate) struct Git {
 }
 
 impl Git {
-    pub fn new(
-        service: &Service,
-        owner: Option<u64>,
-        project: &Project,
-    ) -> Result<Self, CoreError> {
+    pub fn new(service: &Service, owner: Option<u64>, project: &Project) -> Result<Self> {
         let build = relative(&project.root, &project.build);
         Self::at(service, owner, &project.root, build)
     }
@@ -147,7 +143,7 @@ impl Git {
         owner: Option<u64>,
         root: &Path,
         build: Option<String>,
-    ) -> Result<Self, CoreError> {
+    ) -> Result<Self> {
         let tools = service.tools(owner);
         let dirs = std::env::split_paths(&tools.path).filter(|dir| dir.is_absolute());
         let program = dirs
@@ -170,7 +166,7 @@ impl Git {
         top: Option<&Path>,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         timeout: Duration,
-    ) -> Result<Ran, CoreError> {
+    ) -> Result<Ran> {
         let mut command = self.tools.command(&self.program);
         for (key, _) in std::env::vars_os() {
             if key.as_encoded_bytes().starts_with(b"GIT_") {
@@ -215,7 +211,7 @@ impl Git {
         &self,
         top: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-    ) -> Result<String, CoreError> {
+    ) -> Result<String> {
         printed(self.run(Some(top), args, LOCAL).await?)
     }
 
@@ -227,7 +223,7 @@ impl Git {
     }
 
     /// The repository's folder and its config, refusing a config that names a program for git to run.
-    async fn repository(&self) -> Result<(PathBuf, Config), CoreError> {
+    async fn repository(&self) -> Result<(PathBuf, Config)> {
         let top = (self.top()).ok_or_else(|| CoreError::not_found(messages::no_repository()))?;
         let listed = self
             .local(&top, "config --list --show-scope -z".split(' '))
@@ -239,7 +235,7 @@ impl Git {
         Ok((top, Config::read(&listed)?))
     }
 
-    pub async fn status(&self) -> Result<GitState, CoreError> {
+    pub async fn status(&self) -> Result<GitState> {
         match self.top() {
             Some(_) => Ok(self.opened().await?.2),
             None => Ok(GitState::default()),
@@ -247,13 +243,13 @@ impl Git {
     }
 
     /// The repository, as `repository` gives it, and its state.
-    async fn opened(&self) -> Result<(PathBuf, Config, GitState), CoreError> {
+    async fn opened(&self) -> Result<(PathBuf, Config, GitState)> {
         let (top, config) = self.repository().await?;
         let state = self.state(&top, &config).await?;
         Ok((top, config, state))
     }
 
-    async fn state(&self, top: &Path, config: &Config) -> Result<GitState, CoreError> {
+    async fn state(&self, top: &Path, config: &Config) -> Result<GitState> {
         let paths = "rev-parse --git-path info/exclude --git-path MERGE_HEAD".split(' ');
         let paths = self.local(top, paths).await?;
         let mut paths = paths.lines().map(|path| self.root.join(path));
@@ -286,7 +282,7 @@ impl Git {
 
     /// Keeps TeXLocal's own files out of the repository through its `info/exclude`, which is none of the project's
     /// files: the settings, the build folder, and what begins with `.texlocal-` (the history, files being written).
-    fn exclude(&self, file: &Path, prefix: &str) -> Result<(), CoreError> {
+    fn exclude(&self, file: &Path, prefix: &str) -> Result<()> {
         let prefix = literal(prefix);
         let mut private = vec![format!("/{prefix}{SETTINGS_FILE}"), format!("{LITTER}*")];
         let build = self
@@ -312,7 +308,7 @@ impl Git {
 
     /// The lines that changed in a file: from the last commit to the index when `staged`, else from the index to
     /// the file.
-    pub async fn diff(&self, path: &str, staged: bool) -> Result<Vec<DiffLine>, CoreError> {
+    pub async fn diff(&self, path: &str, staged: bool) -> Result<Vec<DiffLine>> {
         let (top, _) = self.repository().await?;
         let index = match self.blob(&top, &format!(":./{path}")).await? {
             // In a conflict the index has each side's: the second is this branch's.
@@ -327,13 +323,13 @@ impl Git {
     }
 
     /// A file as the index or a commit has it, if it has the file.
-    async fn blob(&self, top: &Path, name: &str) -> Result<Option<Vec<u8>>, CoreError> {
+    async fn blob(&self, top: &Path, name: &str) -> Result<Option<Vec<u8>>> {
         let ran = self.run(Some(top), ["cat-file", "blob", name], LOCAL);
         let ran = ran.await?;
         Ok((ran.code == 0).then_some(ran.out))
     }
 
-    pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
+    pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState> {
         let (top, config, state) = self.opened().await?;
         // Git refuses to add a file whose deletion is staged already.
         let settled = state.files.iter().filter(|file| file.unstaged.is_none());
@@ -347,7 +343,7 @@ impl Git {
         self.state(&top, &config).await
     }
 
-    pub async fn unstage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
+    pub async fn unstage(&self, paths: &[RelPath]) -> Result<GitState> {
         let (top, config, state) = self.opened().await?;
         let paths = state.changed(paths);
         // 'reset --' without paths unstages the entire repository.
@@ -359,7 +355,7 @@ impl Git {
     }
 
     /// Puts the files back as the last commit has them, staged and not; a file it hasn't goes to the Trash.
-    pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
+    pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState> {
         let (top, config, state) = self.opened().await?;
         let changed = state.changed(paths);
         if changed.is_empty() {
@@ -396,7 +392,7 @@ impl Git {
     /// Commits what is staged, or concludes a merge, answering with the commit's short id. In a larger repository
     /// the commit takes what is staged under the project's folder, and what is staged elsewhere stays staged; a merge
     /// is the whole repository's to conclude.
-    pub async fn commit(&self, message: &str) -> Result<String, CoreError> {
+    pub async fn commit(&self, message: &str) -> Result<String> {
         let message = message.trim();
         if message.is_empty() {
             return Err(CoreError::bad_request(messages::commit_needs_message()));
@@ -423,7 +419,7 @@ impl Git {
     /// as they were. Its tree is put together in an index of its own, so the repository's index keeps what it holds
     /// and what is staged elsewhere stays staged. `git commit` takes the whole index, or with paths what the files
     /// hold rather than what is staged.
-    async fn commit_folder(&self, top: &Path, message: &str) -> Result<(), CoreError> {
+    async fn commit_folder(&self, top: &Path, message: &str) -> Result<()> {
         let git_dir = self.local(top, ["rev-parse", "--git-dir"]).await?;
         let scratch = temp_builder().tempdir_in(self.root.join(git_dir.trim_end()))?;
         let index = Some(scratch.path().join("index"));
@@ -463,14 +459,14 @@ impl Git {
     }
 
     /// Makes the project's folder a repository, with no commit.
-    pub async fn init(&self) -> Result<GitState, CoreError> {
+    pub async fn init(&self) -> Result<GitState> {
         self.local(&self.root, ["init", "--quiet"]).await?;
         self.status().await
     }
 
     /// Merges the upstream's new commits. Stopped by conflicts, the merge is left for the person to resolve. Refused
     /// while conflicts are left from before: Git merges nothing then, and conflicts after it wouldn't be this pull's.
-    pub async fn pull(&self) -> Result<GitState, CoreError> {
+    pub async fn pull(&self) -> Result<GitState> {
         let (top, config, state) = self.opened().await?;
         if state.conflicted() {
             return Err(CoreError::conflict(messages::conflicts_left()));
@@ -486,7 +482,7 @@ impl Git {
     }
 
     /// Pushes the branch to its upstream, setting it on the first push to the only remote. Never forced.
-    pub async fn push(&self) -> Result<(), CoreError> {
+    pub async fn push(&self) -> Result<()> {
         let (top, config, state) = self.opened().await?;
         let no_upstream = || CoreError::bad_request(messages::no_upstream());
         let branch = state.branch.ok_or_else(no_upstream)?;
@@ -514,7 +510,7 @@ impl Git {
     }
 
     /// Puts the files back as they were before the merge began.
-    pub async fn abort_merge(&self) -> Result<GitState, CoreError> {
+    pub async fn abort_merge(&self) -> Result<GitState> {
         let (top, config) = self.repository().await?;
         self.local(&top, ["merge", "--abort"]).await?;
         self.state(&top, &config).await
@@ -527,7 +523,7 @@ pub(crate) async fn clone(
     service: &Service,
     url: &str,
     name: Option<String>,
-) -> Result<ProjectInfo, CoreError> {
+) -> Result<ProjectInfo> {
     let url = url.trim();
     if url.is_empty() || url.starts_with('-') {
         return Err(CoreError::bad_request(messages::not_a_git_url(url)));
@@ -563,7 +559,7 @@ fn named(url: &str) -> String {
 }
 
 /// What git printed, or why it failed.
-fn printed(ran: Ran) -> Result<String, CoreError> {
+fn printed(ran: Ran) -> Result<String> {
     match ran.code {
         0 => Ok(lossy_string(ran.out)),
         _ => Err(failed(&lossy_string(ran.err))),
@@ -584,7 +580,7 @@ fn failed(said_by_git: &str) -> CoreError {
 struct Config(Vec<(String, String)>);
 
 impl Config {
-    fn read(listed: &str) -> Result<Self, CoreError> {
+    fn read(listed: &str) -> Result<Self> {
         let mut fields = listed.split('\0');
         let mut entries = Vec::new();
         while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {

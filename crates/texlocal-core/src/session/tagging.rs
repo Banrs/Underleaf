@@ -16,7 +16,7 @@ use super::history::Then;
 use super::scans::{current_text, texts};
 use crate::projects::{self, Reason};
 use crate::settings::{self, Engine};
-use crate::{CoreError, messages};
+use crate::{CoreError, Result, messages};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -78,11 +78,7 @@ impl Actor {
         }
     }
 
-    fn switch_tagging(
-        &mut self,
-        on: bool,
-        agent: bool,
-    ) -> Result<Option<Then<ProjectEdits>>, CoreError> {
+    fn switch_tagging(&mut self, on: bool, agent: bool) -> Result<Option<Then<ProjectEdits>>> {
         let no_main = || CoreError::not_found(messages::tagging_no_main());
         let main = self.tree.main.clone().ok_or_else(no_main)?;
         let (root, docs) = (&self.core.project.root, self.settled_docs());

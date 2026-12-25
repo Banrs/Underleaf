@@ -14,10 +14,9 @@ use crate::changes::{self, ChangesMade};
 use crate::messages;
 use crate::paths::{Project, RelPath};
 use crate::projects::{self, History, Reason, Snapshot, Taken, Written};
-use crate::{CoreError, file_text, if_there};
+use crate::{CoreError, Result, file_text, if_there};
 
-pub(super) type Then<T> =
-    Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T, CoreError> + Send>;
+pub(super) type Then<T> = Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T> + Send>;
 
 impl Core {
     pub(super) fn off_thread<T: 'static>(
@@ -90,7 +89,7 @@ impl Core {
 impl Actor {
     fn beside<T: Serialize + 'static>(
         &self,
-        job: impl FnOnce(&History) -> Result<T, CoreError> + Send + 'static,
+        job: impl FnOnce(&History) -> Result<T> + Send + 'static,
         reply: Pending<T>,
     ) {
         self.core.off_thread(job, |done| {
@@ -173,8 +172,8 @@ impl Actor {
 
     pub(super) fn then_on_actor<U: Send + 'static, T: Serialize + 'static>(
         &mut self,
-        job: impl FnOnce(&History) -> Result<U, CoreError> + Send + 'static,
-        then: impl FnOnce(&mut Self, U) -> Result<T, CoreError> + Send + 'static,
+        job: impl FnOnce(&History) -> Result<U> + Send + 'static,
+        then: impl FnOnce(&mut Self, U) -> Result<T> + Send + 'static,
         reply: Pending<T>,
     ) {
         if self.snapshots > 0 {
@@ -210,7 +209,7 @@ impl Actor {
     pub fn before<T: Serialize + 'static>(
         &mut self,
         reason: Option<Reason>,
-        then: Result<Then<T>, CoreError>,
+        then: Result<Then<T>>,
         reply: Pending<T>,
     ) {
         let then = match then {

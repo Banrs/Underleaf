@@ -16,11 +16,11 @@ use super::documents::Docs;
 use super::state::SessionSection;
 use super::watch::TreeIndex;
 use super::{Document, Msg};
-use crate::CoreError;
 use crate::events::{Event, LiveDocument, LivePage};
 use crate::projects::read_capped;
 use crate::settings::{self, Engine};
 use crate::texpresso::{LiveEvent, LiveRun, RunEnd};
+use crate::{CoreError, Result};
 use crate::{file_text, messages, paths, synctex};
 
 mod sources;
@@ -119,7 +119,7 @@ impl Live {
         }
     }
 
-    pub fn pdf(&self, cx: &Core) -> Result<Option<PathBuf>, CoreError> {
+    pub fn pdf(&self, cx: &Core) -> Result<Option<PathBuf>> {
         let Some(pdf) = cx.pdf.live.as_ref().filter(|_| self.active()) else {
             return Ok(None);
         };

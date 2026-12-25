@@ -20,7 +20,7 @@ use super::history::Then;
 use super::scans::{current_text, texts};
 use crate::paths::RelPath;
 use crate::projects::{Reason, Replacements};
-use crate::{CoreError, messages, projects, sys};
+use crate::{CoreError, Result, messages, projects, sys};
 
 pub(crate) enum Commenting {
     Add { text: String, author: String },
@@ -96,7 +96,7 @@ impl Actor {
     }
 
     /// A LaTeX file's text once every edit is saved; for an agent, only of a file it may write.
-    fn thread_text(&mut self, path: &str, agent: bool) -> Result<String, CoreError> {
+    fn thread_text(&mut self, path: &str, agent: bool) -> Result<String> {
         if file_kind(path) != FileKind::Tex {
             return Err(CoreError::bad_request(messages::not_latex(path)));
         }
@@ -160,7 +160,7 @@ impl Actor {
     }
 
     /// Whether the document `path` is part of loads `todonotes`, once `path` is seen to have a thread at `line`.
-    fn todonotes(&mut self, path: &str, line: u32, agent: bool) -> Result<Loading, CoreError> {
+    fn todonotes(&mut self, path: &str, line: u32, agent: bool) -> Result<Loading> {
         let text = self.thread_text(path, agent)?;
         if comments::todonotes(&text, line).is_none() {
             return Err(no_thread(path, line, &Text::new(&text)));

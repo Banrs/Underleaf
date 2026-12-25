@@ -17,7 +17,6 @@ use super::agent::{
 use super::documents::Docs;
 use super::state::SessionSection;
 use super::{Document, Msg, Pending};
-use crate::CoreError;
 use crate::compile::{self, CompileResult, Made, Started};
 use crate::events::{BuildFinished, Event};
 use crate::messages;
@@ -25,13 +24,14 @@ use crate::paths::{Project, disk_spelling};
 use crate::process::Tree;
 use crate::service::Service;
 use crate::synctex;
+use crate::{CoreError, Result};
 
 pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-pub(crate) type Compiling = (Tree, Fut<Result<CompileResult, CoreError>>);
+pub(crate) type Compiling = (Tree, Fut<Result<CompileResult>>);
 
 pub trait Compiler: Send + Sync {
     fn compile(&self, project: Project, auto: bool) -> Compiling;
-    fn clean(&self, build: PathBuf) -> Fut<Result<(), CoreError>>;
+    fn clean(&self, build: PathBuf) -> Fut<Result<()>>;
 }
 
 impl Compiler for Arc<Service> {
@@ -43,7 +43,7 @@ impl Compiler for Arc<Service> {
         (tree, Box::pin(build))
     }
 
-    fn clean(&self, build: PathBuf) -> Fut<Result<(), CoreError>> {
+    fn clean(&self, build: PathBuf) -> Fut<Result<()>> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || compile::clean(&build))
                 .await
@@ -207,11 +207,7 @@ impl Builds {
         }
     }
 
-    pub fn done(
-        &mut self,
-        cx: &mut Core,
-        result: Result<CompileResult, CoreError>,
-    ) -> (Option<bool>, Built) {
+    pub fn done(&mut self, cx: &mut Core, result: Result<CompileResult>) -> (Option<bool>, Built) {
         let mut result = result.unwrap_or_else(|err| CompileResult {
             errors: vec![LogItem::error(err.message)],
             ..CompileResult::default()
@@ -354,12 +350,7 @@ impl Builds {
         });
     }
 
-    pub fn cleaned(
-        &mut self,
-        cx: &mut Core,
-        docs: &Docs,
-        result: Result<(), CoreError>,
-    ) -> Option<bool> {
+    pub fn cleaned(&mut self, cx: &mut Core, docs: &Docs, result: Result<()>) -> Option<bool> {
         if !std::mem::take(&mut self.cleaning) {
             return None;
         }
@@ -436,7 +427,7 @@ pub(super) fn built_pdf(project: &Project) -> Option<String> {
 }
 
 impl Actor {
-    pub fn compile(&mut self, auto: bool) -> Result<(), CoreError> {
+    pub fn compile(&mut self, auto: bool) -> Result<()> {
         if auto && self.live.previewing(&self.core) || self.builds.waits(&self.core, auto) {
             return Ok(());
         }
@@ -450,7 +441,7 @@ impl Actor {
         Ok(())
     }
 
-    pub fn build_done(&mut self, result: Result<CompileResult, CoreError>) {
+    pub fn build_done(&mut self, result: Result<CompileResult>) {
         if !result.as_ref().is_ok_and(|result| result.stopped) {
             self.live.rescan();
         }
@@ -462,7 +453,7 @@ impl Actor {
         self.close_when_idle();
     }
 
-    pub fn cleaned(&mut self, result: Result<(), CoreError>) {
+    pub fn cleaned(&mut self, result: Result<()>) {
         if let Some(ok) = self.builds.cleaned(&mut self.core, &self.docs, result) {
             if ok {
                 self.live.restart_soon(&mut self.core);

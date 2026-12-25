@@ -16,7 +16,7 @@ use tokio::sync::{oneshot, watch};
 use crate::events::{AgentOpen, Said};
 use crate::service::{LibrarySection, Service};
 use crate::settings::AppSettings;
-use crate::{CoreError, lock, messages};
+use crate::{CoreError, Result, lock, messages};
 
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -149,7 +149,7 @@ impl Agents {
 
     /// Answer only the question shown. A lasting answer also covers other connections of
     /// the same program waiting on that folder or one of its subfolders.
-    fn answer(&self, id: u64, answer: AgentAnswer, dir: &Path) -> Result<(), CoreError> {
+    fn answer(&self, id: u64, answer: AgentAnswer, dir: &Path) -> Result<()> {
         let mut held = lock(&self.held);
         let Held {
             connected, grants, ..
@@ -225,7 +225,7 @@ impl Service {
 
     /// Asks the app to open a project of the library in its window, as the person would, for an agent. The app opens
     /// it without coming forward; the agent is asked about it at its first call about it, as for any project.
-    pub fn open_for_agent(&self, id: &str) -> Result<(), CoreError> {
+    pub fn open_for_agent(&self, id: &str) -> Result<()> {
         self.project_to_open(id, &lock(&self.library))?;
         let no_app = || CoreError::conflict(messages::no_app());
         let hub = self.hub.get().ok_or_else(no_app)?;
@@ -266,13 +266,13 @@ impl Service {
         }
     }
 
-    pub(crate) fn answer_agent(&self, id: u64, answer: AgentAnswer) -> Result<(), CoreError> {
+    pub(crate) fn answer_agent(&self, id: u64, answer: AgentAnswer) -> Result<()> {
         let result = self.agents.answer(id, answer, &self.state_dir);
         self.publish_agents();
         result
     }
 
-    pub(crate) fn forget_agent_grants(&self) -> Result<(), CoreError> {
+    pub(crate) fn forget_agent_grants(&self) -> Result<()> {
         let mut held = lock(&self.agents.held);
         AppSettings::update(&self.state_dir, |app| app.agent_grants.clear())?;
         held.grants.clear();
@@ -281,7 +281,7 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn set_agent_access(&self, access: AgentAccess) -> Result<(), CoreError> {
+    pub(crate) fn set_agent_access(&self, access: AgentAccess) -> Result<()> {
         let mut held = lock(&self.agents.held);
         AppSettings::update(&self.state_dir, |app| app.agent_access = access)?;
         self.agents.access.send_replace(access);
@@ -308,12 +308,7 @@ impl Agent {
 
     /// Waits until the agent may work on a project, asking the user when no lasting answer covers its program and
     /// folder. A connection is asked about one folder at a time, and not again about a folder it was refused.
-    pub async fn allowed(
-        &self,
-        session: u64,
-        project: &str,
-        folder: &Path,
-    ) -> Result<(), CoreError> {
+    pub async fn allowed(&self, session: u64, project: &str, folder: &Path) -> Result<()> {
         let agents = &self.service.agents;
         let refusal = || Err(CoreError::denied(messages::agent_refused(project)));
         let _asking = self.asking.lock().await;

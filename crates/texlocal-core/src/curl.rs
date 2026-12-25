@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::error::CoreError;
+use crate::error::Result;
 use crate::packages::said;
 use crate::process::Tools;
 
@@ -49,7 +49,7 @@ pub(crate) async fn status(
     mut curl: Command,
     body: &Path,
     timeout: Option<Duration>,
-) -> Result<Result<u16, Unanswered>, CoreError> {
+) -> Result<Result<u16, Unanswered>> {
     curl.arg("--output").arg(body);
     let ran = tools.run_apart(curl, timeout).await?;
     let (status, errors) = (crate::lossy_string(ran.out), crate::lossy_string(ran.err));
@@ -61,7 +61,7 @@ pub(crate) async fn answer(
     tools: &Tools,
     curl: Command,
     timeout: Option<Duration>,
-) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
+) -> Result<Result<(u16, Vec<u8>), Unanswered>> {
     let body = tempfile::NamedTempFile::new()?;
     Ok(match status(tools, curl, body.path(), timeout).await? {
         Ok(status) => Ok((status, std::fs::read(body.path())?)),

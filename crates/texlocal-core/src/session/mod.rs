@@ -55,7 +55,7 @@ use crate::compile::CompileResult;
 use crate::events::{Hub, Listener, Replied, Said};
 use crate::service::Service;
 use crate::settings::UiState;
-use crate::{CoreError, lock, messages, paths};
+use crate::{CoreError, Result, lock, messages, paths};
 
 use actor::OpenProject;
 pub(crate) use actor::Session;
@@ -83,12 +83,12 @@ pub(crate) enum Msg {
         caret: usize,
     },
     Command(Session, Reply),
-    BuildDone(Result<CompileResult, CoreError>),
-    Cleaned(Result<(), CoreError>),
+    BuildDone(Result<CompileResult>),
+    Cleaned(Result<()>),
     Symbols {
         seq: u64,
         edits: u64,
-        result: Result<Box<(Scan, Vec<LogItem>, Analysis)>, CoreError>,
+        result: Result<Box<(Scan, Vec<LogItem>, Analysis)>>,
     },
     Live(u64, LiveEvent),
     Fs(Vec<Change>),
@@ -102,7 +102,7 @@ pub(crate) struct Reply(Option<Asker>);
 /// Who a reply goes to: the app's listener, by the id it asked with, or a caller inside the process waiting on it.
 enum Asker {
     Listener(u64, std::sync::mpsc::Sender<Said>),
-    Caller(oneshot::Sender<Result<Value, CoreError>>),
+    Caller(oneshot::Sender<Result<Value>>),
 }
 
 impl Reply {
@@ -111,11 +111,11 @@ impl Reply {
         matches!(self.0, Some(Asker::Caller(_)))
     }
 
-    pub fn send(mut self, answer: Result<Value, CoreError>) {
+    pub fn send(mut self, answer: Result<Value>) {
         self.answer(answer);
     }
 
-    fn answer(&mut self, answer: Result<Value, CoreError>) {
+    fn answer(&mut self, answer: Result<Value>) {
         match self.0.take() {
             Some(Asker::Listener(id, queue)) => {
                 let answer = answer.into();
@@ -153,18 +153,18 @@ impl<T: Serialize> Pending<T> {
         Self(reply, PhantomData)
     }
 
-    pub fn send(self, result: Result<T, CoreError>) {
+    pub fn send(self, result: Result<T>) {
         self.0.send(result.map(|value| json!(value)));
     }
 
-    pub fn spawn(self, work: impl FnOnce() -> Result<T, CoreError> + Send + 'static)
+    pub fn spawn(self, work: impl FnOnce() -> Result<T> + Send + 'static)
     where
         T: 'static,
     {
         tokio::task::spawn_blocking(move || self.send(work()));
     }
 
-    pub fn run(self, work: impl Future<Output = Result<T, CoreError>> + Send + 'static)
+    pub fn run(self, work: impl Future<Output = Result<T>> + Send + 'static)
     where
         T: 'static,
     {
@@ -294,7 +294,7 @@ impl Sessions {
         session: u64,
         command: &str,
         args: Value,
-    ) -> impl Future<Output = Result<Value, CoreError>> + Send + use<> {
+    ) -> impl Future<Output = Result<Value>> + Send + use<> {
         let (caller, answer) = oneshot::channel();
         let reply = Reply(Some(Asker::Caller(caller)));
         match Session::parse(command, args) {

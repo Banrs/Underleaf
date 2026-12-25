@@ -8,14 +8,14 @@ use std::time::{Duration, SystemTime};
 use texlocal_latex::percent_encoded;
 
 use crate::atomic::Flush;
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::pageimage::{Drawn, Fit};
 use crate::process::Tools;
 
 /// Moves the item to the home trash of the FreeDesktop trash specification, where file managers list it and put it
 /// back from. An item on another volume than the home folder is refused, as a volume's own trash isn't used.
-pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
+pub(crate) fn trash(path: &Path) -> Result<PathBuf> {
     let trashed = home_trash().and_then(|trash| trash_in(&trash, path));
     trashed.map_err(|err| CoreError::internal(messages::trash_failed(err)))
 }
@@ -88,8 +88,8 @@ pub(crate) async fn render_page(
     tools: &Tools,
     pdf: &Path,
     page: u32,
-    fit: impl FnOnce((f64, f64)) -> Result<Fit, CoreError>,
-) -> Result<Drawn, CoreError> {
+    fit: impl FnOnce((f64, f64)) -> Result<Fit>,
+) -> Result<Drawn> {
     let missing = || CoreError::not_found(messages::no_poppler());
     let pdfinfo = tools.find("pdfinfo").ok_or_else(missing)?;
     let pdftoppm = tools.find("pdftoppm").ok_or_else(missing)?;
@@ -135,7 +135,7 @@ pub(crate) async fn pdf_text(
     tools: &Tools,
     pdf: &Path,
     pages: usize,
-) -> Result<(String, Option<String>), CoreError> {
+) -> Result<(String, Option<String>)> {
     let missing = || CoreError::not_found(messages::no_poppler_text());
     let pdftotext = tools.find("pdftotext").ok_or_else(missing)?;
     let pdfinfo = tools.find("pdfinfo").ok_or_else(missing)?;
@@ -180,7 +180,7 @@ fn page_size(said: &str, page: u32) -> Option<(f64, f64)> {
 }
 
 /// An old Word document is converted by macOS's textutil, which Linux hasn't.
-pub(crate) async fn docx_from_doc(_: &Tools, _doc: &Path, _docx: &Path) -> Result<(), CoreError> {
+pub(crate) async fn docx_from_doc(_: &Tools, _doc: &Path, _docx: &Path) -> Result<()> {
     Err(CoreError::bad_request(messages::doc_needs_mac()))
 }
 

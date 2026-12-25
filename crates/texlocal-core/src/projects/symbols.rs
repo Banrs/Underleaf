@@ -7,7 +7,7 @@ use texlocal_latex::{file_kind, is_source};
 
 use super::skip_unreadable;
 use super::tree::{Entry, shown_files};
-use crate::error::CoreError;
+use crate::error::Result;
 use crate::paths::Project;
 use crate::stamp::Kept;
 
@@ -15,7 +15,7 @@ pub fn scan_facts(
     project: &Project,
     facts: &Files,
     open: &HashMap<String, String>,
-) -> Result<BTreeMap<String, Arc<Facts>>, CoreError> {
+) -> Result<BTreeMap<String, Arc<Facts>>> {
     let mut files = BTreeMap::new();
     for entry in shown_files(project) {
         let Entry { path, rel, .. } = entry?;

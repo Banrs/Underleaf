@@ -19,7 +19,7 @@ use crate::projects::{
 };
 use crate::settings::read_settings;
 use crate::zipexport::left_out;
-use crate::{CoreError, if_there, lf, messages, newline, sys};
+use crate::{CoreError, Result, if_there, lf, messages, newline, sys};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -170,7 +170,7 @@ struct Unzipped {
 }
 
 impl Beside {
-    fn open(project: &Project, src: &Path) -> Result<Self, CoreError> {
+    fn open(project: &Project, src: &Path) -> Result<Self> {
         let (mut zip, mut zipped) = zip_files(src)?;
         let main = read_settings(&project.settings).main_file;
         // A project that keeps everything in one folder has that folder in its zip too, where it wraps nothing.
@@ -216,7 +216,7 @@ impl Beside {
 
     /// Reads every file of the zip once: what each comes to, the bytes of those `kept`, and what they all come to
     /// together, which a later reading gives again only if the zip still holds the same.
-    fn read(&mut self, kept: impl Fn(&str) -> bool) -> Result<Unzipped, CoreError> {
+    fn read(&mut self, kept: impl Fn(&str) -> bool) -> Result<Unzipped> {
         let (mut sums, mut bytes) = (BTreeMap::new(), Vec::new());
         let mut listing = Vec::new();
         for (path, (at, i)) in &self.zipped {
@@ -244,11 +244,7 @@ impl Beside {
     }
 
     /// What the project's file comes to, with the text of an open document for it.
-    fn ours(
-        &self,
-        path: &str,
-        edited: &HashMap<String, String>,
-    ) -> Result<Option<Summed>, CoreError> {
+    fn ours(&self, path: &str, edited: &HashMap<String, String>) -> Result<Option<Summed>> {
         let Some(abs) = self.files.get(path) else {
             return Ok(None);
         };
@@ -269,7 +265,7 @@ pub(crate) fn changes(
     project: &Project,
     src: &Path,
     edited: &HashMap<String, String>,
-) -> Result<ZipChanges, CoreError> {
+) -> Result<ZipChanges> {
     let mut beside = Beside::open(project, src)?;
     let Unzipped { sums, compared, .. } = beside.read(|_| false)?;
     let (mut files, mut same) = (Vec::new(), 0);
@@ -314,7 +310,7 @@ pub(crate) fn diff(
     src: &Path,
     path: &str,
     edited: Option<String>,
-) -> Result<Vec<DiffLine>, CoreError> {
+) -> Result<Vec<DiffLine>> {
     let mut beside = Beside::open(project, src)?;
     let theirs = match beside.zipped.values().find(|(at, _)| at == path) {
         Some(&(_, i)) if beside.zip.by_index_raw(i)?.size() >= MAX_OUTPUT => {
@@ -345,7 +341,7 @@ pub(crate) fn accepted(
     src: &Path,
     paths: &[RelPath],
     compared: &str,
-) -> Result<Accepted, CoreError> {
+) -> Result<Accepted> {
     let mut beside = Beside::open(project, src)?;
     let chosen: BTreeSet<&str> = paths.iter().map(|path| path.0.as_str()).collect();
     let unzipped = beside.read(|path| chosen.contains(path))?;
@@ -405,10 +401,7 @@ fn with_endings(bytes: Vec<u8>, was: &[u8]) -> Vec<u8> {
 }
 
 /// Writes the zip's files, all or none, passing over those the project has alike. Says which it wrote.
-pub(crate) fn write(
-    project: &Project,
-    files: Vec<(String, Vec<u8>)>,
-) -> Result<Vec<String>, CoreError> {
+pub(crate) fn write(project: &Project, files: Vec<(String, Vec<u8>)>) -> Result<Vec<String>> {
     let root = fs::canonicalize(&project.root)?;
     write_all(files, |(rel, bytes)| {
         let abs = safe_write_path(project, &rel)?;
@@ -436,10 +429,7 @@ pub(crate) fn write(
 }
 
 /// Moves files to the Trash, all or none, passing over one that is gone already. Says where each went.
-pub(crate) fn trash(
-    project: &Project,
-    paths: Vec<String>,
-) -> Result<Vec<(String, PathBuf)>, CoreError> {
+pub(crate) fn trash(project: &Project, paths: Vec<String>) -> Result<Vec<(String, PathBuf)>> {
     let root = fs::canonicalize(&project.root)?;
     let mut trashed = Vec::new();
     for path in paths {

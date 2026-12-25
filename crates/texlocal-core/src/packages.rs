@@ -4,7 +4,7 @@ use std::time::Duration;
 use regex::Regex;
 use tokio::process::Command;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::process::Tools;
 
@@ -23,7 +23,7 @@ end run"#;
 const ADMIN_CANCELLED: &str = "(-128)";
 const SAID: usize = 2000;
 
-pub(crate) async fn install_package(tools: &Tools, file: &str) -> Result<String, CoreError> {
+pub(crate) async fn install_package(tools: &Tools, file: &str) -> Result<String> {
     if !NAME.is_match(file) {
         return Err(CoreError::bad_request(messages::not_a_file_name(file)));
     }
@@ -70,14 +70,14 @@ fn holder(found: &str, slashed: &str) -> Option<String> {
         .map(|(_, package)| package.to_owned())
 }
 
-pub(crate) async fn run(tools: &Tools, command: Command) -> Result<(i32, String), CoreError> {
+pub(crate) async fn run(tools: &Tools, command: Command) -> Result<(i32, String)> {
     match tools.run(command, TIMEOUT).await? {
         (.., true) => Err(CoreError::unavailable(messages::install_timed_out())),
         (code, out, false) => Ok((code, out)),
     }
 }
 
-pub(crate) fn checked((code, out): (i32, String)) -> Result<String, CoreError> {
+pub(crate) fn checked((code, out): (i32, String)) -> Result<String> {
     if code == 0 {
         Ok(out)
     } else if out.contains(OLDER) {

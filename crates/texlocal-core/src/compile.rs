@@ -10,7 +10,7 @@ use texlocal_latex::logparse::{
 };
 use tokio::process::Child;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::messages;
 use crate::paths::{Project, safe_rel_file};
 use crate::process::{self, Tools, Tree, drive};
@@ -137,11 +137,11 @@ impl Started {
     }
 }
 
-pub fn clean(build: &Path) -> Result<(), CoreError> {
+pub fn clean(build: &Path) -> Result<()> {
     Ok(crate::if_there(std::fs::remove_dir_all(build)).map(drop)?)
 }
 
-pub fn start(tools: &Tools, project: &Project) -> Result<Started, CoreError> {
+pub fn start(tools: &Tools, project: &Project) -> Result<Started> {
     let (settings, trusted) = (read_settings(&project.settings), granted(project));
     let (root, build) = (&project.root, &project.build);
     remove_links(build)?;
@@ -156,7 +156,7 @@ pub(crate) fn start_in(
     build: &Path,
     settings: &StoredSettings,
     trusted: bool,
-) -> Result<Started, CoreError> {
+) -> Result<Started> {
     let request_started = Instant::now();
     let main_rel = safe_rel_file(&settings.main_file)?;
     if !shell_safe(&main_rel) {
@@ -216,7 +216,7 @@ pub(crate) fn start_in(
     Ok(Started { run, spawned })
 }
 
-pub async fn wait(tools: &Tools, started: Started, auto: bool) -> Result<CompileResult, CoreError> {
+pub async fn wait(tools: &Tools, started: Started, auto: bool) -> Result<CompileResult> {
     let Started { run, spawned } = started;
     let (end, output) = match spawned {
         Err(err) => (End::Unstarted, err.to_string()),

@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::logparse::{Fix, LogItem};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, Result};
 use crate::packages::said;
 use crate::paths::{Project, safe_path, safe_rel_file};
 use crate::projects::walk;
@@ -36,7 +36,7 @@ pub(crate) async fn pdf(
     old: Vec<(String, Vec<u8>)>,
     to: &Path,
     replace: bool,
-) -> Result<ChangesMade, CoreError> {
+) -> Result<ChangesMade> {
     let tools = service.tools(Some(owner));
     let Some(latexdiff) = tools.find("latexdiff") else {
         return Ok(not_written(vec![no_latexdiff()]));
@@ -110,7 +110,7 @@ fn set_out(
     old: Vec<(String, Vec<u8>)>,
     before: &Path,
     now: &Path,
-) -> Result<String, CoreError> {
+) -> Result<String> {
     fs::create_dir_all(before)?;
     for (rel, bytes) in old {
         let path = safe_path(before, &rel)?;

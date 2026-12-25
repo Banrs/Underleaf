@@ -31,6 +31,7 @@ mod update;
 mod zipchanges;
 mod zipexport;
 
+pub(crate) use error::Result;
 pub use error::{CoreError, ErrorKind};
 pub use events::Answered;
 

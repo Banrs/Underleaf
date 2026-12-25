@@ -20,7 +20,7 @@ use crate::projects::{self, ProjectInfo, is_litter, walk};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, copy_ui, read_settings, write_settings};
 use crate::zipexport::{left_out, private};
-use crate::{BUILD_DIR, CoreError, SETTINGS_FILE, atomic, if_there, sys};
+use crate::{BUILD_DIR, CoreError, Result, SETTINGS_FILE, atomic, if_there, sys};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -65,8 +65,8 @@ pub(crate) fn import_files(
     paths: &[PathBuf],
     conflict: Option<ImportConflict>,
     // Refuses a destination before anything is written.
-    allowed: impl Fn(&str) -> Result<(), CoreError>,
-) -> Result<Imported, CoreError> {
+    allowed: impl Fn(&str) -> Result<()>,
+) -> Result<Imported> {
     let mut files = Vec::new();
     for abs in paths {
         let name = paths::utf8_name(abs)?;
@@ -125,7 +125,7 @@ pub(crate) fn import_files(
 
 pub(crate) fn validate<'a>(
     files: impl Iterator<Item = &'a str>,
-) -> Result<(Vec<String>, HashSet<String>), CoreError> {
+) -> Result<(Vec<String>, HashSet<String>)> {
     let mut seen = HashSet::new();
     let mut folders = HashSet::new();
     let mut rels = Vec::new();
@@ -187,7 +187,7 @@ pub(crate) fn occupant(base: &Path, rel: &str) -> Option<String> {
     None
 }
 
-fn check_replacement(main: &str, taken: &str, incoming: &str) -> Result<(), CoreError> {
+fn check_replacement(main: &str, taken: &str, incoming: &str) -> Result<()> {
     match after_entry(main, taken) {
         Some(rest) if !rest.is_empty() => Err(CoreError::conflict(messages::main_file_inside())),
         Some(_) if !same_folded(taken, incoming) => {
@@ -197,7 +197,7 @@ fn check_replacement(main: &str, taken: &str, incoming: &str) -> Result<(), Core
     }
 }
 
-fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<(), CoreError> {
+fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<()> {
     let root = &project.root;
     let abs = paths::safe_write_path(project, rel)?;
     let folder = abs.ancestors().skip(1).find(|dir| dir.is_dir());
@@ -224,7 +224,7 @@ fn save(project: &Project, rel: &str, source: &Path, replace: bool) -> Result<()
 pub(crate) type Zipped = Vec<(String, usize)>;
 
 /// A zip opened for reading and the files it holds, without what a project never takes from one.
-pub(crate) fn zip_files(src: &Path) -> Result<(ZipArchive<File>, Zipped), CoreError> {
+pub(crate) fn zip_files(src: &Path) -> Result<(ZipArchive<File>, Zipped)> {
     let file = File::open(src).map_err(CoreError::at(src))?;
     let mut zip = ZipArchive::new(file).map_err(|err| match err {
         ZipError::Io(err) => CoreError::at(src)(err),
@@ -264,7 +264,7 @@ pub(crate) fn without_top_folder<T>(files: &mut [(String, T)]) {
 pub(crate) fn check_unzipped(
     zip: &mut ZipArchive<File>,
     entries: impl IntoIterator<Item = usize>,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     let mut unzipped = 0;
     for i in entries {
         unzipped += u128::from(zip.by_index_raw(i)?.size());
@@ -276,11 +276,7 @@ pub(crate) fn check_unzipped(
 }
 
 /// Unpacks one file of a zip into `dest`, no further than the size the zip gives for it.
-pub(crate) fn unzip(
-    zip: &mut ZipArchive<File>,
-    i: usize,
-    dest: &mut impl Write,
-) -> Result<(), CoreError> {
+pub(crate) fn unzip(zip: &mut ZipArchive<File>, i: usize, dest: &mut impl Write) -> Result<()> {
     let mut entry = zip.by_index(i)?;
     let size = entry.size();
     if io::copy(&mut Read::take(&mut entry, size + 1), dest)? > size {
@@ -304,10 +300,7 @@ fn magic_comments(file: &Path) -> (Option<String>, Option<String>) {
     facts::magic_comments(&lines.map_while(Result::ok).collect::<Vec<_>>().join("\n"))
 }
 
-pub(crate) fn guessed_settings(
-    root: &Path,
-    chosen: Option<&str>,
-) -> Result<SettingsPatch, CoreError> {
+pub(crate) fn guessed_settings(root: &Path, chosen: Option<&str>) -> Result<SettingsPatch> {
     let chosen = chosen.filter(|main| projects::main_candidate(main));
     let (named_root, program) = chosen
         .map(|chosen| magic_comments(&root.join(chosen)))
@@ -342,7 +335,7 @@ pub(crate) fn guessed_settings(
     })
 }
 
-pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInfo, CoreError> {
+pub(crate) fn import_project(service: &Service, src: &Path) -> Result<ProjectInfo> {
     let ext = src.extension().map(|ext| fold_case(&ext.to_string_lossy()));
     let (mut zip, mut files, main) = if ext.as_deref() == Some("zip") {
         let (zip, mut files) = zip_files(src)?;
@@ -382,7 +375,7 @@ fn write_files(
     root: &Path,
     files: &[(String, Source)],
     mut zip: Option<&mut ZipArchive<File>>,
-) -> Result<(), CoreError> {
+) -> Result<()> {
     validate(files.iter().map(|(path, _)| path.as_str()))?;
     if let Some(zip) = zip.as_deref_mut() {
         let zipped = files.iter().filter_map(|(_, source)| match source {
@@ -407,11 +400,7 @@ fn write_files(
     Ok(())
 }
 
-pub(crate) fn duplicate_project(
-    service: &Service,
-    id: &str,
-    name: &str,
-) -> Result<ProjectInfo, CoreError> {
+pub(crate) fn duplicate_project(service: &Service, id: &str, name: &str) -> Result<ProjectInfo> {
     if projects::is_opened(id) {
         return Err(CoreError::conflict(messages::opened_not_duplicated()));
     }

@@ -19,7 +19,7 @@ use super::scans::texts;
 use super::state::{ProjectState, SessionSection};
 use crate::paths::{Project, disk_spelling, fold_case, relative, within};
 use crate::projects::{self, TreeNode, real_path, shown};
-use crate::{CoreError, HISTORY_DIR, SETTINGS_FILE, lock, settings, tex};
+use crate::{HISTORY_DIR, Result, SETTINGS_FILE, lock, settings, tex};
 
 pub(crate) struct Change {
     pub path: PathBuf,
@@ -50,7 +50,7 @@ impl Tree {
     pub fn open(
         project: &Project,
         tx: Option<mpsc::UnboundedSender<Msg>>,
-    ) -> Result<(Self, Vec<TreeNode>), CoreError> {
+    ) -> Result<(Self, Vec<TreeNode>)> {
         let watcher = tx.and_then(|tx| watch(project, tx));
         let nodes = projects::file_tree(project)?;
         let tree = Self {
@@ -134,7 +134,7 @@ impl Tree {
     pub fn scanned(
         &self,
         seq: u64,
-        result: Result<Box<(Scan, Vec<LogItem>, Analysis)>, CoreError>,
+        result: Result<Box<(Scan, Vec<LogItem>, Analysis)>>,
     ) -> Option<(Vec<LogItem>, Analysis, Vec<FileThreads>)> {
         let (scan, checks, outline) = *result.ok().filter(|_| seq == self.scans)?;
         let threads = project::threads(&scan.facts);
