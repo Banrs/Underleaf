@@ -270,6 +270,7 @@ up, installing TinyTeX, Pandoc or a TeX package, and Git's clone, pull and push.
 - A library project is a folder under the data folder, with `.texlocal.json` (settings), `build/` and
   `.texlocal-history/` beside its sources. A folder opened where it is keeps its build and history in the
   state folder, and its settings too unless it already has a `.texlocal.json` (`projects/opened.rs`).
+- The build folder and the history hold no links: those there are removed before a build and when a project opens.
 - History's unlisted `working.json` holds the files as TeXLocal last wrote or read them, so a change from outside can
   be told from the session's own writes and kept as a version (`projects/history.rs`).
 - What only this machine should know (where you were, the shell-escape grant) is in the state folder.

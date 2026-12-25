@@ -1902,6 +1902,22 @@ async fn a_stopped_build_discards_what_it_wrote_and_leaves_other_projects_buildi
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_build_folder_that_came_with_links_is_built_in_without_them() {
+    let rig = Rig::open_with(&[("main.tex", MAIN)], |library| {
+        stub_tex(library);
+        let elsewhere = library.path("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(elsewhere, library.project_root("P").join("build")).unwrap();
+    })
+    .await;
+    rig.call("Compile", json!({}));
+    rig.section("build", |b| b["result"]["ok"] == true);
+    let elsewhere = fs::read_dir(rig.library.path("elsewhere")).unwrap();
+    assert_eq!(elsewhere.count(), 0);
+    assert!(rig.root().join("build/main.pdf").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_build_keeps_the_last_pdf_it_did_not_touch() {
     let rig = Rig::open_with(&[("main.tex", MAIN), ("ch.tex", CHAPTER)], stub_tex).await;
     rig.call("Compile", json!({}));

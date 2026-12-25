@@ -11,8 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::files::{Planned, inside, write_all};
-use super::tree::{shown, walk};
+use super::files::{Planned, inside, remove_links, write_all};
+use super::tree::{listed, shown, walk};
 use super::{MAX_FILES, read_capped, skip_unreadable};
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
@@ -155,6 +155,7 @@ impl History {
     }
 
     fn at(dir: PathBuf) -> Self {
+        let _ = remove_links(&dir);
         Self {
             dir,
             outside: Cell::new(false),
@@ -429,11 +430,18 @@ impl History {
             .parse()
             .map_err(|_| CoreError::bad_request(messages::bad_version_id()));
         let snapshot = self.read(id?)?;
-        let files = snapshot.files.into_iter().filter(|(path, _)| chosen(path));
+        // A history can arrive with the project, so what it says is taken only as TeXLocal would have written it.
+        let ours = |path: &str| path.split('/').all(|name| !name.is_empty() && listed(name));
+        let files = snapshot.files.into_iter();
+        let files = files.filter(|(path, _)| ours(path) && chosen(path));
         let objects = self.objects();
-        files
-            .map(|(path, hash)| Ok((path, fs::read(objects.join(hash))?)))
-            .collect()
+        let read = |(path, hash): (String, String)| {
+            let bytes = read_capped(&objects.join(&hash), MAX_KEPT)?;
+            let bytes = bytes.filter(|bytes| crate::sha256(bytes) == hash);
+            let gone = || CoreError::not_found(messages::version_gone());
+            Ok((path, bytes.ok_or_else(gone)?))
+        };
+        files.map(read).collect()
     }
 }
 
@@ -547,21 +555,59 @@ mod tests {
         assert_eq!(objects, ["day", "hour", "named", "recent"]);
     }
 
-    #[test]
-    fn a_write_noted_after_the_record_was_lost_leaves_the_other_files_unchanged_from_outside() {
-        let dir = tempfile::tempdir().unwrap();
-        let (root, path) = (dir.path().join("P"), |name: &str| dir.path().join(name));
+    fn project(dir: &Path) -> Project {
+        let root = dir.join("P");
         fs::create_dir(&root).unwrap();
         for file in ["main.tex", "ch.tex"] {
             fs::write(root.join(file), file).unwrap();
         }
-        let project = Project {
-            settings: path("settings"),
-            ui: path("ui"),
-            build: path("build"),
-            history: path("history"),
-            root: root.clone(),
-        };
+        Project {
+            settings: dir.join("settings"),
+            ui: dir.join("ui"),
+            build: dir.join("build"),
+            history: dir.join("history"),
+            root,
+        }
+    }
+
+    #[test]
+    fn a_history_that_came_with_links_keeps_to_its_folder_and_gives_only_what_it_would_have_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let theirs = elsewhere.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::create_dir(&project.history).unwrap();
+        for (name, target) in [("objects", &elsewhere), ("working.json", &theirs)] {
+            std::os::unix::fs::symlink(target, project.history.join(name)).unwrap();
+        }
+        let history = History::at(project.history.clone());
+        history.opened(&project).unwrap();
+        let taken = history.take(&project, Taken::Auto).unwrap().unwrap();
+        history.prune(now());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
+
+        let mut version = history.read(taken).unwrap();
+        let hash = version.files["main.tex"].clone();
+        for path in ["../up.tex", "/top.tex", ".hidden/a.tex"] {
+            version.files.insert(path.into(), hash.clone());
+        }
+        let theirs = theirs.to_string_lossy().into_owned();
+        version.files.insert("theirs.tex".into(), theirs);
+        history.write(taken, &version).unwrap();
+        let files = |chosen: &str| history.files(&taken.to_string(), |path| chosen.contains(path));
+        let given = files("main.tex ../up.tex /top.tex .hidden/a.tex").unwrap();
+        assert_eq!(given, [("main.tex".to_owned(), b"main.tex".to_vec())]);
+        assert!(files("theirs.tex").is_err());
+    }
+
+    #[test]
+    fn a_write_noted_after_the_record_was_lost_leaves_the_other_files_unchanged_from_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let root = &project.root;
         let history = History::at(project.history.clone());
         assert!(!history.outside(&project, None).unwrap());
         fs::remove_dir_all(&project.history).unwrap();

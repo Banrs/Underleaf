@@ -20,7 +20,9 @@ use crate::{file_text, messages};
 
 pub(crate) const MAX_FILES: usize = 20_000;
 
-pub(crate) use files::{Planned, copy_paths, inside, untrash, write_all, write_creating};
+pub(crate) use files::{
+    Planned, copy_paths, inside, remove_links, untrash, write_all, write_creating,
+};
 pub use files::{RenameResult, create_free, rename_entry};
 pub(crate) use history::{
     History, Job, MAX_KEPT, Reason, Snapshot, Taken, first_version, put_back,

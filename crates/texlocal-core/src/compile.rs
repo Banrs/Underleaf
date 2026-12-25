@@ -14,6 +14,7 @@ use crate::error::CoreError;
 use crate::messages;
 use crate::paths::{Project, safe_rel_file};
 use crate::process::{self, Processes, Tree, drive};
+use crate::projects::remove_links;
 use crate::settings::{Engine, StoredSettings, granted, read_settings};
 use crate::stamp::Stamp;
 use crate::sys;
@@ -150,6 +151,7 @@ pub fn start(
 ) -> Result<Started, CoreError> {
     let (settings, trusted) = (read_settings(&project.settings), granted(project));
     let (root, build) = (&project.root, &project.build);
+    remove_links(build)?;
     start_in(processes, None, root, build, &settings, trusted, path_env)
 }
 

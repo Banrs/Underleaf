@@ -72,6 +72,26 @@ pub(crate) fn inside(root: &Path, abs: &Path) -> bool {
     false
 }
 
+/// Removes every link in a folder that only TeXLocal writes in, or the folder itself if it is one: a project can
+/// arrive with either, and what is written there stays there.
+pub(crate) fn remove_links(folder: &Path) -> std::io::Result<()> {
+    if folder.is_symlink() {
+        return fs::remove_file(folder);
+    }
+    let entries = match fs::read_dir(folder) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() || kind.is_symlink() {
+            remove_links(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write_all<T, D>(
     items: impl IntoIterator<Item = T>,
     mut plan: impl FnMut(T) -> Result<Option<Planned<D>>, CoreError>,
