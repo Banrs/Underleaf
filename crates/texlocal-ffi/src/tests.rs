@@ -52,7 +52,7 @@ impl Core {
     }
 
     fn call(&self, command: &str, args: Value) -> Value {
-        let id = self.send(None, Some(command), Some(&args.to_string()));
+        let id = self.send(None, Some((command, &args.to_string())));
         loop {
             let mut said = self.events.recv_timeout(Duration::from_secs(10)).unwrap();
             if said["type"] == "reply" && said["value"]["id"] == id {
@@ -61,11 +61,14 @@ impl Core {
         }
     }
 
-    fn send(&self, session: Option<u64>, command: Option<&str>, args: Option<&str>) -> u64 {
+    /// Sends a command and its arguments, or neither.
+    fn send(&self, session: Option<u64>, call: Option<(&str, &str)>) -> u64 {
         let id = self.asked.replace(self.asked.get() + 1);
-        let (command, args) = (command.map(c), args.map(c));
-        let pointer = |text: &Option<CString>| text.as_ref().map_or(ptr::null(), |t| t.as_ptr());
-        let (command, args) = (pointer(&command), pointer(&args));
+        let call = call.map(|(command, args)| (c(command), c(args)));
+        let pointers = call
+            .as_ref()
+            .map(|(command, args)| (command.as_ptr(), args.as_ptr()));
+        let (command, args) = pointers.unwrap_or((ptr::null(), ptr::null()));
         match session {
             Some(session) => unsafe { tl_session_send(self.handle, id, session, command, args) },
             None => unsafe { tl_send(self.handle, id, command, args) },
@@ -116,53 +119,39 @@ fn each_command_answers_once_with_ok_or_an_error_kind() {
     core.call("CreateProject", json!({ "name": "P", "template": "blank" }));
     let (open, save) = (r#"{"id":"P","autoCompile":false}"#, r#"{"reporting":true}"#);
     let sent = [
-        (None, Some("ReloadProjects"), Some("{}"), Some("ok")),
-        (None, Some("nope"), Some("{}"), Some("notFound")),
-        (
-            None,
-            Some("ReloadProjects"),
-            Some("{not json"),
-            Some("invalid"),
-        ),
-        (None, None, None, Some("invalid")),
-        (
-            Some(1),
-            Some("ReloadProjects"),
-            Some("{}"),
-            Some("notFound"),
-        ),
-        (Some(1), Some("OpenProject"), Some(open), Some("ok")),
-        (Some(1), Some("OpenProject"), Some(open), Some("conflict")),
-        (Some(1), Some("Save"), Some(save), Some("ok")),
-        (Some(2), Some("Save"), Some(save), Some("notFound")),
-        (Some(1), None, None, Some("invalid")),
-        (Some(1), Some("CloseProject"), Some("{}"), Some("ok")),
-        (Some(1), Some("Save"), Some(save), None),
+        (None, Some(("ReloadProjects", "{}")), Some("ok")),
+        (None, Some(("nope", "{}")), Some("notFound")),
+        (None, Some(("ReloadProjects", "{not json")), Some("invalid")),
+        (None, None, Some("invalid")),
+        (Some(1), Some(("ReloadProjects", "{}")), Some("notFound")),
+        (Some(1), Some(("OpenProject", open)), Some("ok")),
+        (Some(1), Some(("OpenProject", open)), Some("conflict")),
+        (Some(1), Some(("Save", save)), Some("ok")),
+        (Some(2), Some(("Save", save)), Some("notFound")),
+        (Some(1), None, Some("invalid")),
+        (Some(1), Some(("CloseProject", "{}")), Some("ok")),
+        (Some(1), Some(("Save", save)), None),
     ];
     let expected: Vec<(u64, Option<&str>)> = sent
-        .map(|(session, command, args, kind)| (core.send(session, command, args), kind))
+        .map(|(session, call, kind)| (core.send(session, call), kind))
         .into();
     let mut replies = Vec::new();
     while replies.len() < expected.len() {
         let said = core.events.recv_timeout(Duration::from_secs(10)).unwrap();
         if said["type"] == "reply" {
             let answer = &said["value"]["answer"];
-            let kind = if answer["type"] == "ok" {
-                "ok"
-            } else {
-                answer["value"]["kind"].as_str().unwrap()
+            let kind = match answer["type"] == "ok" {
+                true => "ok",
+                false => answer["value"]["kind"].as_str().unwrap(),
             };
             replies.push((said["value"]["id"].as_u64().unwrap(), kind.to_owned()));
         }
     }
     assert!(core.events.try_iter().all(|said| said["type"] != "reply"));
     replies.sort_unstable();
-    let ids: Vec<u64> = replies.iter().map(|(id, _)| *id).collect();
-    assert_eq!(ids, expected.iter().map(|(id, _)| *id).collect::<Vec<_>>());
-    for ((id, kind), (_, expected)) in replies.iter().zip(&expected) {
-        if let Some(expected) = expected {
-            assert_eq!(kind, expected, "reply {id}");
-        }
+    for ((id, kind), (sent, expected)) in replies.iter().zip(&expected) {
+        assert_eq!(id, sent);
+        assert_eq!(kind, expected.unwrap_or(kind), "reply {id}");
     }
     unsafe { tl_send(ptr::null(), 0, ptr::null(), ptr::null()) };
     unsafe { tl_session_send(ptr::null(), 0, 1, ptr::null(), ptr::null()) };

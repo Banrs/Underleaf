@@ -60,14 +60,12 @@ pub unsafe extern "C" fn tl_open(
         std::fs::create_dir_all(&state).ok()?;
         let runtime = tokio::runtime::Runtime::new().ok()?;
         let listen = Box::new(move |said: String| callback.send(said));
-        let sessions = {
-            let _entered = runtime.enter();
-            let agents = texlocal_mcp::folder(&state);
-            let service = Arc::new(Service::new(dir, state, helpers));
-            let sessions = Arc::new(Sessions::new(service, listen));
-            texlocal_mcp::start(Arc::clone(&sessions), agents);
-            sessions
-        };
+        let entered = runtime.enter();
+        let agents = texlocal_mcp::folder(&state);
+        let service = Arc::new(Service::new(dir, state, helpers));
+        let sessions = Arc::new(Sessions::new(service, listen));
+        texlocal_mcp::start(Arc::clone(&sessions), agents);
+        drop(entered);
         sessions.log_panics();
         Some(Box::new(TlHandle { runtime, sessions }))
     })
@@ -235,16 +233,23 @@ pub unsafe extern "C" fn tl_source_text(source: *mut TlSource, len: *mut usize) 
         return std::ptr::null_mut();
     };
     let text = unsafe { on_source(source, |s| s.with(|doc| doc.text())) };
-    let bytes = text.into_bytes().into_boxed_slice();
-    *len = bytes.len();
-    Box::into_raw(bytes).cast()
+    lend(text.into_bytes(), len)
+}
+
+fn lend<T>(items: Vec<T>, count: &mut usize) -> *mut T {
+    *count = items.len();
+    Box::into_raw(items.into_boxed_slice()).cast()
+}
+
+unsafe fn take_back<T>(items: *mut T, count: usize) {
+    if !items.is_null() {
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(items, count)) });
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tl_source_free_text(text: *mut u8, len: usize) {
-    if !text.is_null() {
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(text, len)) });
-    }
+    unsafe { take_back(text, len) }
 }
 
 #[unsafe(no_mangle)]
@@ -294,16 +299,12 @@ pub unsafe extern "C" fn tl_source_highlights(
             .flat_map(|h| [h.start, h.length, h.kind as u32])
             .collect()
     };
-    let runs: Box<[u32]> = unsafe { on_source(source, highlights) };
-    *count = runs.len();
-    Box::into_raw(runs).cast()
+    lend(unsafe { on_source(source, highlights) }, count)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tl_source_free_runs(runs: *mut u32, count: usize) {
-    if !runs.is_null() {
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(runs, count)) });
-    }
+    unsafe { take_back(runs, count) }
 }
 
 #[unsafe(no_mangle)]
