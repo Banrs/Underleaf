@@ -385,21 +385,10 @@ fn without_fallbacks(xml: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use texlocal_latex::rich::{Block, Document, Inline};
-    use zip::write::SimpleFileOptions;
 
     use super::*;
-
-    fn zipped(path: &Path, files: &[(&str, &str)]) {
-        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
-        for (name, text) in files {
-            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(text.as_bytes()).unwrap();
-        }
-        zip.finish().unwrap();
-    }
+    use crate::testing::write_zip;
 
     fn counted(path: &Path) -> Vec<(String, usize)> {
         let unread = unread(path).into_iter();
@@ -417,13 +406,8 @@ mod tests {
         );
         let comments = "<w:comments><w:comment w:id=\"0\"/><w:comment w:id=\"1\"/></w:comments>";
         let docx = dir.path().join("a.docx");
-        zipped(
-            &docx,
-            &[
-                ("word/document.xml", &document),
-                ("word/comments.xml", comments),
-            ],
-        );
+        let document = ("word/document.xml", document.as_str());
+        write_zip(&docx, &[document, ("word/comments.xml", comments)]);
         let expected = [
             ("Tracked changes, taken as accepted".to_owned(), 2),
             ("Comments".to_owned(), 2),
@@ -434,7 +418,7 @@ mod tests {
         let content = "<office:text><text:tracked-changes><text:changed-region text:id=\"c1\"/></text:tracked-changes>\
              <office:annotation><text:p/></office:annotation><office:annotation-end/></office:text>";
         let odt = dir.path().join("a.odt");
-        zipped(&odt, &[("content.xml", content)]);
+        write_zip(&odt, &[("content.xml", content)]);
         let expected = [
             ("Tracked changes, taken as accepted".to_owned(), 1),
             ("Comments".to_owned(), 1),
@@ -462,30 +446,20 @@ mod tests {
             (engine, notes)
         };
         assert_eq!(noted("Café “quoted”"), (None, vec![]));
-        assert_eq!(
-            noted("Għajn"),
-            (Some(Engine::Xelatex), vec!["imported_for_xelatex"])
-        );
-        assert_eq!(
-            noted("Ελληνικά"),
+        let (tried, needed) = ("imported_font_tried", "imported_font_needed");
+        let (xelatex, lualatex) = ("imported_for_xelatex", "imported_for_lualatex");
+        for (text, engine, notes) in [
+            ("Għajn", Engine::Xelatex, vec![xelatex]),
+            ("Ελληνικά", Engine::Xelatex, vec![xelatex, tried]),
+            ("日本語", Engine::Xelatex, vec![xelatex, needed]),
             (
-                Some(Engine::Xelatex),
-                vec!["imported_for_xelatex", "imported_font_tried"]
-            )
-        );
-        assert_eq!(
-            noted("日本語"),
-            (
-                Some(Engine::Xelatex),
-                vec!["imported_for_xelatex", "imported_font_needed"]
-            )
-        );
-        let said = vec![
-            "imported_for_lualatex",
-            "imported_font_tried",
-            "imported_font_needed",
-        ];
-        assert_eq!(noted("שלום and 한국어"), (Some(Engine::Lualatex), said));
+                "שלום and 한국어",
+                Engine::Lualatex,
+                vec![lualatex, tried, needed],
+            ),
+        ] {
+            assert_eq!(noted(text), (Some(engine), notes));
+        }
     }
 
     #[test]

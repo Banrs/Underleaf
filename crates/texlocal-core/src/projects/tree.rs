@@ -152,20 +152,14 @@ pub fn file_tree(project: &Project) -> Result<Vec<TreeNode>> {
 mod tests {
     use super::*;
 
-    fn rels(root: &Path, whole: bool) -> Result<Vec<String>, CoreError> {
-        walk(root, listed, whole)
-            .map(|entry| Ok(entry?.rel))
-            .collect()
-    }
-
     #[test]
     fn a_nested_files_rel_is_joined_with_slashes_and_a_hidden_folder_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
-        for file in ["a/b.tex", "a/.git/c.tex", "d.tex"] {
-            let path = dir.path().join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        assert_eq!(rels(dir.path(), false).unwrap(), ["a", "a/b.tex", "d.tex"]);
+        let files = ["a/b.tex", "a/.git/c.tex", "d.tex"].map(|file| (file, ""));
+        crate::testing::write(dir.path(), &files);
+        let rels: Vec<_> = walk(dir.path(), listed, false)
+            .map(|entry| entry.unwrap().rel)
+            .collect();
+        assert_eq!(rels, ["a", "a/b.tex", "d.tex"]);
     }
 }

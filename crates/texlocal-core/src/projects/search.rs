@@ -248,10 +248,8 @@ mod tests {
                 .into_iter()
                 .map(|place| (place, "x\ny".into()))
                 .collect();
-            assert_eq!(
-                replaced(&file, &edits),
-                file.replace('🐱', &format!("x{ending}y"))
-            );
+            let expected = file.replace('🐱', &format!("x{ending}y"));
+            assert_eq!(replaced(&file, &edits), expected);
         }
     }
 
@@ -267,58 +265,29 @@ mod tests {
             (place(3, 0, 7), String::new()),
             (place(5, 16, 1), "x".into()),
         ];
-        assert_eq!(
-            replaced(file, &edits),
-            "@a{x}\r\n\r\n@c{z, crossref={x}}\r\n"
-        );
+        let expected = "@a{x}\r\n\r\n@c{z, crossref={x}}\r\n";
+        assert_eq!(replaced(file, &edits), expected);
     }
 
     #[test]
     fn groups_are_sorted_after_the_global_limit_and_one_hit_per_line_are_applied() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir(root.join("a")).unwrap();
-        for (name, text) in [
+        let files = [
             ("a/b.tex", "🔎 cat cat\ncat"),
             ("a.tex", "cat"),
             ("z.tex", "cat"),
-        ] {
-            fs::write(root.join(name), text).unwrap();
-        }
-        let project = Project {
-            root: root.into(),
-            settings: root.join("settings"),
-            ui: root.join("ui"),
-            build: root.join("build"),
-            history: root.join("history"),
-        };
+        ];
+        let project = crate::testing::project(dir.path(), &files);
         let query = Query::new("cat", true, false);
         let find = |_: &str, text: &str| query.places(text);
-        let search = |limit| {
-            search_project(
-                &project,
-                &HashMap::new(),
-                &texlocal_latex::is_text,
-                &find,
-                limit,
-            )
-            .unwrap()
-        };
+        let (unsaved, is_text) = (HashMap::new(), texlocal_latex::is_text);
+        let search = |limit| search_project(&project, &unsaved, &is_text, &find, limit).unwrap();
         let groups = search(3);
-        assert_eq!(
-            groups
-                .iter()
-                .map(|group| group.file.as_str())
-                .collect::<Vec<_>>(),
-            ["a.tex", "a/b.tex"]
-        );
+        let files: Vec<_> = groups.iter().map(|group| group.file.as_str()).collect();
+        assert_eq!(files, ["a.tex", "a/b.tex"]);
         let hits = &groups[1].hits;
-        assert_eq!(
-            hits.iter()
-                .map(|hit| (hit.line, hit.column))
-                .collect::<Vec<_>>(),
-            [(1, 3), (2, 0)]
-        );
+        let places: Vec<_> = hits.iter().map(|hit| (hit.line, hit.column)).collect();
+        assert_eq!(places, [(1, 3), (2, 0)]);
         assert_eq!(hits[0].matched, "cat");
         assert_eq!(hits[0].file, groups[1].file);
         assert_eq!(search(1)[0].file, "a/b.tex");

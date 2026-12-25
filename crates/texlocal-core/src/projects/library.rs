@@ -325,25 +325,12 @@ mod tests {
         fs::remove_dir(&data).unwrap();
 
         assert!(list_projects(&service).is_err());
-        let target = restoration_project(&service, &info.id).unwrap().unwrap();
+        let resolved = |id: &str| restoration_project(&service, id).unwrap();
+        let target = resolved(&info.id).unwrap();
         assert_eq!(target.name, "External");
         assert!(!target.missing);
         fs::remove_dir_all(&root).unwrap();
-        assert!(
-            restoration_project(&service, &info.id)
-                .unwrap()
-                .unwrap()
-                .missing
-        );
-        assert!(
-            restoration_project(&service, "forgotten")
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            restoration_project(&service, "../External")
-                .unwrap()
-                .is_none()
-        );
+        assert!(resolved(&info.id).unwrap().missing);
+        assert!(resolved("forgotten").is_none() && resolved("../External").is_none());
     }
 }

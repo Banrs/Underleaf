@@ -494,12 +494,14 @@ mod tests {
 
     #[test]
     fn a_text_written_over_a_file_keeps_the_files_line_endings() {
-        assert_eq!(
-            with_endings(b"a\nb\n".to_vec(), b"x\r\ny\r\n"),
-            b"a\r\nb\r\n"
-        );
-        assert_eq!(with_endings(b"a\r\nb\r\n".to_vec(), b"x\ny\n"), b"a\nb\n");
-        assert_eq!(with_endings(b"\0\r\n".to_vec(), b"x\ny\n"), b"\0\r\n");
-        assert_eq!(with_endings(b"a\r\n".to_vec(), b"\0\n"), b"a\r\n");
+        for (text, over, written) in [
+            ("a\nb\n", "x\r\ny\r\n", "a\r\nb\r\n"),
+            ("a\r\nb\r\n", "x\ny\n", "a\nb\n"),
+            ("\0\r\n", "x\ny\n", "\0\r\n"),
+            ("a\r\n", "\0\n", "a\r\n"),
+        ] {
+            let kept = with_endings(text.into(), over.as_bytes());
+            assert_eq!(kept, written.as_bytes(), "{text:?} over {over:?}");
+        }
     }
 }

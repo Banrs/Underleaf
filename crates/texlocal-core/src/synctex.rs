@@ -310,10 +310,7 @@ mod tests {
         put(0, SYNCTEX.as_bytes());
         assert_eq!(beside(&waiting.live, live).unwrap().inputs().count(), 1);
         put(0, &junk);
-        assert!(
-            !kept(&parsed),
-            "a job that was waiting when its PDF was forgotten kept what it read"
-        );
+        assert!(!kept(&parsed), "a job from before its PDF was forgotten");
         // What Live Preview forgot is nothing to a job reading the build's.
         assert!(beside(&waiting.built, built).is_ok());
         put(1, &junk);
@@ -326,22 +323,16 @@ mod tests {
     fn the_synctex_written_last_is_the_pdfs_and_the_plain_one_when_both_were_written_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("main.pdf");
-        let (plain, gzipped) = (
-            dir.path().join("main.synctex"),
-            dir.path().join("main.synctex.gz"),
-        );
+        let [plain, gzipped] =
+            ["main.synctex", "main.synctex.gz"].map(|name| dir.path().join(name));
         assert_eq!(synctex_file(&pdf), None);
         fs::write(&gzipped, "").unwrap();
         assert_eq!(synctex_file(&pdf).as_ref(), Some(&gzipped));
         fs::write(&plain, "").unwrap();
         let written = fs::metadata(&plain).unwrap().modified().unwrap();
         let at = |file: &Path, time| {
-            File::options()
-                .write(true)
-                .open(file)
-                .unwrap()
-                .set_modified(time)
-                .unwrap()
+            let file = File::options().write(true).open(file).unwrap();
+            file.set_modified(time).unwrap();
         };
         at(&gzipped, written);
         assert_eq!(synctex_file(&pdf).as_ref(), Some(&plain));

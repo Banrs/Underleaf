@@ -158,24 +158,14 @@ mod tests {
     #[test]
     fn a_version_and_the_project_now_are_set_out_each_with_its_main_file_at_the_top_too() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path();
-        for (rel, text) in [
+        let files = [
             ("paper/main.tex", "now"),
             ("main-changes.tex", "taken"),
             ("fig/a.png", "png"),
             ("build/main.pdf", "pdf"),
-        ] {
-            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
-            fs::write(root.join(rel), text).unwrap();
-        }
-        fs::write(root.join(crate::SETTINGS_FILE), "{}").unwrap();
-        let project = Project {
-            root: root.to_owned(),
-            settings: root.join(crate::SETTINGS_FILE),
-            ui: root.join("ui.json"),
-            build: root.join("build"),
-            history: root.join(".texlocal-history"),
-        };
+            (crate::SETTINGS_FILE, "{}"),
+        ];
+        let project = crate::testing::project(root.path(), &files);
         let work = tempfile::tempdir().unwrap();
         let (before, now) = (work.path().join("before"), work.path().join("now"));
         let old = vec![("paper/main.tex".to_owned(), b"then".to_vec())];

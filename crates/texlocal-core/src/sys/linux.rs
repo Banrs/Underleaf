@@ -292,10 +292,8 @@ mod tests {
         };
         if set != 0 {
             // A volume without user attributes, such as some temporary ones, has nothing to copy.
-            assert_eq!(
-                io::Error::last_os_error().raw_os_error(),
-                Some(libc::ENOTSUP)
-            );
+            let refused = io::Error::last_os_error().raw_os_error();
+            assert_eq!(refused, Some(libc::ENOTSUP));
             return;
         }
         let empty = c"user.texlocal.empty".as_ptr();

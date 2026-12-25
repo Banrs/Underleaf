@@ -212,6 +212,8 @@ mod tests {
         let fixtures: Value = serde_json::from_str(fixtures).unwrap();
         let gone = CoreError::not_found(messages::no_such_session());
         let text = "thread 'texlocal-session-1' panicked at src/session/build.rs:9:5:\nboom";
+        let unsaved = vec!["main.tex".into()];
+        let stopped = Lifecycle::Stopped(Stopped { unsaved });
         let said = [
             Said::Reply(Replied {
                 id: 7,
@@ -227,11 +229,7 @@ mod tests {
             }),
             Said::Event(SessionEvent {
                 session: 1,
-                event: Event::Section(raw(SessionSection::Lifecycle(Lifecycle::Stopped(
-                    Stopped {
-                        unsaved: vec!["main.tex".into()],
-                    },
-                )))),
+                event: Event::Section(raw(SessionSection::Lifecycle(stopped))),
             }),
             Said::Library(raw(LibrarySection::Projects(Vec::new()))),
             Said::Library(raw(LibrarySection::Tex(TexStatus {

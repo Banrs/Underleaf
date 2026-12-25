@@ -1108,7 +1108,7 @@ fn place_and_grant(rig: &Rig) {
 
 /// Opens a project in session 2, where `place_and_grant` left it. Whether it has the grant too.
 fn opens_at_its_place(rig: &Rig, id: &str) -> bool {
-    rig.open_in(2, &id);
+    rig.open_in(2, id);
     assert_eq!(rig.section_in(2, "openFile", |_| true)["path"], "ch.tex");
     rig.section_in(2, "project", |_| true)["settings"]["shellEscape"] == true
 }

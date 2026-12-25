@@ -490,10 +490,8 @@ mod tests {
     #[test]
     fn a_reason_has_the_title_its_schema_gives() {
         assert_eq!(Reason::Agent.title().unwrap(), "Before an Agent’s Edits");
-        assert_eq!(
-            Reason::WhileClosed.title().unwrap(),
-            "Changed While TeXLocal Was Closed"
-        );
+        let closed = Reason::WhileClosed.title().unwrap();
+        assert_eq!(closed, "Changed While TeXLocal Was Closed");
     }
 
     #[test]
@@ -532,18 +530,8 @@ mod tests {
     }
 
     fn project(dir: &Path) -> Project {
-        let root = dir.join("P");
-        fs::create_dir(&root).unwrap();
-        for file in ["main.tex", "ch.tex"] {
-            fs::write(root.join(file), file).unwrap();
-        }
-        Project {
-            settings: dir.join("settings"),
-            ui: dir.join("ui"),
-            build: dir.join("build"),
-            history: dir.join("history"),
-            root,
-        }
+        let files = ["main.tex", "ch.tex"].map(|file| (file, file));
+        crate::testing::project(&dir.join("P"), &files)
     }
 
     #[test]

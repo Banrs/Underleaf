@@ -461,9 +461,8 @@ mod tests {
         let made = json!({ "name": "P", "template": "blank" });
         service.call("CreateProject", made).await.unwrap();
         let (tx, heard) = channel();
-        let tx = Mutex::new(tx);
         let listener = Box::new(move |said: String| {
-            let _ = lock(&tx).send(serde_json::from_str(&said).unwrap());
+            let _ = tx.send(serde_json::from_str(&said).unwrap());
         });
         let preview = Arc::clone(&service.texpresso);
         let sessions = Sessions::with_compiler(service, compiler, preview, false, listener);
@@ -498,11 +497,8 @@ mod tests {
         let replied = |said: &Value| said["type"] == "reply" && said["value"]["id"] == id;
         let mut answer = heard_within(heard, wait, replied)?["value"]["answer"].take();
         let value = answer["value"].take();
-        Some(if answer["type"] == "ok" {
-            Ok(value)
-        } else {
-            Err(value)
-        })
+        let ok = answer["type"] == "ok";
+        Some(if ok { Ok(value) } else { Err(value) })
     }
 
     fn replied(heard: &Heard, id: u64) -> Result<Value, Value> {
@@ -519,15 +515,17 @@ mod tests {
         release
     }
 
+    fn replace(query: &str, replacement: &str) -> Value {
+        json!({ "query": query, "replacement": replacement, "matchCase": false, "wholeWord": false })
+    }
+
     type Held = (Arc<Sessions>, Heard, tempfile::TempDir, Sender<()>);
 
     async fn replacing_while_the_history_is_held() -> Held {
         let (sessions, heard, dir) = opened().await;
         fs::write(dir.path().join("P/ch.tex"), "cat\n").unwrap();
         let release = hold_history(&sessions);
-        let replace =
-            json!({ "query": "cat", "replacement": "dog", "matchCase": false, "wholeWord": false });
-        sessions.send_to(1, 1, "Replace", replace);
+        sessions.send_to(1, 1, "Replace", replace("cat", "dog"));
         (sessions, heard, dir, release)
     }
 
@@ -586,11 +584,8 @@ mod tests {
         let (sessions, heard, _dir) = opened().await;
         sessions.ask(1, "ListVersions", json!({})).await.unwrap();
         let release = hold_history(&sessions);
-        sessions
-            .document(1, "main.tex")
-            .unwrap()
-            .edit(0, 0, "% mine\n", None, false)
-            .unwrap();
+        let doc = sessions.document(1, "main.tex").unwrap();
+        doc.edit(0, 0, "% mine\n", None, false).unwrap();
         sessions.send_to(1, 1, "CloseProject", json!({}));
         let closing = |said: &Value| said["value"]["event"]["value"]["value"]["type"] == "closing";
         heard_within(&heard, Duration::from_secs(10), closing).expect("closing");
@@ -600,14 +595,8 @@ mod tests {
         sessions.send_to(2, 2, "OpenProject", open);
         replied(&heard, 2).unwrap();
         let versions = sessions.ask(2, "ListVersions", json!({})).await.unwrap();
-        assert!(
-            !versions
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["reason"] == "whileClosed"),
-            "{versions}"
-        );
+        let mut each = versions.as_array().unwrap().iter();
+        assert!(each.all(|v| v["reason"] != "whileClosed"), "{versions}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -615,13 +604,11 @@ mod tests {
         let (sessions, heard, _dir) = panicking().await;
         let open = json!({ "id": "P", "autoCompile": false });
         sessions.send_to(0, 1, "OpenProject", open);
+        let search = json!({ "query": "x", "matchCase": false, "wholeWord": false });
         let pending = [
             ("Compile", json!({})),
             ("Save", json!({ "reporting": true })),
-            (
-                "Search",
-                json!({ "query": "x", "matchCase": false, "wholeWord": false }),
-            ),
+            ("Search", search),
             ("Clean", json!({})),
         ];
         for (id, (command, args)) in (1..).zip(pending) {
@@ -659,9 +646,8 @@ mod tests {
         sessions.send_to(1, 9, "Compile", json!({}));
         let at = format!("thread 'texlocal-session-9' panicked at {}:", file!());
         let ours = |said: &Value| {
-            said["value"]["text"]
-                .as_str()
-                .is_some_and(|t| t.starts_with(&at))
+            let text = said["value"]["text"].as_str();
+            text.is_some_and(|text| text.starts_with(&at))
         };
         let wait = Duration::from_secs(10);
         let first = heard_within(&heard, wait, |said| ours(said) || said["type"] == "reply");
@@ -679,10 +665,8 @@ mod tests {
         let root = dir.path().join("P");
         fs::write(root.join("ch.tex"), "chapter\n").unwrap();
         let typed = |path| {
-            sessions
-                .document(1, path)
-                .unwrap()
-                .edit(0, 0, "% typed\n", None, false)
+            let doc = sessions.document(1, path).unwrap();
+            doc.edit(0, 0, "% typed\n", None, false)
         };
         typed("main.tex");
         fs::set_permissions(root.join("main.tex"), fs::Permissions::from_mode(0o444)).unwrap();
@@ -744,9 +728,7 @@ mod tests {
         sessions.send_to(1, 1, "SaveVersion", json!({ "name": "Draft" }));
         let draft = replied(&heard, 1).unwrap()["id"].take();
         let release = hold_history(&sessions);
-        let replace =
-            json!({ "query": "x", "replacement": "y", "matchCase": false, "wholeWord": false });
-        sessions.send_to(2, 1, "Replace", replace);
+        sessions.send_to(2, 1, "Replace", replace("x", "y"));
         let restore = json!({ "id": draft, "paths": ["main.tex"] });
         sessions.send_to(3, 1, "RestoreVersion", restore);
         sessions.send_to(4, 1, "Save", json!({ "reporting": true }));
@@ -754,10 +736,7 @@ mod tests {
         let early = heard_within(&heard, Duration::from_millis(300), |said| {
             said["type"] == "reply" && (said["value"]["id"] == 2 || said["value"]["id"] == 3)
         });
-        assert_eq!(
-            early, None,
-            "a snapshot was taken while the history was held"
-        );
+        assert_eq!(early, None, "a snapshot while the history was held");
         drop(release);
         for id in [2, 3] {
             assert!(replied(&heard, id).is_ok());
@@ -815,10 +794,7 @@ mod tests {
             }
             sessions.send_to(asked + 2, session, "CloseProject", json!({}));
             let early = replied_within(&heard, asked + 2, Duration::from_millis(300));
-            assert_eq!(
-                early, None,
-                "the close was answered before the project was free"
-            );
+            assert_eq!(early, None, "answered before the project was free");
             drop(registry);
             assert_eq!(replied(&heard, asked + 2).is_ok(), !stops);
         }

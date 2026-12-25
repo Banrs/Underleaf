@@ -698,9 +698,7 @@ mod tests {
         actor.edited(doc, version, &edit);
         assert_eq!(actor.docs["main.tex"].conflict, Some(DiskConflict::Gone));
         actor.resolve("main.tex", Resolution::Save).unwrap();
-        assert_eq!(
-            fs::read_to_string(path).unwrap(),
-            format!("mine {original}")
-        );
+        let saved = fs::read_to_string(path).unwrap();
+        assert_eq!(saved, format!("mine {original}"));
     }
 }

@@ -787,17 +787,15 @@ mod tests {
             .map(|f| (f.path.as_str(), f.from.as_deref(), f.staged, f.unstaged))
             .collect();
         use GitChange::*;
-        assert_eq!(
-            files,
-            [
-                ("a b.tex", None, None, Some(Modified)),
-                ("new.tex", None, Some(Added), None),
-                ("gone.tex", None, Some(Modified), Some(Deleted)),
-                ("to.tex", Some("from.tex"), Some(Renamed), None),
-                ("both.tex", None, None, Some(Conflicted)),
-                ("fig/plot.png", None, None, Some(Untracked)),
-            ]
-        );
+        let expected = [
+            ("a b.tex", None, None, Some(Modified)),
+            ("new.tex", None, Some(Added), None),
+            ("gone.tex", None, Some(Modified), Some(Deleted)),
+            ("to.tex", Some("from.tex"), Some(Renamed), None),
+            ("both.tex", None, None, Some(Conflicted)),
+            ("fig/plot.png", None, None, Some(Untracked)),
+        ];
+        assert_eq!(files, expected);
         let detached = parse("# branch.oid 1a2b\0# branch.head (detached)\0", "");
         assert_eq!(detached.branch, None);
     }
@@ -848,17 +846,9 @@ mod tests {
             "protocol.allow",
             "protocol.ext.allow",
         ] {
-            assert_eq!(
-                refused("local", key),
-                Some("git_changes_connection"),
-                "{key}"
-            );
-            assert_eq!(
-                refused("worktree", key),
-                Some("git_changes_connection"),
-                "{key}"
-            );
-            assert_eq!(refused("global", key), None, "{key}");
+            let refusal = Some("git_changes_connection");
+            let scopes = ["local", "worktree", "global"].map(|scope| refused(scope, key));
+            assert_eq!(scopes, [refusal, refusal, None], "{key}");
         }
         for key in [
             "http.postbuffer",
@@ -886,10 +876,8 @@ mod tests {
     fn credentials_are_taken_out_of_a_remotes_url_and_a_name_out_of_a_clones() {
         let url = "https://name:token@git.overleaf.com/6512";
         assert_eq!(without_credentials(url), "https://git.overleaf.com/6512");
-        assert_eq!(
-            without_credentials("HTTPS://u:p@host/a@b"),
-            "HTTPS://host/a@b"
-        );
+        let url = "HTTPS://u:p@host/a@b";
+        assert_eq!(without_credentials(url), "HTTPS://host/a@b");
         let ssh = "git@github.com:someone/paper.git";
         assert_eq!(without_credentials(ssh), ssh);
         assert_eq!(named(ssh), "paper");

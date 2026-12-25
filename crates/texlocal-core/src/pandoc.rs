@@ -122,9 +122,8 @@ fn place(unpacked: &Path, target: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
+    use crate::testing::{program, write};
 
     #[test]
     fn the_download_for_each_system_and_processor_is_chosen_by_name_and_only_with_its_digest() {
@@ -180,10 +179,8 @@ mod tests {
     }
 
     fn fake(dir: &Path, version: &str) {
-        std::fs::create_dir_all(dir).unwrap();
         let script = format!("#!/bin/sh\necho pandoc {version}\n");
-        std::fs::write(dir.join("pandoc"), script).unwrap();
-        std::fs::set_permissions(dir.join("pandoc"), PermissionsExt::from_mode(0o755)).unwrap();
+        program(&dir.join("pandoc"), &script);
     }
 
     #[tokio::test]
@@ -204,10 +201,8 @@ mod tests {
     async fn pandoc_is_downloaded_into_texlocals_own_folder() {
         let (_dir, service) = service();
         let installed = install(&service).await;
-        if installed
-            .as_ref()
-            .is_err_and(|refused| refused.message.id == "github_turned_away")
-        {
+        let turned_away = |refused: &CoreError| refused.message.id == "github_turned_away";
+        if installed.as_ref().is_err_and(turned_away) {
             eprintln!("GitHub's API turned this network away, so this test checks nothing.");
             return;
         }
@@ -221,16 +216,13 @@ mod tests {
         fake(&dir.path().join("made/pandoc-3.8.3/bin"), "3.8.3");
         let archive = dir.path().join("pandoc.tar.gz");
         let tarred = std::process::Command::new("tar")
-            .arg("-czf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(dir.path().join("made"))
-            .arg("pandoc-3.8.3")
+            .current_dir(dir.path().join("made"))
+            .args(["-czf", "../pandoc.tar.gz", "pandoc-3.8.3"])
             .status();
         assert!(tarred.unwrap().success());
         let target = dir.path().join("state/pandoc");
-        std::fs::create_dir_all(target.join("bin")).unwrap();
-        std::fs::write(target.join("bin/pandoc"), "old").unwrap();
+        write(&target, &[("bin/pandoc", "old")]);
+        let there = || std::fs::read_to_string(target.join("bin/pandoc")).unwrap();
 
         let tools = Tools {
             path: "/usr/bin:/bin".into(),
@@ -242,12 +234,8 @@ mod tests {
             .unwrap();
         let empty = tempfile::tempdir().unwrap();
         assert!(place(empty.path(), &target).is_err());
-        assert_eq!(
-            std::fs::read_to_string(target.join("bin/pandoc")).unwrap(),
-            "old"
-        );
+        assert_eq!(there(), "old");
         place(temp.path(), &target).unwrap();
-        let installed = std::fs::read_to_string(target.join("bin/pandoc")).unwrap();
-        assert!(installed.contains("3.8.3"));
+        assert!(there().contains("3.8.3"));
     }
 }

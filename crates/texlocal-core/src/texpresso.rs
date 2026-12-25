@@ -531,10 +531,8 @@ mod tests {
     }
 
     fn typesets(events: &[LiveEvent]) -> usize {
-        events
-            .iter()
-            .filter(|e| matches!(e, LiveEvent::Done(_)))
-            .count()
+        let done = events.iter().filter(|e| matches!(e, LiveEvent::Done(_)));
+        done.count()
     }
 
     async fn typed(run: &dyn LiveRun, at: usize, keys: &str) {
@@ -668,8 +666,6 @@ mod tests {
     #[ignore = "needs TeX and TeXpresso"]
     async fn typing_typesets_the_view_then_the_rest_once_it_settles() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("p");
-        fs::create_dir(&root).unwrap();
         let para = "A sentence that fills a line of the page. ".repeat(60);
         let section = |n: usize| {
             let next = n % 8 + 1;
@@ -681,14 +677,7 @@ mod tests {
         let text = format!(
             "\\documentclass{{article}}\n\\begin{{document}}\n\\tableofcontents\n{sections}\\end{{document}}\n"
         );
-        fs::write(root.join("main.tex"), &text).unwrap();
-        let project = Project {
-            build: root.join("build"),
-            root,
-            settings: dir.path().join("settings.json"),
-            ui: dir.path().join("ui.json"),
-            history: dir.path().join("history"),
-        };
+        let project = crate::testing::project(&dir.path().join("p"), &[("main.tex", &text)]);
         let (tx, events) = channel();
         let sink: Sink = Box::new(move |event| drop(tx.send(event)));
         let manager = Manager::new(Arc::default(), dir.path().join("cache"));
@@ -713,14 +702,10 @@ mod tests {
                 _ => None,
             });
         let pages: Vec<u32> = pages.collect();
-        assert!(
-            !pages.is_empty() && pages.iter().all(|&page| page == 0),
-            "{pages:?}"
-        );
-        assert!(
-            (1..=3).contains(&typesets(&settling)),
-            "the rest once, then at most two passes"
-        );
+        assert!(!pages.is_empty(), "the page in view");
+        assert!(pages.iter().all(|&page| page == 0), "{pages:?}");
+        let rest = typesets(&settling);
+        assert!((1..=3).contains(&rest), "once, then at most two passes");
 
         let last = text.rfind("A sentence").unwrap();
         run.caret("main.tex", last);
@@ -729,10 +714,7 @@ mod tests {
 
         typed(&*run, text.find("{Part 1}").unwrap() + 5, "xy").await;
         let retitled = typesets(&heard(&events, Duration::from_secs(6)));
-        assert!(
-            (2..=3).contains(&retitled),
-            "the run and at most two passes"
-        );
+        assert!((2..=3).contains(&retitled), "the run and at most two");
         run.stop();
     }
 }

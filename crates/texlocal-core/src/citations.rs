@@ -221,9 +221,7 @@ mod tests {
     #[test]
     fn a_sources_host_is_named_without_its_scheme_or_path() {
         assert_eq!(super::host("https://doi.org/10.1000/a"), "doi.org");
-        assert_eq!(
-            super::host("https://arxiv.org/bibtex/1706.03762"),
-            "arxiv.org"
-        );
+        let arxiv = "https://arxiv.org/bibtex/1706.03762";
+        assert_eq!(super::host(arxiv), "arxiv.org");
     }
 }

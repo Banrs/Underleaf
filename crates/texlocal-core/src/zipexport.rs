@@ -282,22 +282,14 @@ fn options(modified: io::Result<SystemTime>) -> SimpleFileOptions {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::testing;
 
     fn project(folder: &Path) -> Project {
         let root = folder.canonicalize().unwrap().join("paper");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("main.tex"), "\\input{part}\n").unwrap();
-        Project {
-            settings: root.join(SETTINGS_FILE),
-            ui: root.join("ui.json"),
-            build: root.join(crate::BUILD_DIR),
-            history: root.join(crate::HISTORY_DIR),
-            root,
-        }
+        testing::project(&root, &[("main.tex", "\\input{part}\n")])
     }
 
     #[test]
@@ -312,14 +304,7 @@ mod tests {
         assert!(export_submission(&project, &zip, true, true).is_err());
         assert_eq!(fs::read(&zip).unwrap(), b"old");
         export_zip(&project, &zip, false, true).unwrap();
-        let mut archive = zip::ZipArchive::new(File::open(zip).unwrap()).unwrap();
-        let mut raw = Vec::new();
-        archive
-            .by_name("part.tex")
-            .unwrap()
-            .read_to_end(&mut raw)
-            .unwrap();
-        assert_eq!(raw, source);
+        assert_eq!(testing::read_zip(&zip)["part.tex"], source);
     }
 
     #[test]
@@ -342,16 +327,12 @@ mod tests {
         assert!(export_zip(&project, &zip, true, true).is_err());
         fs::remove_file(unused).unwrap();
 
-        fs::write(
-            project.root.join("source.tex"),
-            "\u{feff}% TODO: private\nok",
-        )
-        .unwrap();
+        let source = ("source.tex", "\u{feff}% TODO: private\nok");
+        testing::write(&project.root, &[source]);
         symlink("source.tex", link).unwrap();
         export_submission(&project, &zip, false, true).unwrap();
         export_zip(&project, &zip, true, true).unwrap();
-        let mut archive = zip::ZipArchive::new(File::open(zip).unwrap()).unwrap();
-        let text = io::read_to_string(archive.by_name("part.tex").unwrap()).unwrap();
-        assert_eq!(text, "\u{feff}ok");
+        let part = &testing::read_zip(&zip)["part.tex"];
+        assert_eq!(part, "\u{feff}ok".as_bytes());
     }
 }

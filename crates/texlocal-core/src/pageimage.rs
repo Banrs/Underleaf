@@ -139,42 +139,24 @@ mod tests {
         let letter = (612.0, 792.0);
         let whole = fit(letter, None, None).unwrap();
         assert_eq!((whole.width, whole.height), (1200, 1553));
-        let corner = Region {
-            x: -10.0,
-            y: 700.0,
-            width: 110.0,
-            height: 200.0,
+        let region = |x, y, width, height| Region {
+            x,
+            y,
+            width,
+            height,
         };
+        let corner = region(-10.0, 700.0, 110.0, 200.0);
         let cut = fit(letter, Some(corner), Some(2.0)).unwrap();
-        let expected = Region {
-            x: 0.0,
-            y: 700.0,
-            width: 100.0,
-            height: 92.0,
-        };
+        let expected = region(0.0, 700.0, 100.0, 92.0);
         assert_eq!((cut.region, cut.width, cut.height), (expected, 200, 184));
         let huge = fit(letter, None, Some(100.0)).unwrap();
         assert_eq!(huge.height, 2000);
         assert!(huge.width < 2000);
-        let small = Region {
-            x: 10.0,
-            y: 10.0,
-            width: 5.0,
-            height: 5.0,
-        };
+        let small = region(10.0, 10.0, 5.0, 5.0);
         assert_eq!(fit(letter, Some(small), Some(100.0)).unwrap().width, 40);
         let away = Region { x: 700.0, ..small };
         assert!(fit(letter, Some(away), None).is_err());
-        assert!(
-            fit(
-                letter,
-                Some(Region {
-                    width: f64::NAN,
-                    ..small
-                }),
-                None
-            )
-            .is_err()
-        );
+        let width = f64::NAN;
+        assert!(fit(letter, Some(Region { width, ..small }), None).is_err());
     }
 }

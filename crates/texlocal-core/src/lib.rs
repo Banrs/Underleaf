@@ -24,6 +24,8 @@ mod settings;
 mod stamp;
 mod synctex;
 mod sys;
+#[cfg(test)]
+mod testing;
 mod tex;
 mod texpresso;
 mod tinytex;

@@ -293,15 +293,10 @@ mod tests {
         let same = answer(json!({ "tag_name": "0.2.0", "name": null, "body": null })).unwrap();
         assert!(!same.newer);
         let latest = same.latest.unwrap();
-        assert_eq!(
-            (latest.version.as_str(), latest.name.as_str()),
-            ("0.2.0", "0.2.0")
-        );
+        assert_eq!((&*latest.version, &*latest.name), ("0.2.0", "0.2.0"));
         assert_eq!(latest.notes, "");
-        assert_eq!(
-            latest.page,
-            "https://github.com/Banrs/Underleaf/releases/tag/0.2.0"
-        );
+        let page = "https://github.com/Banrs/Underleaf/releases/tag/0.2.0";
+        assert_eq!(latest.page, page);
         assert!(!answer(json!({ "tag_name": "v0.1.9" })).unwrap().newer);
     }
 
@@ -318,11 +313,8 @@ mod tests {
             json!({ "tag_name": "v9.0.0-beta.1" }),
             json!({ "tag_name": "nightly" }),
         ] {
-            assert_eq!(
-                answer(release.clone()).as_ref(),
-                Some(&nothing),
-                "{release}"
-            );
+            let said = release.to_string();
+            assert_eq!(answer(release).as_ref(), Some(&nothing), "{said}");
         }
         for unread in ["", "<html>", "[]", r#"{"message": "Not Found"}"#] {
             assert_eq!(read(unread.as_bytes(), "0.2.0"), None, "{unread}");
