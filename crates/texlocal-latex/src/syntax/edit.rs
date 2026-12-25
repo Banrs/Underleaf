@@ -189,11 +189,7 @@ impl SourceDocument {
             }
             None => (format!("{code}{comment}"), (caret - start) as usize),
         };
-        Insertion {
-            edit: edit(start, length, new),
-            caret: start + cursor as u32,
-            fields: vec![],
-        }
+        Insertion::plain(edit(start, length, new), start as usize + cursor)
     }
 
     pub(crate) fn insert_block(&self, id: &str, selection: TextRange) -> Option<Insertion> {
@@ -230,12 +226,8 @@ impl SourceDocument {
         } else {
             format!("${command}$")
         };
-        let caret = selection.start + utf16::len(&text) as u32;
-        Insertion {
-            edit: edit(selection.start, selection.length, text),
-            caret,
-            fields: vec![],
-        }
+        let caret = at + utf16::len(&text);
+        Insertion::plain(edit(selection.start, selection.length, text), caret)
     }
 
     /// Cites `key` at the selection. Inside a citation's braces that is the key alone, with the commas that keep it
@@ -256,12 +248,8 @@ impl SourceDocument {
         let in_key = |c: char| !c.is_whitespace() && !",{}".contains(c);
         let Some(keys) = open.and_then(|_| paragraph.rsplit_once('{')) else {
             let cite = format!("\\cite{{{key}}}");
-            let caret = (start + utf16::len(&cite)) as u32;
-            return Insertion {
-                edit: splice(start, end - start, cite),
-                caret,
-                fields: vec![],
-            };
+            let caret = start + utf16::len(&cite);
+            return Insertion::plain(splice(start, end - start, cite), caret);
         };
         let inside = before.chars().next_back().is_some_and(in_key);
         let rest = &after[..after.find(|c| !inside || !in_key(c)).unwrap_or(after.len())];
@@ -279,11 +267,8 @@ impl SourceDocument {
         } else {
             (start, end - start)
         };
-        Insertion {
-            caret: (at + utf16::len(&cite)) as u32,
-            edit: splice(at, length, cite),
-            fields: vec![],
-        }
+        let caret = at + utf16::len(&cite);
+        Insertion::plain(splice(at, length, cite), caret)
     }
 
     pub(crate) fn move_lines(&self, selections: &[TextRange], up: bool) -> Option<Change> {

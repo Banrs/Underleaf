@@ -32,7 +32,8 @@ fn kind(name: &str) -> Kind {
 
 #[derive(Default)]
 struct Found {
-    environments: Vec<(Kind, usize, usize)>,
+    // An environment's name, empty for a verbatim one, and where its `\begin` and `\end` are.
+    environments: Vec<(String, usize, usize)>,
     comments: Vec<usize>,
 }
 
@@ -40,12 +41,12 @@ impl Visit for Found {
     fn closed(&mut self, group: &Group, close: Range<usize>) {
         if let Some(name) = group.environment() {
             self.environments
-                .push((kind(name), group.open, close.start));
+                .push((name.to_owned(), group.open, close.start));
         }
     }
 
     fn literal(&mut self, open: usize, close: Range<usize>) {
-        self.environments.push((Kind::Other, open, close.start));
+        self.environments.push((String::new(), open, close.start));
     }
 
     fn comment(&mut self, from: usize, _: usize) {
@@ -64,20 +65,11 @@ pub(super) const LISTS: [&str; 3] = ["itemize", "enumerate", "description"];
 /// The lines that typeset what a `\label` on `line` names: its innermost environment, an item in a list, or a heading
 /// or paragraph on its own line, with the line before when the label starts its line.
 pub fn labelled_lines(text: &str, line: u32) -> RangeInclusive<u32> {
-    #[derive(Default)]
-    struct Spans(Vec<(String, usize, usize)>);
-    impl Visit for Spans {
-        fn closed(&mut self, group: &Group, close: Range<usize>) {
-            if let Some(name) = group.environment() {
-                self.0.push((name.to_owned(), group.open, close.start));
-            }
-        }
-    }
     let text = Text::new(text);
-    let mut spans = Spans::default();
-    Scanner::whole(&text.units, &mut spans);
+    let mut found = Found::default();
+    Scanner::whole(&text.units, &mut found);
     let line_of = |at: usize| text.line_index(at as u32) as u32 + 1;
-    let innermost = (spans.0.iter())
+    let innermost = (found.environments.iter())
         .map(|(name, open, close)| {
             (
                 name.trim_end_matches('*'),
@@ -159,7 +151,7 @@ fn lines_at(text: &Text, mut found: Found, scanner: &Scanner, line: u32) -> Sync
     let unclosed = scanner
         .groups()
         .filter_map(|group| group.environment().map(|name| (group, name)));
-    let unclosed = unclosed.map(|(group, name)| (kind(name), group.open, units.len()));
+    let unclosed = unclosed.map(|(group, name)| (name.to_owned(), group.open, units.len()));
     found.environments.extend(unclosed);
     let Some(index) = (line as usize)
         .checked_sub(1)
@@ -169,7 +161,7 @@ fn lines_at(text: &Text, mut found: Found, scanner: &Scanner, line: u32) -> Sync
     };
     let line_of = |at: usize| text.line_index(at as u32) as u32 + 1;
     let spans = found.environments.iter();
-    let spans = spans.map(|&(kind, open, close)| (kind, line_of(open)..=line_of(close)));
+    let spans = spans.map(|(name, open, close)| (kind(name), line_of(*open)..=line_of(*close)));
     let document = spans.clone().find(|(kind, _)| *kind == Kind::Document);
     let body = document.map_or(1..=text.lines.len() as u32, |(_, lines)| {
         lines.start() + 1..=lines.end().saturating_sub(1)

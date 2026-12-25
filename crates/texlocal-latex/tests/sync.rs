@@ -283,6 +283,8 @@ fn a_label_names_its_innermost_environment_its_item_or_its_heading() {
     assert_eq!(labelled_lines(text, 17), 17..=17);
     assert_eq!(labelled_lines(text, 19), 19..=19);
     assert_eq!(labelled_lines("\\label{x}", 1), 1..=1);
+    let listing = "\\begin{lstlisting}[label=l]\nx\n\\end{lstlisting}";
+    assert_eq!(labelled_lines(listing, 1), 1..=3);
 }
 
 #[test]

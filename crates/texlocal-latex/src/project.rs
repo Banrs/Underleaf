@@ -205,8 +205,8 @@ fn read<'a>(facts: &'a Facts, names: &'a [Named]) -> impl Iterator<Item = &'a Na
         .filter(|n| facts.end.is_none_or(|end| n.place < end))
 }
 
+#[derive(Default)]
 struct Walk<'a> {
-    scan: &'a Scan,
     files: Vec<(&'a str, &'a Facts)>,
     labels: Vec<(&'a str, &'a Named)>,
     slips: Vec<(&'a str, &'a Slip)>,
@@ -229,22 +229,12 @@ impl<'a> Walk<'a> {
     }
 
     fn from(scan: &'a Scan, file: &str) -> Self {
-        let mut walk = Self {
-            scan,
-            files: Vec::new(),
-            labels: Vec::new(),
-            slips: Vec::new(),
-            missing: Vec::new(),
-            unread: false,
-            outline: Vec::new(),
-            words: 0,
-        };
-        walk.read(file, &[], 0);
+        let mut walk = Self::default();
+        walk.read(scan, file, &[], 0);
         walk
     }
 
-    fn read(&mut self, file: &str, within: &[String], depth: usize) {
-        let scan = self.scan;
+    fn read(&mut self, scan: &'a Scan, file: &str, within: &[String], depth: usize) {
         if depth == INPUT_DEPTH {
             return;
         }
@@ -277,7 +267,7 @@ impl<'a> Walk<'a> {
                 .extend(headings[at..input.before].iter().map(placed));
             at = input.before;
             match input.resolve(within, |rel| scan.symbols.spelt(rel)) {
-                Some((input, within)) => self.read(&input, &within, depth + 1),
+                Some((input, within)) => self.read(scan, &input, &within, depth + 1),
                 None => self.missing.push((file, input)),
             }
         }
@@ -328,14 +318,14 @@ fn warning(file: &str, line: u32, message: Message) -> LogItem {
 }
 
 /// Whether the project has every `.bib` a bibliography command names, and those it has, as it spells them, each once.
-fn named_bibliographies(walk: &Walk) -> (bool, Vec<String>) {
+fn named_bibliographies(scan: &Scan, walk: &Walk) -> (bool, Vec<String>) {
     let (mut all, mut bibs) = (true, Vec::new());
     for name in walk
         .files
         .iter()
         .flat_map(|(_, facts)| &facts.bibliographies)
     {
-        match walk.scan.symbols.spelt(name) {
+        match scan.symbols.spelt(name) {
             Some(bib) if !bibs.contains(&bib) => bibs.push(bib),
             None => all = false,
             _ => {}
@@ -346,7 +336,7 @@ fn named_bibliographies(walk: &Walk) -> (bool, Vec<String>) {
 
 /// The project's `.bib` files that the main file's bibliography commands name, each once.
 pub fn bibliographies(scan: &Scan, main: &str) -> Vec<String> {
-    named_bibliographies(&Walk::from(scan, main)).1
+    named_bibliographies(scan, &Walk::from(scan, main)).1
 }
 
 pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
@@ -385,7 +375,7 @@ pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
         ));
     }
 
-    let (every_bib_found, bibs) = named_bibliographies(&walk);
+    let (every_bib_found, bibs) = named_bibliographies(scan, &walk);
     let entries = bibs.iter().filter_map(|bib| scan.facts.get_key_value(bib));
     let entries: Vec<(&str, &Named)> = entries
         .flat_map(|(bib, facts)| {

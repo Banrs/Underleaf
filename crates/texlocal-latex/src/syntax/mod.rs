@@ -93,6 +93,16 @@ pub(crate) struct Insertion {
     pub(crate) fields: Vec<SnippetField>,
 }
 
+impl Insertion {
+    fn plain(edit: TextEdit, caret: usize) -> Self {
+        Self {
+            edit,
+            caret: caret as u32,
+            fields: vec![],
+        }
+    }
+}
+
 const NEWLINE: u16 = b'\n' as u16;
 const CARRIAGE_RETURN: u16 = b'\r' as u16;
 
