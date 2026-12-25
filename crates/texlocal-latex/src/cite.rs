@@ -631,34 +631,28 @@ fn fold(c: char) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lookup::Catalog;
+
+    /// A fetched entry as it is laid out when no key is taken.
+    fn tidied(source: &str) -> Tidied {
+        tidy(source, false, |_| false).unwrap()
+    }
 
     #[test]
     fn a_doi_or_arxiv_identifier_is_found_bare_or_in_a_link() {
-        let doi = |text| citation_source(text).map(|found| (found.id, found.url));
-        let arxiv = |text: &str| citation_source(text).map(|found| found.url);
+        let gw = "10.1103/PhysRevLett.116.061102";
+        let found = citation_source(&format!("https://doi.org/{gw}.")).unwrap();
+        assert_eq!(found.id, gw);
+        assert_eq!(found.url, format!("https://doi.org/{gw}"));
         assert_eq!(
-            doi("https://doi.org/10.1103/PhysRevLett.116.061102."),
-            Some((
-                "10.1103/PhysRevLett.116.061102".into(),
-                "https://doi.org/10.1103/PhysRevLett.116.061102".into()
-            ))
-        );
-        assert_eq!(doi("doi:10.1000/a<b>c").unwrap().0, "10.1000/a");
-        assert_eq!(
-            doi("10.1002/(SICI)1097-4636").unwrap().1,
-            "https://doi.org/10.1002/%28SICI%291097-4636"
-        );
-        let url = "https://doi.org/10.1000/a%28b%29";
-        assert_eq!(doi(url).unwrap().1, url);
-        assert_eq!(
-            doi("10.1000/a%28b%29").unwrap().1,
-            "https://doi.org/10.1000/a%2528b%2529"
+            citation_source("doi:10.1000/a<b>c").unwrap().id,
+            "10.1000/a"
         );
         for (text, path) in [
-            (
-                "https://doi.org/10.1103/PhysRevLett.116.061102?nols=y",
-                "10.1103/PhysRevLett.116.061102",
-            ),
+            ("10.1002/(SICI)1097-4636", "10.1002/%28SICI%291097-4636"),
+            ("https://doi.org/10.1000/a%28b%29", "10.1000/a%28b%29"),
+            ("10.1000/a%28b%29", "10.1000/a%2528b%2529"),
+            (&format!("https://doi.org/{gw}?nols=y"), gw),
             ("https://doi.org/10.1000/a#section", "10.1000/a"),
             ("https://doi.org/10.1038%2F171737a0", "10.1038/171737a0"),
             (
@@ -669,30 +663,21 @@ mod tests {
             ("https://example.org see 10.1000/a%20", "10.1000/a%2520"),
         ] {
             let url = format!("https://doi.org/{path}");
-            assert_eq!(doi(text).unwrap().1, url, "{text}");
+            assert_eq!(citation_source(text).unwrap().url, url, "{text}");
         }
-        for id in [
-            "1706.03762",
-            "arXiv:1706.03762v5",
-            "https://arxiv.org/abs/1706.03762",
-            "https://arxiv.org/pdf/1706.03762v2.pdf",
-            "https://arxiv.org/html/1706.03762v7",
-            "arxiv.org/abs/1706.03762",
+        for (text, id) in [
+            ("1706.03762", "1706.03762"),
+            ("arXiv:1706.03762v5", "1706.03762"),
+            ("https://arxiv.org/abs/1706.03762", "1706.03762"),
+            ("https://arxiv.org/pdf/1706.03762v2.pdf", "1706.03762"),
+            ("https://arxiv.org/html/1706.03762v7", "1706.03762"),
+            ("arxiv.org/abs/1706.03762", "1706.03762"),
+            ("hep-th/9901001", "hep-th/9901001"),
+            ("math.GT/0309136", "math.GT/0309136"),
         ] {
-            assert_eq!(
-                arxiv(id).as_deref(),
-                Some("https://arxiv.org/bibtex/1706.03762"),
-                "{id}"
-            );
+            let url = format!("https://arxiv.org/bibtex/{id}");
+            assert_eq!(citation_source(text).unwrap().url, url, "{text}");
         }
-        assert_eq!(
-            arxiv("hep-th/9901001").as_deref(),
-            Some("https://arxiv.org/bibtex/hep-th/9901001")
-        );
-        assert_eq!(
-            arxiv("math.GT/0309136").as_deref(),
-            Some("https://arxiv.org/bibtex/math.GT/0309136")
-        );
         for nothing in ["", "hello", "1706", "see 1706.03762 here"] {
             assert_eq!(citation_source(nothing), None, "{nothing}");
         }
@@ -704,64 +689,48 @@ mod tests {
 
     #[test]
     fn a_fetched_entry_is_keyed_and_laid_out_one_field_a_line() {
-        let tidied = tidy(CROSSREF, false, |_| false).unwrap();
+        let tidied = tidied(CROSSREF);
         assert_eq!(tidied.key, "abbott2016observation");
-        assert_eq!(
-            tidied.doi.as_deref(),
-            Some("10.1103/physrevlett.116.061102")
-        );
-        assert_eq!(
-            tidied.entry,
-            "@article{abbott2016observation,\n  author = {Abbott, B. P. and Abbott, R.},\n  \
+        let doi = tidied.doi.as_deref();
+        assert_eq!(doi, Some("10.1103/physrevlett.116.061102"));
+        let entry = "@article{abbott2016observation,\n  author = {Abbott, B. P. and Abbott, R.},\n  \
              title = {Observation of {Gravitational} Waves},\n  journal = {Physical Review Letters},\n  \
              volume = {116},\n  number = {6},\n  pages = {061102},\n  year = {2016},\n  month = feb,\n  \
-             DOI = {10.1103/physrevlett.116.061102}\n}\n"
-        );
+             DOI = {10.1103/physrevlett.116.061102}\n}\n";
+        assert_eq!(tidied.entry, entry);
         let taken = ["abbott2016observation", "abbott2016observationa"];
-        assert_eq!(
-            tidy(CROSSREF, false, |key| taken.contains(&key))
-                .unwrap()
-                .key,
-            "abbott2016observationb"
-        );
+        let next = tidy(CROSSREF, false, |key| taken.contains(&key)).unwrap();
+        assert_eq!(next.key, "abbott2016observationb");
     }
 
     #[test]
     fn an_entrys_card_has_its_authors_title_year_and_where_biblatex_says_it_was_published() {
         let bib = "@article{k, author={Lovelace, Ada and {Royal Society}}, title={On {Notes}}, date={1843-10},\n\
                    journaltitle={Taylor's Memoirs}, publisher={Taylor}}";
-        assert_eq!(
-            crate::bib::entry(bib, "k").as_deref(),
-            Some("Ada Lovelace, Royal Society\nOn Notes\n1843\nTaylor's Memoirs")
-        );
+        let card = "Ada Lovelace, Royal Society\nOn Notes\n1843\nTaylor's Memoirs";
+        assert_eq!(bib::entry(bib, "k").as_deref(), Some(card));
     }
 
     #[test]
     fn a_parenthesized_entry_loses_only_its_closing_parenthesis() {
-        let tidied = tidy("@misc(k,title={X})", false, |_| false).unwrap();
+        let tidied = tidied("@misc(k,title={X})");
         assert_eq!(tidied.entry, "@misc{x,\n  title = {X}\n}\n");
-        assert_eq!(crate::bib::entry(&tidied.entry, "x").as_deref(), Some("X"));
+        assert_eq!(bib::entry(&tidied.entry, "x").as_deref(), Some("X"));
     }
 
     #[test]
     fn a_key_drops_accents_and_skips_a_titles_small_first_words() {
         let arxiv = "@misc{x2023, title={The {\\\"O}rsted Effect}, author={Ashish {\\\"O}rsted and Noam Shazeer}, \
                      year={2023}, eprint={1706.03762}, archivePrefix={arXiv}}";
-        let tidied = tidy(arxiv, false, |_| false).unwrap();
-        assert_eq!(tidied.key, "orsted2023orsted");
-        assert_eq!(tidied.eprint.as_deref(), Some("1706.03762"));
+        let fetched = tidied(arxiv);
+        assert_eq!(fetched.key, "orsted2023orsted");
+        assert_eq!(fetched.eprint.as_deref(), Some("1706.03762"));
         let unicode = "@book{k, author={Gödel, Kurt}, title={On Formally Undecidable Propositions}, year={1931}}";
-        assert_eq!(
-            tidy(unicode, false, |_| false).unwrap().key,
-            "godel1931formally"
-        );
+        assert_eq!(tidied(unicode).key, "godel1931formally");
         let wrapped = "@book{k, author={Donald Knuth\nand Leslie Lamport}, title={Literate Programming}, year={1984}}";
-        assert_eq!(
-            tidy(wrapped, false, |_| false).unwrap().key,
-            "knuth1984literate"
-        );
+        assert_eq!(tidied(wrapped).key, "knuth1984literate");
         let bare = "@misc{Some_Key:1, howpublished={x}}";
-        assert_eq!(tidy(bare, false, |_| false).unwrap().key, "Some_Key:1");
+        assert_eq!(tidied(bare).key, "Some_Key:1");
         assert_eq!(tidy(arxiv, true, |_| false).unwrap().key, "x2023");
         assert_eq!(tidy("no entry", false, |_| false), None);
     }
@@ -779,8 +748,7 @@ mod tests {
         ] {
             let entry =
                 format!("@book{{k, author={{{author}}}, title={{Notes}}, year={{{year}}}}}");
-            let tidied = tidy(&entry, false, |_| false).unwrap();
-            assert_eq!(tidied.key, key, "{author}");
+            assert_eq!(tidied(&entry).key, key, "{author}");
         }
     }
 
@@ -788,29 +756,19 @@ mod tests {
     fn an_entry_already_cited_is_found_by_doi_or_arxiv_identifier() {
         let bib = "@article{mine, doi = {10.1103/PhysRevLett.116.061102}}\n@misc{other, eprint = {1706.03762v2}}\n\
                    @misc{old, eprint = {solv-int/9901001}}";
-        assert_eq!(
-            find_entry(bib, Some("10.1103/physrevlett.116.061102"), None).as_deref(),
-            Some("mine")
-        );
-        assert_eq!(
-            find_entry(bib, None, Some("1706.03762")).as_deref(),
-            Some("other")
-        );
-        assert_eq!(
-            find_entry(bib, None, Some("solv-int/9901001v1")).as_deref(),
-            Some("old")
-        );
-        assert_eq!(find_entry(bib, Some("10.1/x"), Some("1111.11111")), None);
-        assert_eq!(
-            find_entry(bib, None, Some("arXiv:1706.03762v4")).as_deref(),
-            Some("other")
-        );
-        assert_eq!(find_entry("@misc{k, eprint={}}", None, Some("")), None);
         let linked = "@misc{gw, url = {https://doi.org/10.1103/PhysRevLett.116.061102}}";
-        assert_eq!(
-            find_entry(linked, Some("10.1103/physrevlett.116.061102"), None).as_deref(),
-            Some("gw")
-        );
+        let gw = Some("10.1103/physrevlett.116.061102");
+        for (bib, doi, eprint, key) in [
+            (bib, gw, None, Some("mine")),
+            (bib, None, Some("1706.03762"), Some("other")),
+            (bib, None, Some("solv-int/9901001v1"), Some("old")),
+            (bib, Some("10.1/x"), Some("1111.11111"), None),
+            (bib, None, Some("arXiv:1706.03762v4"), Some("other")),
+            ("@misc{k, eprint={}}", None, Some(""), None),
+            (linked, gw, None, Some("gw")),
+        ] {
+            assert_eq!(find_entry(bib, doi, eprint).as_deref(), key);
+        }
     }
 
     #[test]
@@ -819,28 +777,22 @@ mod tests {
                    @misc{empty, doi = {}, url = {https://dx.doi.org/10.1000/z?download=1}}\n";
         let found = |doi| find_entry(bib, Some(doi), None);
         assert_eq!(found("10.1000/x").as_deref(), Some("linked"));
-        assert_eq!(
-            found("https://doi.org/10.1000/Y").as_deref(),
-            Some("marked")
-        );
+        let marked = found("https://doi.org/10.1000/Y");
+        assert_eq!(marked.as_deref(), Some("marked"));
         assert_eq!(found("10.1000/z").as_deref(), Some("empty"));
         // As Mendeley escapes one, and as a link does.
         let escaped = r"@misc{escaped, doi = {10.1000/(a){\_}b\_c}}";
         for doi in ["10.1000/(a)_b_c", "https://doi.org/10.1000%2F%28a%29_b_c"] {
             let id = citation_source(doi).unwrap().id;
-            assert_eq!(
-                find_entry(escaped, Some(&id), None).as_deref(),
-                Some("escaped"),
-                "{doi}"
-            );
+            let key = find_entry(escaped, Some(&id), None);
+            assert_eq!(key.as_deref(), Some("escaped"), "{doi}");
         }
         assert_eq!(found(""), None);
         let library = "@misc{a, doi = {10.1000/x}}\n@misc{b, doi = {}, title = {B}}\n@misc{c, doi = { }, title = {C}}\n";
         let kept = super::library(library, true, &[bib], |_| false).unwrap();
         assert_eq!(kept.added, ["b", "c"]);
         let fetched = "@misc{k, DOI = {https://doi.org/10.1000/X}, title = {Fetched}}";
-        let tidied = tidy(fetched, false, |_| false).unwrap();
-        assert_eq!(tidied.doi.as_deref(), Some("10.1000/X"));
+        assert_eq!(tidied(fetched).doi.as_deref(), Some("10.1000/X"));
     }
 
     #[test]
@@ -853,10 +805,8 @@ mod tests {
         assert_eq!(found(texbook).as_deref(), Some("knuth1984texbook"));
         let site = "@misc{item, note = {Seen 2020}, howpublished = {\\url{https://example.org}}}";
         assert_eq!(found(site).as_deref(), Some("site"));
-        assert_eq!(
-            found("@book{item, title = {The TeXbook}, year = 1986}"),
-            None
-        );
+        let later = "@book{item, title = {The TeXbook}, year = 1986}";
+        assert_eq!(found(later), None);
         assert_eq!(found("@misc{item, note = {Seen 2021}}"), None);
         assert_eq!(found("no entry"), None);
     }
@@ -871,7 +821,7 @@ mod tests {
             authors: Vec::new(),
             year,
             venue: None,
-            source: crate::lookup::Catalog::Crossref,
+            source: Catalog::Crossref,
         };
         let gw = found("10.1103/PHYSREVLETT.116.061102", "Another title", None);
         assert_eq!(entry_for(bib, &gw).as_deref(), Some("gw"));
@@ -900,20 +850,14 @@ mod tests {
     fn a_pdf_gives_its_own_identifier_from_its_first_pages_or_its_file_name() {
         let id = |text: &str, file: &str| pdf_reference(text, None, file).id;
         assert_eq!(id(PREPRINT, "paper.pdf").as_deref(), Some("1706.03762"));
-        assert_eq!(
-            id(LETTER, "paper.pdf").as_deref(),
-            Some("10.1103/PhysRevLett.116.061102")
-        );
+        let letter = id(LETTER, "paper.pdf");
+        assert_eq!(letter.as_deref(), Some("10.1103/PhysRevLett.116.061102"));
         let elsevier = "Cell\nVolume 181, Issue 2, 16 April 2020, Pages 271-280.e8\n\
                         Available online 5 March 2020, https://doi.org/10.1016/j.cell.2020.02.052.\n\u{c}";
-        assert_eq!(
-            id(elsevier, "1-s2.0-S0092867420302294-main.pdf").as_deref(),
-            Some("10.1016/j.cell.2020.02.052")
-        );
-        assert_eq!(
-            id("https://doi.org/10.1000/x?ref=pdf#page", "a.pdf").as_deref(),
-            Some("10.1000/x")
-        );
+        let elsevier = id(elsevier, "1-s2.0-S0092867420302294-main.pdf");
+        assert_eq!(elsevier.as_deref(), Some("10.1016/j.cell.2020.02.052"));
+        let linked = id("https://doi.org/10.1000/x?ref=pdf#page", "a.pdf");
+        assert_eq!(linked.as_deref(), Some("10.1000/x"));
         let cover =
             "Downloaded from the repository\n\u{c}The DOI Handbook, doi:10.1000/182.\n\u{c}";
         assert_eq!(id(cover, "handbook.pdf").as_deref(), Some("10.1000/182"));
@@ -925,17 +869,10 @@ mod tests {
     #[test]
     fn a_pdfs_title_is_kept_unless_a_program_left_a_file_name_or_placeholder() {
         let title = |title| pdf_reference("", Some(title), "paper.pdf").title;
-        assert_eq!(
-            title(" Attention Is All You Need ").as_deref(),
-            Some("Attention Is All You Need")
-        );
-        for left in [
-            "",
-            "Microsoft Word - draft.docx",
-            "main.tex",
-            "Untitled",
-            "paper.dvi",
-        ] {
+        let kept = title(" Attention Is All You Need ");
+        assert_eq!(kept.as_deref(), Some("Attention Is All You Need"));
+        let word = "Microsoft Word - draft.docx";
+        for left in ["", word, "main.tex", "Untitled", "paper.dvi"] {
             assert_eq!(title(left), None, "{left}");
         }
     }
@@ -965,21 +902,14 @@ mod tests {
         let taken = |key: &str| key == "knuth1984";
         let kept = super::library(library, true, &[bib], taken).unwrap();
         assert_eq!(kept.added, ["knuth1984a", "link"]);
-        assert_eq!(
-            kept.renamed,
-            [KeyRename {
-                from: "knuth1984".into(),
-                to: "knuth1984a".into()
-            }]
-        );
+        let (from, to) = ("knuth1984".into(), "knuth1984a".into());
+        assert_eq!(kept.renamed, [KeyRename { from, to }]);
         let skipped = |key: &str, had: &str| Skipped {
             key: key.into(),
             in_bibliography: had.into(),
         };
-        assert_eq!(
-            kept.skipped,
-            [skipped("w", "watson"), skipped("again", "knuth1984a")]
-        );
+        let had = [skipped("w", "watson"), skipped("again", "knuth1984a")];
+        assert_eq!(kept.skipped, had);
         assert_eq!(
             kept.entries,
             "@book{knuth1984a, author = {Knuth, Donald}, title = {The {TeXbook}}, year = {1984}}\n\n\
@@ -992,10 +922,8 @@ mod tests {
         let chapters = "@incollection{a, author = {Ada Lovelace}, title = {Introduction}, year = {2020}}\n\
                         @incollection{b, author = {Turing, Alan}, title = {Introduction}, year = {2020}}\n";
         let both = super::library(chapters, true, &[], |_| false).unwrap();
-        assert_eq!(
-            (both.added, both.skipped),
-            (vec!["a".to_owned(), "b".to_owned()], vec![])
-        );
+        assert_eq!(both.added, ["a", "b"]);
+        assert_eq!(both.skipped, []);
     }
 
     #[test]
@@ -1011,10 +939,8 @@ mod tests {
     #[test]
     fn short_non_latin_words_distinguish_titles_with_the_same_acronym() {
         let bib = "@article{one, title={ChatGPT 教育}, year={2025}}\n@article{two, title={ChatGPT 医学}, year={2025}}\n";
-        assert_eq!(
-            library(bib, true, &[], |_| false).unwrap().added,
-            ["one", "two"]
-        );
+        let kept = library(bib, true, &[], |_| false).unwrap();
+        assert_eq!(kept.added, ["one", "two"]);
     }
 
     #[test]
@@ -1027,39 +953,29 @@ mod tests {
                        @misc{http://example.org/1, note = {Seen in 2020}}\n\
                        @article{decay, title = {α-decay of heavy nuclei}, year = {1999}}\n";
         let once = super::library(library, true, &[], |_| false).unwrap();
-        assert_eq!(
-            once.added,
-            [
-                "first",
-                "second",
-                "net-a",
-                "net-b",
-                "site",
-                "http:example.org1",
-                "decay"
-            ]
-        );
+        let keys = [
+            "first",
+            "second",
+            "net-a",
+            "net-b",
+            "site",
+            "http:example.org1",
+        ];
+        assert_eq!(once.added[..6], keys);
+        assert_eq!(once.added[6..], ["decay"]);
         assert_eq!(once.skipped, []);
         let had = "@article{had, title = {$\\alpha$-Decay of Heavy Nuclei}, year = {1999}}\n";
         let bib = format!("{had}\n{}", once.entries);
         let taken = |key: &str| once.added.iter().any(|added| added == key);
         let again = super::library(library, true, &[&bib], taken).unwrap();
         assert_eq!((again.added, again.entries), (Vec::new(), String::new()));
-        let had: Vec<&str> = (again.skipped.iter())
-            .map(|skipped| skipped.in_bibliography.as_str())
-            .collect();
-        assert_eq!(
-            had,
-            [
-                "first",
-                "second",
-                "net-a",
-                "net-b",
-                "site",
-                "http:example.org1",
-                "had"
-            ]
-        );
+        let had = again
+            .skipped
+            .iter()
+            .map(|skipped| &*skipped.in_bibliography);
+        let had: Vec<&str> = had.collect();
+        assert_eq!(had[..6], keys);
+        assert_eq!(had[6..], ["had"]);
     }
 
     #[test]
@@ -1087,10 +1003,8 @@ mod tests {
                    @misc{new, title={Example @book{fake, title={X}}}, note={See #book# here}}";
         let imported = library(bib, true, &[], |_| false).unwrap();
         assert_eq!(imported.added, ["new"]);
-        assert_eq!(
-            imported.entries,
-            format!("{}\n", bib.lines().last().unwrap())
-        );
+        let new = bib.lines().last().unwrap();
+        assert_eq!(imported.entries, format!("{new}\n"));
         assert_eq!(tidy(bib, true, |_| false).unwrap().key, "new");
         assert!(find_work(bib, "@book{x, title={Old}}").is_none());
     }
