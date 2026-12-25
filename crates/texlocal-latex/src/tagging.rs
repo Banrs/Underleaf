@@ -462,29 +462,26 @@ mod tests {
         String::from_utf16(&units).unwrap()
     }
 
+    /// A main file whose `\DocumentMetadata` has these keys.
+    fn with_keys(keys: &str) -> String {
+        format!("\\DocumentMetadata{{{keys}}}\n\\documentclass{{article}}\n")
+    }
+
     #[test]
     fn off_removes_repeated_keys_without_ever_taking_the_same_comma_twice() {
-        let tagged =
-            "\\DocumentMetadata{lang=en, tagging=off, tagging=on}\n\\documentclass{article}\n";
-        assert_eq!(state(tagged), Tagging::On);
-        assert_eq!(
-            switched(tagged, false),
-            "\\DocumentMetadata{lang=en}\n\\documentclass{article}\n"
-        );
+        let tagged = with_keys("lang=en, tagging=off, tagging=on");
+        assert_eq!(state(&tagged), Tagging::On);
+        assert_eq!(switched(&tagged, false), with_keys("lang=en"));
     }
 
     #[test]
     fn off_leaves_comments_beside_the_key_in_place() {
-        let tagged = "\\DocumentMetadata{lang=en, % English\n  tagging=on}\n";
-        assert_eq!(
-            switched(tagged, false),
-            "\\DocumentMetadata{lang=en, % English\n  }\n"
-        );
-        let tagged = "\\DocumentMetadata{tagging=on% keep\n, lang=en}\n";
-        assert_eq!(
-            switched(tagged, false),
-            "\\DocumentMetadata{% keep\nlang=en}\n"
-        );
+        for (tagged, left) in [
+            ("lang=en, % English\n  tagging=on", "lang=en, % English\n  "),
+            ("tagging=on% keep\n, lang=en", "% keep\nlang=en"),
+        ] {
+            assert_eq!(switched(&with_keys(tagged), false), with_keys(left));
+        }
     }
 
     #[test]
@@ -499,92 +496,66 @@ mod tests {
             ("tag=artifact", false),
         ] {
             let text = Text::new(&format!("[{options}]{{cat}}"));
-            assert_eq!(
-                undescribed(&text.units, "includegraphics", 0).is_some(),
-                missing,
-                "{options}"
-            );
+            let graphic = undescribed(&text.units, "includegraphics", 0);
+            assert_eq!(graphic.is_some(), missing, "{options}");
         }
     }
 
     #[test]
     fn on_writes_the_line_above_documentclass_and_off_takes_it_out_again() {
-        let plain = "% !TeX program = lualatex\n\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n";
-        let tagged = switched(plain, true);
-        assert_eq!(
-            tagged,
-            "% !TeX program = lualatex\n\\DocumentMetadata{tagging=on}\n\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n"
-        );
+        let class = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n";
+        let plain = format!("% !TeX program = lualatex\n{class}");
+        let tagged = switched(&plain, true);
+        let line = "\\DocumentMetadata{tagging=on}\n";
+        assert_eq!(tagged, format!("% !TeX program = lualatex\n{line}{class}"));
         assert_eq!(state(&tagged), Tagging::On);
         assert_eq!(switched(&tagged, true), tagged);
         assert_eq!(switched(&tagged, false), plain);
-        assert_eq!(state(plain), Tagging::Off);
-        assert_eq!(switched(plain, false), plain);
+        assert_eq!(state(&plain), Tagging::Off);
+        assert_eq!(switched(&plain, false), plain);
     }
 
     #[test]
     fn on_adds_the_key_to_the_metadata_a_file_has_and_off_leaves_the_rest() {
-        let own = "\\DocumentMetadata{lang=de, pdfstandard=ua-2}\n\\documentclass{article}\n";
-        let tagged = switched(own, true);
-        assert_eq!(
-            tagged,
-            "\\DocumentMetadata{tagging=on, lang=de, pdfstandard=ua-2}\n\\documentclass{article}\n"
-        );
+        let own = with_keys("lang=de, pdfstandard=ua-2");
+        let tagged = switched(&own, true);
+        assert_eq!(tagged, with_keys("tagging=on, lang=de, pdfstandard=ua-2"));
         assert_eq!(switched(&tagged, false), own);
-        let last = "\\DocumentMetadata{lang=de, tagging=on}\n\\documentclass{article}\n";
-        assert_eq!(
-            switched(last, false),
-            "\\DocumentMetadata{lang=de}\n\\documentclass{article}\n"
-        );
+        let last = with_keys("lang=de, tagging=on");
+        assert_eq!(switched(&last, false), with_keys("lang=de"));
         let empty = "\\DocumentMetadata{}\\documentclass{article}\n";
         let tagged = switched(empty, true);
-        assert_eq!(
-            tagged,
-            "\\DocumentMetadata{tagging=on}\\documentclass{article}\n"
-        );
+        assert_eq!(tagged, empty.replace("{}", "{tagging=on}"));
         assert_eq!(switched(&tagged, false), empty);
     }
 
     #[test]
     fn keys_on_their_own_lines_get_the_key_on_a_line_of_its_own() {
-        let own = "\\DocumentMetadata{\n  lang        = de,\n  pdfstandard = a-4f, %or a-4\n}\n\\documentclass{article}\n";
-        let tagged = switched(own, true);
-        assert_eq!(
-            tagged,
-            "\\DocumentMetadata{\n  tagging=on,\n  lang        = de,\n  pdfstandard = a-4f, %or a-4\n}\n\\documentclass{article}\n"
-        );
-        assert_eq!(switched(&tagged, false), own);
-        let theirs = "\\DocumentMetadata{\n  lang = de, % German\n  tagging = on\n}\n\\documentclass{article}\n";
-        assert_eq!(
-            switched(theirs, false),
-            "\\DocumentMetadata{\n  lang = de, % German\n}\n\\documentclass{article}\n"
-        );
+        let own = "\n  lang        = de,\n  pdfstandard = a-4f, %or a-4\n";
+        let tagged = switched(&with_keys(own), true);
+        assert_eq!(tagged, with_keys(&format!("\n  tagging=on,{own}")));
+        assert_eq!(switched(&tagged, false), with_keys(own));
+        let theirs = with_keys("\n  lang = de, % German\n  tagging = on\n");
+        let left = with_keys("\n  lang = de, % German\n");
+        assert_eq!(switched(&theirs, false), left);
     }
 
     #[test]
     fn a_tagging_key_set_to_off_is_set_to_on_and_counts_as_off() {
-        let off = "\\DocumentMetadata{lang=en, tagging = off}\n\\documentclass{article}\n";
-        assert_eq!(state(off), Tagging::Off);
-        assert_eq!(switched(off, false), off);
-        let on = switched(off, true);
-        assert_eq!(
-            on,
-            "\\DocumentMetadata{lang=en, tagging = on}\n\\documentclass{article}\n"
-        );
-        assert_eq!(
-            state("\\DocumentMetadata{tagging=draft}\n\\documentclass{article}"),
-            Tagging::On
-        );
+        let off = with_keys("lang=en, tagging = off");
+        assert_eq!(state(&off), Tagging::Off);
+        assert_eq!(switched(&off, false), off);
+        let on = with_keys("lang=en, tagging = on");
+        assert_eq!(switched(&off, true), on);
+        assert_eq!(state(&with_keys("tagging=draft")), Tagging::On);
     }
 
     #[test]
     fn metadata_in_a_comment_or_below_documentclass_doesnt_count() {
         let commented = "% \\DocumentMetadata{tagging=on}\n\\documentclass{article}\n";
         assert_eq!(state(commented), Tagging::Off);
-        assert_eq!(
-            switched(commented, true),
-            "% \\DocumentMetadata{tagging=on}\n\\DocumentMetadata{tagging=on}\n\\documentclass{article}\n"
-        );
+        let tagged = "% \\DocumentMetadata{tagging=on}\n".to_owned() + &with_keys("tagging=on");
+        assert_eq!(switched(commented, true), tagged);
         let below = "\\documentclass{article}\n\\DocumentMetadata{tagging=on}\n";
         assert_eq!(state(below), Tagging::Off);
     }
@@ -595,7 +566,7 @@ mod tests {
             "testphase=phase-III",
             "lang=en, tagging-setup={math/setup=mathml-SE}",
         ] {
-            let own = format!("\\DocumentMetadata{{{keys}}}\n\\documentclass{{article}}\n");
+            let own = with_keys(keys);
             assert_eq!(state(&own), Tagging::OwnKeys);
             for on in [true, false] {
                 assert_eq!(switch(&own, on).unwrap_err().id, "tagging_by_own_keys");
@@ -606,28 +577,20 @@ mod tests {
     #[test]
     fn a_file_without_documentclass_or_with_unclosed_metadata_is_refused() {
         let refused = |text: &str| switch(text, true).unwrap_err().id;
-        assert_eq!(
-            refused("\\input{preamble}\n\\begin{document}\n"),
-            "no_documentclass"
-        );
-        assert_eq!(
-            refused("\\DocumentMetadata{lang=en\n\\documentclass{article}\n"),
-            "metadata_unread"
-        );
-        assert_eq!(
-            refused("\\DocumentMetadata[options]{lang=en}\n\\documentclass{article}\n"),
-            "metadata_unread"
-        );
+        let bare = "\\input{preamble}\n\\begin{document}\n";
+        assert_eq!(refused(bare), "no_documentclass");
+        for metadata in ["{lang=en", "[options]{lang=en}"] {
+            let text = format!("\\DocumentMetadata{metadata}\n\\documentclass{{article}}\n");
+            assert_eq!(refused(&text), "metadata_unread");
+        }
         assert!(switch("\\input{preamble}\n", false).unwrap().is_empty());
     }
 
     #[test]
     fn the_kept_list_reads_as_packages_with_one_of_its_two_statuses() {
         assert_eq!(UNSUPPORTED.get("bidi"), Some(&TaggingSupport::NoSupport));
-        assert_eq!(
-            UNSUPPORTED.get("caption"),
-            Some(&TaggingSupport::CurrentlyIncompatible)
-        );
+        let expected = Some(&TaggingSupport::CurrentlyIncompatible);
+        assert_eq!(UNSUPPORTED.get("caption"), expected);
         assert_eq!(UNSUPPORTED.get("amsmath"), None);
         let listed = include_str!("tagging_status.txt").lines();
         let listed = listed.filter(|line| !line.starts_with('#') && !line.is_empty());

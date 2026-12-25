@@ -237,18 +237,20 @@ mod tests {
     const ESUMMARY: &str = include_str!("../tests/fixtures/lookup/esummary.json");
     const ZOTERO: &str = include_str!("../tests/fixtures/lookup/zotero.json");
 
+    /// Some candidates' ids, between spaces.
+    fn ids(found: &[Candidate]) -> String {
+        let ids: Vec<&str> = found.iter().map(|found| found.id.as_str()).collect();
+        ids.join(" ")
+    }
+
     #[test]
     fn a_search_sends_only_the_words_encoded() {
-        assert_eq!(
-            crossref_search(" Abbott & co: 50% / x "),
-            "https://api.crossref.org/works?query.bibliographic=Abbott%20%26%20co%3A%2050%25%20/%20x&rows=8&\
-             select=DOI,title,author,issued,container-title"
-        );
-        assert_eq!(
-            pubmed_search("Gödel"),
-            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=8&\
-             term=G%C3%B6del"
-        );
+        let expected = "https://api.crossref.org/works?query.bibliographic=Abbott%20%26%20co%3A%2050%25%20/%20x&rows=8&\
+             select=DOI,title,author,issued,container-title";
+        assert_eq!(crossref_search(" Abbott & co: 50% / x "), expected);
+        let expected = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=8&\
+             term=G%C3%B6del";
+        assert_eq!(pubmed_search("Gödel"), expected);
         let ids = ["13054692".to_owned(), "14907713".to_owned()];
         assert!(pubmed_summaries(&ids).ends_with("&id=13054692,14907713"));
     }
@@ -256,42 +258,26 @@ mod tests {
     #[test]
     fn crossrefs_works_are_read_without_their_markup() {
         let found = crossref_found(CROSSREF).unwrap();
-        let ids: Vec<&str> = found.iter().map(|found| found.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "10.1142/9789814699662_0011",
-                "10.1109/mcse.2021.3059232",
-                "10.1103/physrevd.94.069903",
-                "10.33915/etd.10269",
-                "10.1093/bib/bbag239",
-            ]
-        );
-        assert_eq!(
-            found[0],
-            Candidate {
-                id: "10.1142/9789814699662_0011".into(),
-                title: "Observation of Gravitational Waves from a Binary Black Hole Merger".into(),
-                authors: vec!["B. P. Abbott".into()],
-                year: Some(2017),
-                venue: Some("Centennial of General Relativity".into()),
-                source: Catalog::Crossref,
-            }
-        );
+        let works = "10.1142/9789814699662_0011 10.1109/mcse.2021.3059232 10.1103/physrevd.94.069903 \
+                     10.33915/etd.10269 10.1093/bib/bbag239";
+        assert_eq!(ids(&found), works);
+        let first = Candidate {
+            id: "10.1142/9789814699662_0011".into(),
+            title: "Observation of Gravitational Waves from a Binary Black Hole Merger".into(),
+            authors: vec!["B. P. Abbott".into()],
+            year: Some(2017),
+            venue: Some("Centennial of General Relativity".into()),
+            source: Catalog::Crossref,
+        };
+        assert_eq!(found[0], first);
         assert_eq!(found[1].authors.len(), 5);
-        assert_eq!(
-            found[1].venue.as_deref(),
-            Some("Computing in Science & Engineering")
-        );
-        assert!(
-            found[2].title.ends_with("[Phys. Rev. D93, 122004 (2016)]"),
-            "{}",
-            found[2].title
-        );
-        assert_eq!(
-            found[2].authors[1],
-            "LIGO Scientific Collaboration and Virgo Collaboration"
-        );
+        let expected = Some("Computing in Science & Engineering");
+        assert_eq!(found[1].venue.as_deref(), expected);
+        let erratum = &found[2];
+        let of = "[Phys. Rev. D93, 122004 (2016)]";
+        assert!(erratum.title.ends_with(of), "{}", erratum.title);
+        let ligo = "LIGO Scientific Collaboration and Virgo Collaboration";
+        assert_eq!(erratum.authors[1], ligo);
         assert_eq!((found[3].year, &found[3].venue), (None, &None));
         assert!(found[4].authors.is_empty());
         assert_eq!(crossref_found("<!doctype html>"), None);
@@ -337,36 +323,22 @@ mod tests {
 
     #[test]
     fn zoteros_items_are_asked_for_by_words_and_read_from_its_documented_json_without_notes() {
-        assert_eq!(
-            zotero_search("Gödel & co"),
-            "/api/users/0/items?q=G%C3%B6del%20%26%20co&qmode=titleCreatorYear&itemType=-attachment&\
-             itemType=-note&limit=12&format=json"
-        );
+        let expected = "/api/users/0/items?q=G%C3%B6del%20%26%20co&qmode=titleCreatorYear&itemType=-attachment&\
+             itemType=-note&limit=12&format=json";
+        assert_eq!(zotero_search("Gödel & co"), expected);
         let found = zotero_found(ZOTERO).unwrap();
-        let ids: Vec<&str> = found.iter().map(|found| found.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "zotero:X42A7DEE",
-                "zotero:BCDF2345",
-                "zotero:KNUTH984",
-                "zotero:S9ECT10N"
-            ]
-        );
-        assert_eq!(
-            found[0],
-            Candidate {
-                id: "zotero:X42A7DEE".into(),
-                title: "Observation of Gravitational Waves from a Binary Black Hole Merger".into(),
-                authors: vec![
-                    "B. P. Abbott".into(),
-                    "LIGO Scientific Collaboration".into()
-                ],
-                year: Some(2016),
-                venue: Some("Physical Review Letters".into()),
-                source: Catalog::Zotero,
-            }
-        );
+        let items = "zotero:X42A7DEE zotero:BCDF2345 zotero:KNUTH984 zotero:S9ECT10N";
+        assert_eq!(ids(&found), items);
+        let collaboration = "LIGO Scientific Collaboration".into();
+        let first = Candidate {
+            id: "zotero:X42A7DEE".into(),
+            title: "Observation of Gravitational Waves from a Binary Black Hole Merger".into(),
+            authors: vec!["B. P. Abbott".into(), collaboration],
+            year: Some(2016),
+            venue: Some("Physical Review Letters".into()),
+            source: Catalog::Zotero,
+        };
+        assert_eq!(found[0], first);
         let venues: Vec<_> = found.iter().map(|found| found.venue.as_deref()).collect();
         assert_eq!(
             venues[1..],
@@ -391,24 +363,16 @@ mod tests {
         ] {
             assert_eq!(zotero_key(not), None, "{not}");
         }
-        assert_eq!(
-            zotero_bibtex("X42A7DEE"),
-            "/api/users/0/items/X42A7DEE?format=bibtex"
-        );
+        let expected = "/api/users/0/items/X42A7DEE?format=bibtex";
+        assert_eq!(zotero_bibtex("X42A7DEE"), expected);
         let asked = |request: String| serde_json::from_str::<Value>(&request).unwrap();
-        assert_eq!(
-            asked(better_bibtex_key("X42A7DEE")),
-            json!({ "jsonrpc": "2.0", "method": "item.citationkey", "params": [["X42A7DEE"]], "id": 1 })
-        );
-        assert_eq!(
-            asked(better_bibtex_entry("abbott2016")),
-            json!({ "jsonrpc": "2.0", "method": "item.export", "params": [["abbott2016"], "bibtex"], "id": 1 })
-        );
+        let expected = json!({ "jsonrpc": "2.0", "method": "item.citationkey", "params": [["X42A7DEE"]], "id": 1 });
+        assert_eq!(asked(better_bibtex_key("X42A7DEE")), expected);
+        let expected = json!({ "jsonrpc": "2.0", "method": "item.export", "params": [["abbott2016"], "bibtex"], "id": 1 });
+        assert_eq!(asked(better_bibtex_entry("abbott2016")), expected);
         let keyed = r#"{"jsonrpc":"2.0","result":{"X42A7DEE":"abbott2016"},"id":1}"#;
-        assert_eq!(
-            better_bibtex_result(keyed),
-            Some(json!({ "X42A7DEE": "abbott2016" }))
-        );
+        let expected = Some(json!({ "X42A7DEE": "abbott2016" }));
+        assert_eq!(better_bibtex_result(keyed), expected);
         let failed =
             r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"not found: x"},"id":null}"#;
         assert_eq!(better_bibtex_result(failed), None);

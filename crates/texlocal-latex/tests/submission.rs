@@ -90,14 +90,12 @@ fn an_import_is_read_in_and_what_it_names_from_its_folder_is_named_from_the_proj
         ("refs.bib", ""),
     ];
     let flat = read_in(&files);
-    assert_eq!(
-        flat.text,
-        "\\usepackage{import}\n\\usepackage[final]{graphicx, setup/house}\n\\begin{document}\n\
+    let expected = "\\usepackage{import}\n\\usepackage[final]{graphicx, setup/house}\n\\begin{document}\n\
          One more of one\n \\includegraphics[width=1cm]{chapters/one/figs/plot} \\includegraphics{shared}\n\
          Part \\includegraphics{chapters/one/deeper/detail.png} \\includegraphics{chapters/one/figs/plot} more of one\n\
          Two \\includegraphics{chapters/two/plot} \\includegraphics{logo} \\includegraphics{\\figure}\n\\bibliography{refs}\n\
-         \\bibliography{refs}\n\\end{document}\n"
-    );
+         \\bibliography{refs}\n\\end{document}\n";
+    assert_eq!(flat.text, expected);
     assert_eq!(
         flat.files,
         [

@@ -46,10 +46,8 @@ fn complete(doc: &mut SourceDocument, caret: usize) -> Value {
 
 #[test]
 fn highlighting_marks_commands_names_maths_comments_and_stray_closers() {
-    assert_eq!(
-        highlighted(r"\emph{a} \ref{fig} $x^2$ } % note"),
-        r"C \emph | C \ref | A fig | M $ | M x | C ^ | M 2 | M $ | ! } | % % note"
-    );
+    let expected = r"C \emph | C \ref | A fig | M $ | M x | C ^ | M 2 | M $ | ! } | % % note";
+    assert_eq!(highlighted(r"\emph{a} \ref{fig} $x^2$ } % note"), expected);
 }
 
 #[test]
@@ -70,18 +68,14 @@ fn a_percent_in_an_address_is_not_a_comment() {
 
 #[test]
 fn control_symbols_are_commands_in_text_and_maths() {
-    assert_eq!(
-        highlighted(r"caf\'e $a \\ b \: c$"),
-        r"C \' | M $ | M a | C \\ | M b | C \: | M c | M $"
-    );
+    let expected = r"C \' | M $ | M a | C \\ | M b | C \: | M c | M $";
+    assert_eq!(highlighted(r"caf\'e $a \\ b \: c$"), expected);
 }
 
 #[test]
 fn a_full_stop_in_maths_is_plain_unless_it_starts_a_number() {
-    assert_eq!(
-        highlighted(r"\[ f(x). \] $a.b$ $.5$"),
-        r"M \[ | M f | M x | M \] | M $ | M a | M b | M $ | M $ | M .5 | M $"
-    );
+    let expected = r"M \[ | M f | M x | M \] | M $ | M a | M b | M $ | M $ | M .5 | M $";
+    assert_eq!(highlighted(r"\[ f(x). \] $a.b$ $.5$"), expected);
 }
 
 #[test]
@@ -130,10 +124,8 @@ fn inline_code_and_text_in_maths_open_and_close_maths_where_the_scanner_does() {
     ] {
         assert_eq!(highlighted(text), format!("C {command}"));
     }
-    assert_eq!(
-        highlighted(r"$x \text{ if $y$ } z$"),
-        r"M $ | M x | C \text | M $ | M y | M $ | M z | M $"
-    );
+    let expected = r"M $ | M x | C \text | M $ | M y | M $ | M z | M $";
+    assert_eq!(highlighted(r"$x \text{ if $y$ } z$"), expected);
 }
 
 #[test]

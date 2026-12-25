@@ -754,18 +754,14 @@ mod tests {
             LaTeX Warning: Citation `knuth' on page 1 undefined on input line 9.\n)\n\
             LaTeX Warning: Citation `lamport' on page 1 undefined on input line 10.\n)";
         let found = found(log, Severity::Warning);
-        let places: Vec<_> = found
-            .iter()
-            .map(|item| (item.file.as_deref(), item.line))
-            .collect();
-        assert_eq!(
-            places,
-            [
-                (Some("chapters/intro.tex"), Some(7)),
-                (Some("chapters/intro.tex"), Some(9)),
-                (Some("main.tex"), Some(10)),
-            ]
-        );
+        let places = found.iter().map(|item| (item.file.as_deref(), item.line));
+        let intro = Some("chapters/intro.tex");
+        let expected = [
+            (intro, Some(7)),
+            (intro, Some(9)),
+            (Some("main.tex"), Some(10)),
+        ];
+        assert_eq!(places.collect::<Vec<_>>(), expected);
     }
 
     #[test]
@@ -785,10 +781,8 @@ mod tests {
             The lua interpreter ran into a problem, so the\nremainder of this lua chunk will be ignored.\n)";
         let found = errors(log);
         assert_eq!(found.len(), 1);
-        assert_eq!(
-            (found[0].file.as_deref(), found[0].line),
-            (Some("main.tex"), Some(4))
-        );
+        assert_eq!(found[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(found[0].line, Some(4));
         assert_eq!(found[0].message.text, "attempt to call a nil value");
     }
 
@@ -798,22 +792,16 @@ mod tests {
             (hooks)               because it is undefined on input line 2.\n)";
         let found = found(log, Severity::Warning);
         assert_eq!(found[0].line, Some(2));
-        assert!(
-            found[0]
-                .message
-                .text
-                .ends_with("'begindocument' because it is undefined on input line 2.")
-        );
+        let text = &found[0].message.text;
+        assert!(text.ends_with("'begindocument' because it is undefined on input line 2."));
     }
 
     #[test]
     fn a_line_pdftex_wrapped_at_79_bytes_is_joined_again() {
         let warning = "LaTeX Warning: Reference `fig:résumé-and-a-long-long-label' on page 1 undefined on input line 7.";
         let (head, tail) = warning.split_at(79);
-        let found = found(
-            &format!("(./main.tex\n{head}\n{tail}\n)"),
-            Severity::Warning,
-        );
+        let log = format!("(./main.tex\n{head}\n{tail}\n)");
+        let found = found(&log, Severity::Warning);
         assert_eq!(found[0].line, Some(7));
     }
 
@@ -821,10 +809,8 @@ mod tests {
     fn the_page_count_is_read_from_where_the_log_says_the_output_was_written() {
         let log = "LaTeX2e <2025-11-01>\n(./main.tex [1] [2] [3])\nOutput written on main.pdf (3 pages, 1234 bytes).";
         assert_eq!(pages(log), Some(3));
-        assert_eq!(
-            pages("Output written on main.xdv (1 page, 520 bytes)."),
-            Some(1)
-        );
+        let one = "Output written on main.xdv (1 page, 520 bytes).";
+        assert_eq!(pages(one), Some(1));
         assert_eq!(pages("(./main.tex)\nNo pages of output."), None);
         let twice =
             "Output written on main.pdf (3 pages, 9 bytes).\nOutput written on main.pdf (4 pages).";
@@ -847,10 +833,8 @@ mod tests {
     fn the_latex_release_is_read_from_the_logs_banner() {
         let log = "This is pdfTeX, Version 3.141592653\nLaTeX2e <2023-11-01> patch level 1\nL3 programming layer <2024-01-22>";
         assert_eq!(latex_release(log).as_deref(), Some("2023-11-01"));
-        assert_eq!(
-            latex_release("LaTeX2e <2018/12/01>").as_deref(),
-            Some("2018-12-01")
-        );
+        let expected = Some("2018-12-01");
+        assert_eq!(latex_release("LaTeX2e <2018/12/01>").as_deref(), expected);
         assert_eq!(latex_release("(./main.tex)"), None);
     }
 
@@ -872,10 +856,8 @@ mod tests {
         let undefined = Some(Topic::UndefinedReference);
         assert_eq!(topics, [undefined, undefined, undefined, None]);
         assert_eq!(bad_boxes.len(), 1);
-        assert_eq!(
-            (bad_boxes[0].topic, bad_boxes[0].line),
-            (Some(Topic::BadBox), Some(5))
-        );
+        assert_eq!(bad_boxes[0].topic, Some(Topic::BadBox));
+        assert_eq!(bad_boxes[0].line, Some(5));
     }
 
     #[test]
@@ -896,10 +878,8 @@ mod tests {
             "{}\n' on page 1 undefined on input line 7.\nOutput written on main.pdf (1 page).",
             &warning[..79]
         );
-        assert_eq!(
-            log_kinds(&log),
-            [LogKind::Warning, LogKind::Warning, LogKind::Info]
-        );
+        let expected = [LogKind::Warning, LogKind::Warning, LogKind::Info];
+        assert_eq!(log_kinds(&log), expected);
     }
 
     #[test]
@@ -917,20 +897,15 @@ mod tests {
             Warning--I didn't find a database entry for \"knuth\"\n\
             [12] Biber.pm:131> ERROR - Cannot find 'refs.bib'!\n[13] Biber.pm:131> WARN - Odd\n";
         let found = parse_blg(blg);
-        let found: Vec<_> = (found.iter())
-            .map(|item| (item.kind.clone(), item.line, item.message.text.as_str()))
-            .collect();
+        let found = (found.iter()).map(|i| (i.kind.clone(), i.line, &*i.message.text));
         use Severity::{Error, Warning};
+        let missing = "I didn't find a database entry for \"knuth\"";
         assert_eq!(
-            found,
+            found.collect::<Vec<_>>(),
             [
                 (Warning, Some(1), "string name \"foo\" is undefined"),
                 (Error, Some(3), "I was expecting a `,' or a `}'"),
-                (
-                    Warning,
-                    None,
-                    "I didn't find a database entry for \"knuth\""
-                ),
+                (Warning, None, missing),
                 (Error, None, "Cannot find 'refs.bib'!"),
                 (Warning, None, "Odd"),
             ]

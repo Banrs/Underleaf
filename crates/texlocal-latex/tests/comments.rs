@@ -279,10 +279,8 @@ fn a_files_facts_hold_its_threads_and_the_project_lists_files_with_any() {
 #[test]
 fn without_threads_leaves_no_trace_of_them_and_keeps_other_comments() {
     let text = "% NOTE(Ada, 2026-12-10): x\n% REPLY(Ben, 2026-12-11): y\nPara % TODO: inline stays\n% plain\n% TODO: end";
-    assert_eq!(
-        without_threads(text).as_deref(),
-        Some("Para % TODO: inline stays\n% plain")
-    );
+    let expected = Some("Para % TODO: inline stays\n% plain");
+    assert_eq!(without_threads(text).as_deref(), expected);
     assert_eq!(without_threads("% plain\nx"), None);
     let source = "% TODO: first\r\nα\r\n% TODO: middle\r\n📖\r\n% TODO: last\r\n% FIXME: end";
     assert_eq!(without_threads(source).as_deref(), Some("α\r\n📖"));

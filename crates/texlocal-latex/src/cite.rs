@@ -644,10 +644,8 @@ mod tests {
         let found = citation_source(&format!("https://doi.org/{gw}.")).unwrap();
         assert_eq!(found.id, gw);
         assert_eq!(found.url, format!("https://doi.org/{gw}"));
-        assert_eq!(
-            citation_source("doi:10.1000/a<b>c").unwrap().id,
-            "10.1000/a"
-        );
+        let expected = "10.1000/a";
+        assert_eq!(citation_source("doi:10.1000/a<b>c").unwrap().id, expected);
         for (text, path) in [
             ("10.1002/(SICI)1097-4636", "10.1002/%28SICI%291097-4636"),
             ("https://doi.org/10.1000/a%28b%29", "10.1000/a%28b%29"),
@@ -885,11 +883,9 @@ mod tests {
         let biblatex = "@article{Watson_Crick_1953,\n  author = {Watson, J. D. and Crick, F. H. C.},\n  \
                         date = {1953},\n  doi = {10.1038/171737a0}\n}\n@book{,\n  title = {The {TeXbook}},\n  \
                         date = {1984}\n}\n";
-        assert_eq!(
-            converted(bibtex, biblatex),
-            "@article{Watson_Crick_1953,\n  author = {Watson, J. D. and Crick, F. H. C.},\n  year = {1953},\n  \
-             doi = {10.1038/171737a0}\n}\n@book{ref,\n  title = {The {TeXbook}},\n  year = {1984}\n}\n"
-        );
+        let expected = "@article{Watson_Crick_1953,\n  author = {Watson, J. D. and Crick, F. H. C.},\n  year = {1953},\n  \
+             doi = {10.1038/171737a0}\n}\n@book{ref,\n  title = {The {TeXbook}},\n  year = {1984}\n}\n";
+        assert_eq!(converted(bibtex, biblatex), expected);
     }
 
     #[test]
@@ -910,11 +906,9 @@ mod tests {
         };
         let had = [skipped("w", "watson"), skipped("again", "knuth1984a")];
         assert_eq!(kept.skipped, had);
-        assert_eq!(
-            kept.entries,
-            "@book{knuth1984a, author = {Knuth, Donald}, title = {The {TeXbook}}, year = {1984}}\n\n\
-             @misc{link,\n  title = {Link}\n}\n"
-        );
+        let expected = "@book{knuth1984a, author = {Knuth, Donald}, title = {The {TeXbook}}, year = {1984}}\n\n\
+             @misc{link,\n  title = {Link}\n}\n";
+        assert_eq!(kept.entries, expected);
         let made = super::library(library, false, &[], |_| false).unwrap();
         assert_eq!(made.added, ["molecular", "knuth1984texbook", "link"]);
         assert_eq!(made.skipped, [skipped("again", "knuth1984texbook")]);
@@ -984,11 +978,9 @@ mod tests {
                        @string{pub = agu # \" Publications\"}\n\
                        @article{a, title = {A}, journal = jgr, publisher = pub, month = jan}\n";
         let added = |bib: &str| super::library(library, true, &[bib], |_| false);
-        assert_eq!(
-            added("").unwrap().entries,
-            "@string{jgr = {J. Geophys. Res.}}\n@String(agu = \"AGU\")\n@string{pub = agu # \" Publications\"}\n\n\
-             @article{a, title = {A}, journal = jgr, publisher = pub, month = jan}\n"
-        );
+        let expected = "@string{jgr = {J. Geophys. Res.}}\n@String(agu = \"AGU\")\n@string{pub = agu # \" Publications\"}\n\n\
+             @article{a, title = {A}, journal = jgr, publisher = pub, month = jan}\n";
+        assert_eq!(added("").unwrap().entries, expected);
         let had = "@STRING{JGR = \"J. Geophys. Res.\"}\n@string{agu = {AGU}}\n";
         assert!(added(had).unwrap().entries.starts_with("@string{pub = agu"));
         assert_eq!(added("@string{jgr = {JGR}}").unwrap_err(), "jgr");
@@ -1017,12 +1009,10 @@ mod tests {
                    @book{same, title={First}}\n\
                    @book{taken, title={Second}}";
         let imported = library(bib, true, &[existing], |key| key == "taken").unwrap();
-        assert_eq!(
-            imported.entries,
-            "@inbook{a, title={See crossref={taken}}, crossref={takena}}\n\n\
+        let expected = "@inbook{a, title={See crossref={taken}}, crossref={takena}}\n\n\
                 @inbook{b, title={B}, CROSSREF = \" old \"}\n\n\
-                @book{takena, title={Second}}\n"
-        );
+                @book{takena, title={Second}}\n";
+        assert_eq!(imported.entries, expected);
         let rekeyed = library(bib, false, &[existing], |_| false).unwrap();
         assert!(rekeyed.entries.contains("crossref = {second}"));
         assert!(rekeyed.entries.contains("CROSSREF = \" old \""));

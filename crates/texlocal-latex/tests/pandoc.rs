@@ -180,23 +180,19 @@ fn a_main_file_with_characters_pdflatex_lacks_is_written_for_an_engine_that_take
     assert_eq!((engine, lacking), (Engine::Xelatex, vec![]));
 
     let (preamble, engine, lacking) = main_file("Ελληνικά, Привет and ✓");
-    assert_eq!(
-        preamble,
-        "\\usepackage{fontspec}\n\
+    let expected = "\\usepackage{fontspec}\n\
          % Latin Modern lacks some of this text's characters: name a font that has them.\n\
-         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}"
-    );
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}";
+    assert_eq!(preamble, expected);
     assert_eq!(engine, Engine::Xelatex);
     assert_eq!(lacking, [Script::Greek, Script::Cyrillic, Script::Other]);
 
     let (preamble, engine, lacking) = main_file("日本語の文章");
-    assert_eq!(
-        preamble,
-        "\\usepackage{fontspec}\n\
+    let expected = "\\usepackage{fontspec}\n\
          \\XeTeXlinebreaklocale \"ja\"\n\\XeTeXlinebreakskip = 0pt plus 1pt\n\
          % Latin Modern lacks this text's characters: name a font that has them.\n\
-         % \\setmainfont{}"
-    );
+         % \\setmainfont{}";
+    assert_eq!(preamble, expected);
     assert_eq!(
         (engine, lacking),
         (Engine::Xelatex, vec![Script::Han, Script::Kana])
@@ -206,16 +202,14 @@ fn a_main_file_with_characters_pdflatex_lacks_is_written_for_an_engine_that_take
 #[test]
 fn a_main_file_with_hebrew_or_arabic_letters_is_written_for_lualatex_with_babel_ordering_them() {
     let (preamble, engine, lacking) = main_file("שלום, مرحبا and 한국어");
-    assert_eq!(
-        preamble,
-        "\\usepackage{fontspec}\n\
+    let expected = "\\usepackage{fontspec}\n\
          \\usepackage[bidi=basic]{babel}\n\
          \\babelprovide[import, onchar=ids fonts]{hebrew}\n\
          \\babelprovide[import, onchar=ids fonts]{arabic}\n\
          \\babelprovide[import, onchar=ids fonts]{korean}\n\
          % Latin Modern lacks some of this text's characters: name a font that has them.\n\
-         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}"
-    );
+         \\IfFontExistsTF{FreeSerif}{\\setmainfont{FreeSerif}}{%\n  \\IfFontExistsTF{FreeSerif.otf}{\\setmainfont{FreeSerif.otf}}{}}";
+    assert_eq!(preamble, expected);
     assert_eq!(engine, Engine::Lualatex);
     assert_eq!(lacking, [Script::Hebrew, Script::Arabic, Script::Hangul]);
 }
