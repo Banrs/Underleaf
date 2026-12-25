@@ -1,10 +1,10 @@
 mod common;
 
 use std::fs;
-use std::io::Write;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use common::{Refused, Rig, SESSION, Trashed, names};
+use common::{Asks, Refused, Rig, Trashed, changed_lines, names, write_zip};
 use serde_json::{Value, json};
 use texlocal_core::ErrorKind;
 
@@ -12,56 +12,62 @@ const MAIN: &str = "\\documentclass{article}\n\\begin{document}\n\\input{ch}\n\\
 const CHAPTER: &str = "\\section{Chapter}\nwords about a cat\n";
 const THEIRS: &str = "\\section{Chapter}\nwords about a dog\nand a line more\n";
 
-/// Writes a zip of `files` outside the project, each under the name it has in the zip.
-fn zipped(rig: &Rig, files: &[(&str, &str)]) -> PathBuf {
-    let path = rig.library.path("Paper.zip");
-    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
-    let options = zip::write::SimpleFileOptions::default();
-    for (entry, text) in files {
-        zip.start_file(*entry, options).unwrap();
-        zip.write_all(text.as_bytes()).unwrap();
+fn project() -> Rig {
+    Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)])
+}
+
+/// A zip outside the project, and what comparing it with the project answered.
+struct Zip<'a> {
+    rig: &'a Rig,
+    path: PathBuf,
+    compared: Value,
+}
+
+impl<'a> Zip<'a> {
+    fn of<T: AsRef<[u8]>>(rig: &'a Rig, files: &[(&str, T)]) -> Self {
+        let path = rig.library.path("Paper.zip");
+        write_zip(&path, files);
+        Self::at(rig, path)
     }
-    zip.finish().unwrap();
-    path
-}
 
-/// Each file that differs as "path change", with what keeps its lines from being shown.
-fn changes(compared: &Value) -> Vec<String> {
-    let files = compared["files"].as_array().unwrap().iter();
-    let change = |file: &Value| {
-        let marks = [("binary", " binary"), ("tooLarge", " large")];
-        let marks = marks.map(|(key, mark)| if file[key] == true { mark } else { "" });
-        let (path, change) = (file["path"].as_str().unwrap(), file["change"].as_str());
-        format!("{path} {}{}", change.unwrap(), marks.concat())
-    };
-    files.map(change).collect()
-}
+    fn at(rig: &'a Rig, path: PathBuf) -> Self {
+        let compared = rig.call("CompareZip", json!({ "zip": path }));
+        Self {
+            rig,
+            path,
+            compared,
+        }
+    }
 
-fn accept(rig: &Rig, zip: &PathBuf, paths: &[&str], compared: &Value) -> Result<Value, Refused> {
-    let args = json!({ "zip": zip, "paths": paths, "compared": compared["compared"] });
-    rig.reply(rig.send(SESSION, "AcceptZip", args))
-}
+    /// Each file that differs as "path change", with what keeps its lines from being shown.
+    fn changes(&self) -> Vec<String> {
+        let files = self.compared["files"].as_array().unwrap().iter();
+        let change = |file: &Value| {
+            let marks = [("binary", " binary"), ("tooLarge", " large")];
+            let marks = marks.map(|(key, mark)| if file[key] == true { mark } else { "" });
+            let (path, change) = (file["path"].as_str().unwrap(), file["change"].as_str());
+            format!("{path} {}{}", change.unwrap(), marks.concat())
+        };
+        files.map(change).collect()
+    }
 
-fn refused(result: Result<Value, Refused>) -> (ErrorKind, String) {
-    let refused = result.unwrap_err();
-    (
-        refused.kind,
-        refused.message["id"].as_str().unwrap().to_owned(),
-    )
-}
+    fn diff(&self, path: &str) -> Result<Vec<String>, Refused> {
+        let asked = json!({ "zip": self.path, "path": path });
+        let rows = self.rig.ask("ZipDiff", asked);
+        rows.map(|rows| changed_lines(&rows))
+    }
 
-fn versions(rig: &Rig) -> Vec<Value> {
-    rig.call("ListVersions", json!({}))
-        .as_array()
-        .unwrap()
-        .clone()
-}
+    fn accept(&self, paths: &[&str]) -> Result<Value, Refused> {
+        let compared = &self.compared["compared"];
+        let args = json!({ "zip": self.path, "paths": paths, "compared": compared });
+        self.rig.ask("AcceptZip", args)
+    }
 
-fn rows(diff: &Value, kind: &str) -> Vec<String> {
-    let rows = diff.as_array().unwrap().iter();
-    let rows = rows.filter(|row| row["type"] == kind);
-    rows.map(|row| row["value"].as_str().unwrap().to_owned())
-        .collect()
+    #[track_caller]
+    fn refuses(&self, paths: &[&str], kind: ErrorKind, id: &str) {
+        let refused = self.accept(paths).unwrap_err();
+        assert_eq!(refused.kind_and_id(), (kind, id), "{paths:?}");
+    }
 }
 
 /// Where the Trash keeps a file of this name once it's moved there, and the record it keeps of it, if it keeps one.
@@ -81,196 +87,133 @@ fn in_trash(name: &str) -> (PathBuf, Option<PathBuf>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zip_is_compared_with_the_project_file_by_file_and_nothing_is_written() {
-    let files = [
-        ("main.tex", MAIN),
-        ("ch.tex", CHAPTER),
-        ("refs.bib", "@book{a}\n"),
-        ("mine.tex", "mine\n"),
+    let refs = ("refs.bib", "@book{a}\n");
+    let mine = ("mine.tex", "mine\n");
+    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER), refs, mine]);
+    let before = rig.versions().len();
+    let new = ("figs/new.tex", "new\n");
+    let zip = Zip::of(&rig, &[("main.tex", MAIN), ("ch.tex", THEIRS), refs, new]);
+    let changes = ["ch.tex changed", "figs/new.tex added", "mine.tex missing"];
+    assert_eq!(zip.changes(), changes);
+    assert_eq!(zip.compared["same"], 2);
+    assert_eq!(zip.compared["sameProject"], true);
+    let again = Zip::at(&rig, zip.path.clone());
+    assert_eq!(again.compared["compared"], zip.compared["compared"]);
+
+    let chapter = [
+        "-words about a cat",
+        "+words about a dog",
+        "+and a line more",
     ];
-    let rig = Rig::open(&files).await;
-    let before = versions(&rig).len();
-    let zip = zipped(
-        &rig,
-        &[
-            ("main.tex", MAIN),
-            ("ch.tex", THEIRS),
-            ("refs.bib", "@book{a}\n"),
-            ("figs/new.tex", "new\n"),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert_eq!(
-        changes(&compared),
-        ["ch.tex changed", "figs/new.tex added", "mine.tex missing"]
-    );
-    assert_eq!(
-        (&compared["same"], &compared["sameProject"]),
-        (&json!(2), &json!(true))
-    );
-    assert_eq!(
-        rig.call("CompareZip", json!({ "zip": zip }))["compared"],
-        compared["compared"]
-    );
+    assert_eq!(zip.diff("ch.tex").unwrap(), chapter);
+    assert_eq!(zip.diff("figs/new.tex").unwrap(), ["+new"]);
+    assert_eq!(zip.diff("mine.tex").unwrap(), ["-mine"]);
+    let neither = zip.diff("nowhere.tex").unwrap_err();
+    assert_eq!(neither.kind, ErrorKind::NotFound);
 
-    let diff = rig.call("ZipDiff", json!({ "zip": zip, "path": "ch.tex" }));
-    assert_eq!(rows(&diff, "removed"), ["words about a cat"]);
-    assert_eq!(
-        rows(&diff, "added"),
-        ["words about a dog", "and a line more"]
-    );
-    let added = rig.call("ZipDiff", json!({ "zip": zip, "path": "figs/new.tex" }));
-    assert_eq!(
-        (rows(&added, "added"), rows(&added, "removed").len()),
-        (vec!["new".to_owned()], 0)
-    );
-    let missing = rig.call("ZipDiff", json!({ "zip": zip, "path": "mine.tex" }));
-    assert_eq!(
-        (rows(&missing, "removed"), rows(&missing, "added").len()),
-        (vec!["mine".to_owned()], 0)
-    );
-    let neither = rig.refuse("ZipDiff", json!({ "zip": zip, "path": "nowhere.tex" }));
-    assert_eq!(neither, ErrorKind::NotFound);
-
-    assert_eq!(
-        (rig.read("ch.tex"), rig.read("mine.tex")),
-        (CHAPTER.to_owned(), "mine\n".to_owned())
-    );
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+    assert_eq!(rig.read("mine.tex"), "mine\n");
     assert!(!rig.root().join("figs").exists());
-    assert_eq!(versions(&rig).len(), before);
+    assert_eq!(rig.versions().len(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_that_wraps_the_zip_and_line_endings_alone_are_no_change() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
-    let zip = zipped(
-        &rig,
-        &[
-            ("Paper/main.tex", &MAIN.replace('\n', "\r\n")),
-            ("Paper/ch.tex", CHAPTER),
-            ("__MACOSX/Paper/._main.tex", "litter"),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert_eq!((changes(&compared), &compared["same"]), (vec![], &json!(2)));
-    assert_eq!(compared["sameProject"], true);
+    let rig = project();
+    let files = [
+        ("Paper/main.tex", MAIN.replace('\n', "\r\n")),
+        ("Paper/ch.tex", CHAPTER.to_owned()),
+        ("__MACOSX/Paper/._main.tex", "litter".to_owned()),
+    ];
+    let zip = Zip::of(&rig, &files);
+    assert_eq!(zip.changes(), [""; 0]);
+    assert_eq!(zip.compared["same"], 2);
+    assert_eq!(zip.compared["sameProject"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn accepting_links_cannot_replace_the_zip_or_change_files_history_skips() {
-    use std::os::unix::fs::symlink;
-
-    let rig = Rig::open(&[("main.tex", MAIN), ("build/main.pdf", "built")]).await;
+    let rig = Rig::open(&[("main.tex", MAIN), ("build/main.pdf", "built")]);
     let root = rig.root();
     let settings = rig.read(".texlocal.json");
-    let zip = root.join("Paper.zip");
     let paths = ["Paper.zip", "copy.zip", "prefs.json", "linked/new.tex"];
-    let packed = zipped(&rig, &paths.map(|path| (path, "replacement")));
-    fs::copy(&packed, &zip).unwrap();
+    let path = root.join("Paper.zip");
+    write_zip(&path, &paths.map(|path| (path, "replacement")));
+    let packed = fs::read(&path).unwrap();
     symlink("Paper.zip", root.join("copy.zip")).unwrap();
     symlink(".texlocal.json", root.join("prefs.json")).unwrap();
     symlink("build", root.join("linked")).unwrap();
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    let zip = Zip::at(&rig, path);
     for path in paths {
-        let taken = accept(&rig, &zip, &[path], &compared);
-        assert_eq!(refused(taken).1, "no_zip_change", "{path}");
+        zip.refuses(&[path], ErrorKind::Invalid, "no_zip_change");
     }
-    assert_eq!(fs::read(zip).unwrap(), fs::read(packed).unwrap());
+    assert_eq!(fs::read(&zip.path).unwrap(), packed);
     assert_eq!(rig.read(".texlocal.json"), settings);
     assert!(!root.join("build/new.tex").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_names_for_one_target_cannot_overwrite_one_another() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
-    std::os::unix::fs::symlink("ch.tex", rig.root().join("copy.tex")).unwrap();
-    let zip = zipped(&rig, &[("ch.tex", THEIRS), ("copy.tex", "another")]);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    let both = accept(&rig, &zip, &["ch.tex", "copy.tex"], &compared);
-    assert_eq!(refused(both).1, "no_zip_change");
+    let rig = project();
+    symlink("ch.tex", rig.root().join("copy.tex")).unwrap();
+    let zip = Zip::of(&rig, &[("ch.tex", THEIRS), ("copy.tex", "another")]);
+    let both = ["ch.tex", "copy.tex"];
+    zip.refuses(&both, ErrorKind::Invalid, "no_zip_change");
     assert_eq!(rig.read("ch.tex"), CHAPTER);
-    accept(&rig, &zip, &["copy.tex"], &compared).unwrap();
+    zip.accept(&["copy.tex"]).unwrap();
     assert_eq!(rig.read("ch.tex"), "another");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hidden_top_folder_stays_out_of_the_comparison() {
-    let rig = Rig::open(&[("main.tex", MAIN)]).await;
-    let zip = zipped(&rig, &[(".cache/main.tex", "ignored")]);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert!(changes(&compared).is_empty());
-    assert_eq!(compared["sameProject"], false);
+    let rig = Rig::open(&[("main.tex", MAIN)]);
+    let zip = Zip::of(&rig, &[(".cache/main.tex", "ignored")]);
+    assert_eq!(zip.changes(), [""; 0]);
+    assert_eq!(zip.compared["sameProject"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zip_of_a_project_kept_in_one_folder_keeps_that_folder() {
-    let rig = Rig::open(&[("paper/main.tex", MAIN), ("paper/ch.tex", CHAPTER)]).await;
-    rig.call(
-        "SetSettings",
-        json!({ "patch": { "mainFile": "paper/main.tex" } }),
-    );
-    let zip = zipped(&rig, &[("paper/main.tex", MAIN), ("paper/ch.tex", THEIRS)]);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert_eq!(changes(&compared), ["paper/ch.tex changed"]);
-    assert_eq!(
-        (&compared["same"], &compared["sameProject"]),
-        (&json!(1), &json!(true))
-    );
+    let rig = Rig::open(&[("paper/main.tex", MAIN), ("paper/ch.tex", CHAPTER)]);
+    rig.set(json!({ "mainFile": "paper/main.tex" }));
+    let zip = Zip::of(&rig, &[("paper/main.tex", MAIN), ("paper/ch.tex", THEIRS)]);
+    assert_eq!(zip.changes(), ["paper/ch.tex changed"]);
+    assert_eq!(zip.compared["same"], 1);
+    assert_eq!(zip.compared["sameProject"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_binary_or_large_file_is_listed_but_its_lines_are_refused() {
     let large = "a line of a large file\n".repeat(50_000);
-    let rig = Rig::open(&[
-        ("main.tex", MAIN),
-        ("fig.png", "\0PNG one"),
-        ("data.csv", &large),
-    ])
-    .await;
-    let zip = zipped(
-        &rig,
-        &[
-            ("main.tex", MAIN),
-            ("fig.png", "\0PNG two"),
-            ("data.csv", &format!("{large}more\n")),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert_eq!(
-        changes(&compared),
-        ["data.csv changed large", "fig.png changed binary"]
-    );
+    let main = ("main.tex", MAIN);
+    let rig = Rig::open(&[main, ("fig.png", "\0PNG one"), ("data.csv", &large)]);
+    let larger = format!("{large}more\n");
+    let files = [main, ("fig.png", "\0PNG two"), ("data.csv", &larger)];
+    let zip = Zip::of(&rig, &files);
+    let changes = ["data.csv changed large", "fig.png changed binary"];
+    assert_eq!(zip.changes(), changes);
     for (path, id) in [("fig.png", "not_text"), ("data.csv", "too_large")] {
-        let diff = rig.reply(rig.send(SESSION, "ZipDiff", json!({ "zip": zip, "path": path })));
-        assert_eq!(refused(diff), (ErrorKind::Invalid, id.to_owned()));
+        let refused = zip.diff(path).unwrap_err();
+        assert_eq!(refused.kind_and_id(), (ErrorKind::Invalid, id));
     }
-    let taken = accept(&rig, &zip, &["fig.png"], &compared).unwrap();
+    let taken = zip.accept(&["fig.png"]).unwrap();
     assert_eq!(names(&taken["written"], "file"), ["fig.png"]);
-    assert_eq!(fs::read(rig.root().join("fig.png")).unwrap(), b"\0PNG two");
+    assert_eq!(rig.read("fig.png"), "\0PNG two");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unsaved_edits_count_as_the_projects_side() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
+    let rig = project();
     let doc = rig.open_document("ch.tex");
     doc.compose(true);
     doc.edit(0, 0, "% typed\n", None, false);
-    let on_disk = zipped(&rig, &[("main.tex", MAIN), ("ch.tex", CHAPTER)]);
-    let compared = rig.call("CompareZip", json!({ "zip": on_disk }));
-    assert_eq!(changes(&compared), ["ch.tex changed"]);
-    let diff = rig.call("ZipDiff", json!({ "zip": on_disk, "path": "ch.tex" }));
-    assert_eq!(
-        (rows(&diff, "removed"), rows(&diff, "added").len()),
-        (vec!["% typed".to_owned()], 0)
-    );
-    let typed = zipped(
-        &rig,
-        &[
-            ("main.tex", MAIN),
-            ("ch.tex", &format!("% typed\n{CHAPTER}")),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": typed }));
-    assert_eq!((changes(&compared), &compared["same"]), (vec![], &json!(2)));
+    let zip = Zip::of(&rig, &[("main.tex", MAIN), ("ch.tex", CHAPTER)]);
+    assert_eq!(zip.changes(), ["ch.tex changed"]);
+    assert_eq!(zip.diff("ch.tex").unwrap(), ["-% typed"]);
+    let typed = format!("% typed\n{CHAPTER}");
+    let zip = Zip::of(&rig, &[("main.tex", MAIN), ("ch.tex", &typed)]);
+    assert_eq!(zip.changes(), [""; 0]);
+    assert_eq!(zip.compared["same"], 2);
     assert_eq!(rig.read("ch.tex"), CHAPTER);
 }
 
@@ -285,21 +228,18 @@ async fn accepted_files_are_written_and_one_the_zip_lacks_goes_to_the_trash_afte
         ("notes.tex", "mine\n"),
         (gone.as_str(), "only here\n"),
     ];
-    let rig = Rig::open(&files).await;
-    let before = versions(&rig).len();
-    let zip = zipped(
-        &rig,
-        &[
-            ("main.tex", MAIN),
-            ("ch.tex", THEIRS),
-            ("refs.bib", "@book{a}\n@book{b}\n"),
-            ("notes.tex", "theirs\n"),
-            ("sections/new.tex", "new\r\n"),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    let chosen = ["ch.tex", "refs.bib", "sections/new.tex", gone.as_str()];
-    let taken = accept(&rig, &zip, &chosen, &compared).unwrap();
+    let rig = Rig::open(&files);
+    let before = rig.versions().len();
+    let files = [
+        ("main.tex", MAIN),
+        ("ch.tex", THEIRS),
+        ("refs.bib", "@book{a}\n@book{b}\n"),
+        ("notes.tex", "theirs\n"),
+        ("sections/new.tex", "new\r\n"),
+    ];
+    let zip = Zip::of(&rig, &files);
+    let mut chosen = ["ch.tex", "refs.bib", "sections/new.tex", gone.as_str()];
+    let taken = zip.accept(&chosen).unwrap();
     let (trashed, record) = in_trash(&gone);
     let _trashed = (Trashed(trashed.clone()), record.map(Trashed));
 
@@ -311,258 +251,185 @@ async fn accepted_files_are_written_and_one_the_zip_lacks_goes_to_the_trash_afte
     assert_eq!(fs::read_to_string(&trashed).unwrap(), "only here\n");
     let mut written = names(&taken["written"], "file");
     written.sort();
-    let mut expected = chosen.map(str::to_owned);
-    expected.sort();
-    assert_eq!(
-        (written, &taken["edits"]),
-        (expected.to_vec(), &Value::Null)
-    );
+    chosen.sort();
+    assert_eq!(written, chosen);
+    assert_eq!(taken["edits"], Value::Null);
     rig.section("tree", |tree| {
         let tree = tree.to_string();
         tree.contains("sections") && !tree.contains(&gone)
     });
 
-    let saved = versions(&rig);
+    let saved = rig.versions();
     assert_eq!(saved.len(), before + 1);
-    assert_eq!(
-        (&saved[0]["id"], &saved[0]["reason"]),
-        (&taken["snapshot"], &json!("zipChanges"))
-    );
+    assert_eq!(saved[0]["id"], taken["snapshot"]);
+    assert_eq!(saved[0]["reason"], "zipChanges");
     assert_eq!(saved[0]["reasonTitle"], "Before Changes from a Zip");
-    let again = rig.call("CompareZip", json!({ "zip": zip }));
-    assert_eq!(changes(&again), ["notes.tex changed"]);
+    let again = Zip::at(&rig, zip.path);
+    assert_eq!(again.changes(), ["notes.tex changed"]);
 
     rig.call("RestoreVersion", json!({ "id": taken["snapshot"] }));
-    assert_eq!(
-        (rig.read("main.tex"), rig.read("ch.tex")),
-        (MAIN.to_owned(), CHAPTER.to_owned())
-    );
-    assert_eq!(
-        (rig.read("refs.bib"), rig.read(&gone)),
-        ("@book{a}\r\n".to_owned(), "only here\n".to_owned())
-    );
+    assert_eq!(rig.read("main.tex"), MAIN);
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+    assert_eq!(rig.read("refs.bib"), "@book{a}\r\n");
+    assert_eq!(rig.read(&gone), "only here\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shown_document_takes_an_accepted_change_as_an_edit_over_its_saved_edits() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
+    let rig = project();
     let doc = rig.open_document("main.tex");
     doc.edit(0, 0, "% typed\n", None, false);
     let theirs = MAIN.replace("\\input{ch}", "\\input{ch}\n\\input{more}");
-    let zip = zipped(&rig, &[("main.tex", &theirs), ("ch.tex", CHAPTER)]);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    let taken = accept(&rig, &zip, &["main.tex"], &compared).unwrap();
-    assert_eq!(
-        (&taken["edits"]["path"], &taken["written"]),
-        (&json!("main.tex"), &json!([]))
-    );
+    let zip = Zip::of(&rig, &[("main.tex", &*theirs), ("ch.tex", CHAPTER)]);
+    let taken = zip.accept(&["main.tex"]).unwrap();
+    assert_eq!(taken["edits"]["path"], "main.tex");
+    assert_eq!(taken["written"], json!([]));
     assert_eq!(taken["edits"]["version"], doc.version());
     assert_eq!(rig.read("main.tex"), format!("% typed\n{MAIN}"));
     common::apply(&doc, &taken["edits"]["edits"][0]);
     assert_eq!(doc.with(|source| source.text()), theirs);
     let kept = json!({ "id": taken["snapshot"], "path": "main.tex" });
     let kept = rig.call("CompareVersion", kept);
-    assert_eq!(
-        (rows(&kept, "removed"), rows(&kept, "added")),
-        (vec!["% typed".to_owned()], vec!["\\input{more}".to_owned()])
-    );
+    assert_eq!(changed_lines(&kept), ["-% typed", "+\\input{more}"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zip_that_changed_since_it_was_compared_is_refused_and_changes_nothing() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
-    let before = versions(&rig).len();
-    let first = [("main.tex", MAIN), ("ch.tex", THEIRS)];
-    let zip = zipped(&rig, &first);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    zipped(&rig, &[("main.tex", MAIN), ("ch.tex", "another text\n")]);
-    let changed = (ErrorKind::Conflict, "zip_changed".to_owned());
-    assert_eq!(refused(accept(&rig, &zip, &["ch.tex"], &compared)), changed);
-    zipped(
-        &rig,
-        &[
-            ("main.tex", MAIN),
-            ("ch.tex", THEIRS),
-            ("more.tex", "more\n"),
-        ],
-    );
-    assert_eq!(refused(accept(&rig, &zip, &["ch.tex"], &compared)), changed);
-    fs::write(&zip, "not a zip").unwrap();
-    let unread = (ErrorKind::Invalid, "not_a_zip".to_owned());
-    assert_eq!(refused(accept(&rig, &zip, &["ch.tex"], &compared)), unread);
-    assert_eq!(
-        (rig.read("ch.tex"), versions(&rig).len()),
-        (CHAPTER.to_owned(), before)
-    );
+    let rig = project();
+    let before = rig.versions().len();
+    let main = ("main.tex", MAIN);
+    let zip = Zip::of(&rig, &[main, ("ch.tex", THEIRS)]);
+    write_zip(&zip.path, &[main, ("ch.tex", "another text\n")]);
+    zip.refuses(&["ch.tex"], ErrorKind::Conflict, "zip_changed");
+    let more = [main, ("ch.tex", THEIRS), ("more.tex", "more\n")];
+    write_zip(&zip.path, &more);
+    zip.refuses(&["ch.tex"], ErrorKind::Conflict, "zip_changed");
+    fs::write(&zip.path, "not a zip").unwrap();
+    zip.refuses(&["ch.tex"], ErrorKind::Invalid, "not_a_zip");
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+    assert_eq!(rig.versions().len(), before);
 
     // Packed again with the same files, it is still what was compared.
-    zipped(&rig, &[("ch.tex", THEIRS), ("main.tex", MAIN)]);
-    accept(&rig, &zip, &["ch.tex"], &compared).unwrap();
+    write_zip(&zip.path, &[("ch.tex", THEIRS), main]);
+    zip.accept(&["ch.tex"]).unwrap();
     assert_eq!(rig.read("ch.tex"), THEIRS);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_main_file_and_texlocals_own_files_stay_whatever_a_zip_holds() {
-    let rig = Rig::open(&[
-        ("main.tex", MAIN),
-        ("ch.tex", CHAPTER),
-        ("build/main.pdf", "built"),
-    ])
-    .await;
+    let built = ("build/main.pdf", "built");
+    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER), built]);
     let settings = rig.read(".texlocal.json");
-    let zip = zipped(
-        &rig,
-        &[
-            ("ch.tex", THEIRS),
-            (".texlocal.json", "{\"mainFile\":\"ch.tex\"}"),
-            (".texlocal-history/working.json", "{}"),
-            (".latexmkrc", "$pdf_mode = 1;"),
-            ("build/main.pdf", "theirs"),
-            ("sub/.hidden/a.tex", "a"),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    assert_eq!(changes(&compared), ["ch.tex changed"]);
-    assert_eq!(compared["sameProject"], false);
-    let unlisted = (ErrorKind::Invalid, "no_zip_change".to_owned());
+    let files = [
+        ("ch.tex", THEIRS),
+        (".texlocal.json", "{\"mainFile\":\"ch.tex\"}"),
+        (".texlocal-history/working.json", "{}"),
+        (".latexmkrc", "$pdf_mode = 1;"),
+        ("build/main.pdf", "theirs"),
+        ("sub/.hidden/a.tex", "a"),
+    ];
+    let zip = Zip::of(&rig, &files);
+    assert_eq!(zip.changes(), ["ch.tex changed"]);
+    assert_eq!(zip.compared["sameProject"], false);
     for path in [
         "main.tex",
         "build/main.pdf",
         ".latexmkrc",
         ".texlocal-history/working.json",
     ] {
-        assert_eq!(
-            refused(accept(&rig, &zip, &[path, "ch.tex"], &compared)),
-            unlisted,
-            "{path}"
-        );
+        zip.refuses(&[path, "ch.tex"], ErrorKind::Invalid, "no_zip_change");
     }
-    let reserved = accept(&rig, &zip, &[".texlocal.json"], &compared);
+    let reserved = zip.accept(&[".texlocal.json"]);
     assert_eq!(reserved.unwrap_err().kind, ErrorKind::Invalid);
-    assert_eq!(
-        (rig.read("main.tex"), rig.read("ch.tex")),
-        (MAIN.to_owned(), CHAPTER.to_owned())
-    );
-    assert_eq!(
-        (rig.read(".texlocal.json"), rig.read("build/main.pdf")),
-        (settings, "built".to_owned())
-    );
+    assert_eq!(rig.read("main.tex"), MAIN);
+    assert_eq!(rig.read("ch.tex"), CHAPTER);
+    assert_eq!(rig.read(".texlocal.json"), settings);
+    assert_eq!(rig.read("build/main.pdf"), "built");
     assert!(!rig.root().join(".latexmkrc").exists() && !rig.root().join("sub").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_that_would_leave_the_project_is_left_out_or_refused() {
-    let rig = Rig::open(&[
-        ("main.tex", MAIN),
-        ("ch.tex", CHAPTER),
-        ("mine.tex", "mine\n"),
-    ])
-    .await;
+    let (main, chapter) = (("main.tex", MAIN), ("ch.tex", CHAPTER));
+    let rig = Rig::open(&[main, chapter, ("mine.tex", "mine\n")]);
     let outside = rig.library.path("outside");
-    fs::create_dir(&outside).unwrap();
-    fs::write(outside.join("theirs.tex"), "outside\n").unwrap();
-    std::os::unix::fs::symlink(&outside, rig.root().join("linked")).unwrap();
-    let zip = zipped(
-        &rig,
-        &[
-            ("main.tex", MAIN),
-            ("ch.tex", CHAPTER),
-            ("../escape.tex", "x"),
-            ("sub/../../escape.tex", "x"),
-            ("/escape.tex", "x"),
-            ("linked/new.tex", "x"),
-        ],
-    );
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    common::write(&outside, &[("theirs.tex", "outside\n")]);
+    symlink(&outside, rig.root().join("linked")).unwrap();
+    let files = [
+        main,
+        chapter,
+        ("../escape.tex", "x"),
+        ("sub/../../escape.tex", "x"),
+        ("/escape.tex", "x"),
+        ("linked/new.tex", "x"),
+    ];
+    let zip = Zip::of(&rig, &files);
     let listed = [
         "linked/new.tex added",
         "linked/theirs.tex missing",
         "mine.tex missing",
     ];
-    assert_eq!(changes(&compared), listed);
-    let leads_out = (ErrorKind::Invalid, "zip_leads_out".to_owned());
+    assert_eq!(zip.changes(), listed);
     for path in ["linked/new.tex", "linked/theirs.tex"] {
-        let taken = accept(&rig, &zip, &[path, "mine.tex"], &compared);
-        assert_eq!(refused(taken), leads_out, "{path}");
+        zip.refuses(&[path, "mine.tex"], ErrorKind::Invalid, "zip_leads_out");
         assert_eq!(rig.read("mine.tex"), "mine\n", "{path}");
     }
     for path in ["../escape.tex", "sub/../../escape.tex", "/escape.tex"] {
-        let escapes = accept(&rig, &zip, &[path], &compared);
-        assert_eq!(escapes.unwrap_err().kind, ErrorKind::Invalid, "{path}");
-        let diff = rig.refuse("ZipDiff", json!({ "zip": zip, "path": path }));
-        assert_eq!(diff, ErrorKind::Invalid, "{path}");
+        let accepted = zip.accept(&[path]).unwrap_err();
+        let compared = zip.diff(path).unwrap_err();
+        let refused = [accepted.kind, compared.kind];
+        assert_eq!(refused, [ErrorKind::Invalid; 2], "{path}");
     }
-    assert_eq!(
-        fs::read_to_string(outside.join("theirs.tex")).unwrap(),
-        "outside\n"
-    );
+    let theirs = fs::read_to_string(outside.join("theirs.tex")).unwrap();
+    assert_eq!(theirs, "outside\n");
     assert!(!outside.join("new.tex").exists());
     // The editor receives an edit directly for an open file. It has the same project boundary.
     let doc = rig.open_document("linked/theirs.tex");
-    let zip = zipped(&rig, &[("main.tex", MAIN), ("linked/theirs.tex", "new\n")]);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
-    let taken = accept(&rig, &zip, &["linked/theirs.tex"], &compared);
-    assert_eq!(refused(taken), leads_out);
+    let zip = Zip::of(&rig, &[main, ("linked/theirs.tex", "new\n")]);
+    zip.refuses(&["linked/theirs.tex"], ErrorKind::Invalid, "zip_leads_out");
     assert_eq!(doc.with(|source| source.text()), "outside\n");
-    for escaped in [
-        rig.root().join("escape.tex"),
-        rig.library.path("escape.tex"),
-    ] {
-        assert!(!escaped.exists(), "{escaped:?}");
+    for folder in [rig.root(), rig.library.path("")] {
+        assert!(!folder.join("escape.tex").exists(), "{folder:?}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_refused_a_zips_changes() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
-    let zip = zipped(&rig, &[("main.tex", MAIN), ("ch.tex", THEIRS)]);
-    let compared = rig.call("CompareZip", json!({ "zip": zip }));
+    let rig = project();
+    let Zip { path, compared, .. } = Zip::of(&rig, &[("main.tex", MAIN), ("ch.tex", THEIRS)]);
+    let accept = json!({ "zip": path, "paths": ["ch.tex"], "compared": compared["compared"] });
     for (command, args) in [
-        ("CompareZip", json!({ "zip": zip })),
-        ("ZipDiff", json!({ "zip": zip, "path": "ch.tex" })),
-        (
-            "AcceptZip",
-            json!({ "zip": zip, "paths": ["ch.tex"], "compared": compared["compared"] }),
-        ),
+        ("CompareZip", json!({ "zip": path })),
+        ("ZipDiff", json!({ "zip": path, "path": "ch.tex" })),
+        ("AcceptZip", accept),
     ] {
-        let refused = rig.sessions.ask(SESSION, command, args).await.unwrap_err();
-        assert_eq!(refused.message.id, "zip_not_for_agents", "{command}");
+        let refused = rig.agent().refusal(command, args);
+        assert_eq!(refused.id(), "zip_not_for_agents", "{command}");
     }
     assert_eq!(rig.read("ch.tex"), CHAPTER);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replacement_that_would_prevent_restoring_the_original_is_refused() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("plot.pdf", "original")]).await;
+    let main = ("main.tex", MAIN);
+    let rig = Rig::open(&[main, ("plot.pdf", "original")]);
     let large = "a".repeat((20 << 20) + 1);
-    let zip = zipped(&rig, &[("main.tex", MAIN), ("plot.pdf", &large)]);
-    let compared = rig.call("CompareZip", json!({"zip":zip}));
-    let taken = accept(&rig, &zip, &["plot.pdf"], &compared);
-    assert_eq!(refused(taken).1, "too_large_to_keep");
+    let zip = Zip::of(&rig, &[main, ("plot.pdf", &large)]);
+    zip.refuses(&["plot.pdf"], ErrorKind::Invalid, "too_large_to_keep");
     assert_eq!(rig.read("plot.pdf"), "original");
     fs::write(rig.root().join("plot.pdf"), &large).unwrap();
-    let zip = zipped(&rig, &[("main.tex", MAIN)]);
-    let compared = rig.call("CompareZip", json!({"zip":zip}));
-    let taken = accept(&rig, &zip, &["plot.pdf"], &compared);
-    assert_eq!(refused(taken).1, "too_large_to_keep");
+    let zip = Zip::of(&rig, &[main]);
+    zip.refuses(&["plot.pdf"], ErrorKind::Invalid, "too_large_to_keep");
     assert!(rig.root().join("plot.pdf").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_document_never_receives_a_lossy_zip_edit() {
-    let rig = Rig::open(&[("main.tex", MAIN), ("ch.tex", CHAPTER)]).await;
+    let rig = project();
     let doc = rig.open_document("ch.tex");
     for bytes in [b"caf\xe9\n", b"abc\0d"] {
-        let zip = rig.library.path("legacy.zip");
-        let mut archive = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
-        archive
-            .start_file("ch.tex", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        archive.write_all(bytes).unwrap();
-        archive.finish().unwrap();
-        let compared = rig.call("CompareZip", json!({"zip":zip}));
-        let taken = accept(&rig, &zip, &["ch.tex"], &compared);
-        assert_eq!(refused(taken).1, "not_text");
+        let zip = Zip::of(&rig, &[("ch.tex", bytes)]);
+        zip.refuses(&["ch.tex"], ErrorKind::Invalid, "not_text");
         assert_eq!(doc.with(|s| s.text()), CHAPTER);
     }
 }

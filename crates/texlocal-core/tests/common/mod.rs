@@ -1,26 +1,96 @@
 #![allow(dead_code)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use texlocal_core::service::Service;
 use texlocal_core::session::{LiveEvent, LiveRun, Preview, Project, RunEnd, Sessions, Sink};
 use texlocal_core::{CoreError, ErrorKind};
 use texlocal_latex::templates::ProjectTemplate;
+use tokio::runtime::Handle;
+use tokio::task::block_in_place;
 
 #[derive(Debug, Deserialize)]
 pub struct Refused {
     pub kind: ErrorKind,
     pub message: Value,
+}
+
+impl Refused {
+    pub fn id(&self) -> &str {
+        self.message["id"].as_str().unwrap()
+    }
+
+    pub fn text(&self) -> &str {
+        self.message["text"].as_str().unwrap()
+    }
+
+    pub fn kind_and_id(&self) -> (ErrorKind, &str) {
+        (self.kind, self.id())
+    }
+}
+
+impl From<CoreError> for Refused {
+    fn from(err: CoreError) -> Self {
+        let (kind, message) = (err.kind, json!(err.message));
+        Self { kind, message }
+    }
+}
+
+/// Runs what the test waits on to its end. The test's thread blocks, as it does for each reply.
+pub fn wait<T>(work: impl Future<Output = T>) -> T {
+    block_in_place(|| Handle::current().block_on(work))
+}
+
+/// What requests can be sent to: the library, one of its sessions, the app's whole library or an agent's side of a
+/// session.
+pub trait Asks {
+    fn ask(&self, command: &str, args: Value) -> Result<Value, Refused>;
+
+    #[track_caller]
+    fn call(&self, command: &str, args: Value) -> Value {
+        let answer = self.ask(command, args);
+        answer.unwrap_or_else(|err| panic!("{command}: {err:?}"))
+    }
+
+    #[track_caller]
+    fn refusal(&self, command: &str, args: Value) -> Refused {
+        self.ask(command, args).expect_err(command)
+    }
+
+    #[track_caller]
+    fn refuses(&self, command: &str, args: Value, kind: ErrorKind) {
+        let asked = format!("{command} {args}");
+        let refused = self.ask(command, args).expect_err(&asked);
+        assert_eq!(refused.kind, kind, "{asked}");
+    }
+
+    /// The latest first.
+    #[track_caller]
+    fn versions(&self) -> Vec<Value> {
+        let versions = self.call("ListVersions", json!({}));
+        versions.as_array().unwrap().clone()
+    }
+
+    #[track_caller]
+    fn reasons(&self) -> Vec<Value> {
+        let versions = self.versions().into_iter();
+        versions
+            .map(|mut version| version["reason"].take())
+            .collect()
+    }
 }
 
 pub struct Library {
@@ -32,8 +102,8 @@ impl Library {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (data, state) = (dir.path().join("data"), dir.path().join("state"));
-        std::fs::create_dir(&data).unwrap();
-        std::fs::create_dir(&state).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&state).unwrap();
         let helpers = std::env::var_os("TEXLOCAL_TEXPRESSO")
             .and_then(|program| Some(Path::new(&program).parent()?.to_path_buf()));
         let service = Arc::new(Service::new(data, state, helpers));
@@ -44,21 +114,9 @@ impl Library {
         self.dir.path().join(rel)
     }
 
-    pub async fn call(&self, command: &str, args: Value) -> Value {
-        answer(command, self.service.call(command, args).await)
-    }
-
-    pub async fn refuse(&self, command: &str, args: Value) -> ErrorKind {
-        self.service.call(command, args).await.unwrap_err().kind
-    }
-
-    pub async fn create(&self, name: &str, template: &str) -> String {
-        let made = self
-            .call(
-                "CreateProject",
-                json!({ "name": name, "template": template }),
-            )
-            .await;
+    pub fn create(&self, name: &str, template: &str) -> String {
+        let made = json!({ "name": name, "template": template });
+        let made = self.call("CreateProject", made);
         made["id"].as_str().unwrap().to_owned()
     }
 
@@ -69,10 +127,27 @@ impl Library {
     pub fn project_root(&self, id: &str) -> PathBuf {
         self.service.project(id).unwrap().root
     }
+
+    /// What the app's own settings file holds, or an empty object before there is one.
+    pub fn app_settings(&self) -> Value {
+        let file = self.path("state/.texlocal-app.json");
+        file.exists().then(|| read_json(&file)).unwrap_or(json!({}))
+    }
+
+    pub fn set_app_settings(&self, settings: &Value) {
+        let file = self.path("state/.texlocal-app.json");
+        fs::write(file, settings.to_string()).unwrap();
+    }
 }
 
-fn answer(command: &str, result: Result<Value, impl std::fmt::Debug>) -> Value {
-    result.unwrap_or_else(|err| panic!("{command}: {err:?}"))
+impl Asks for Library {
+    fn ask(&self, command: &str, args: Value) -> Result<Value, Refused> {
+        wait(self.service.call(command, args)).map_err(Refused::from)
+    }
+}
+
+pub fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
 pub fn names(list: &Value, key: &str) -> Vec<String> {
@@ -97,20 +172,79 @@ pub fn templates() -> Vec<(String, &'static [(&'static str, &'static str)])> {
 pub fn write(root: &Path, files: &[(&str, &str)]) {
     for (rel, text) in files {
         let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
+}
+
+pub fn chmod(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Writes a script and lets it run. A child process writes it: one forked by another test while this one had the file
+/// open for writing would keep it from being run.
+pub fn program(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let written = Command::new("sh")
+        .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
+        .arg(path)
+        .arg(script)
+        .status();
+    assert!(written.unwrap().success());
+}
+
+/// Writes a zip of `files`, each under the name it has in the zip.
+pub fn write_zip<T: AsRef<[u8]>>(path: &Path, files: &[(&str, T)]) {
+    let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+    for (entry, bytes) in files {
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(*entry, options).unwrap();
+        zip.write_all(bytes.as_ref()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+/// Every entry of a zip with what it holds, by name.
+pub fn read_zip(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+    let mut entries = BTreeMap::new();
+    for at in 0..zip.len() {
+        let mut entry = zip.by_index(at).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        entries.insert(entry.name().unwrap().into_owned(), bytes);
+    }
+    entries
+}
+
+/// The lines a comparison's rows change, in order: "-" before one taken out and "+" before one put in.
+pub fn changed_lines(rows: &Value) -> Vec<String> {
+    let rows = rows.as_array().unwrap().iter();
+    let changed = rows.filter(|row| row["type"] != "same").map(|row| {
+        let sign = if row["type"] == "added" { "+" } else { "-" };
+        format!("{sign}{}", row["value"].as_str().unwrap())
+    });
+    changed.collect()
 }
 
 pub struct Trashed(pub PathBuf);
 
 impl Drop for Trashed {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0).or_else(|_| std::fs::remove_file(&self.0));
+        let _ = fs::remove_dir_all(&self.0).or_else(|_| fs::remove_file(&self.0));
     }
 }
 
-const PATIENCE: Duration = Duration::from_secs(120);
+/// What a library's sessions are given to tell the app through, and what they said.
+pub fn listener() -> (Box<dyn Fn(String) + Send + Sync>, Receiver<Value>) {
+    let (tx, said) = channel();
+    let listener = move |event: String| {
+        let _ = tx.send(serde_json::from_str(&event).unwrap());
+    };
+    (Box::new(listener), said)
+}
+
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 #[track_caller]
 pub fn wait_until(why: &str, done: impl Fn() -> bool) {
@@ -136,42 +270,35 @@ pub struct Rig {
 pub const SESSION: u64 = 1;
 
 impl Rig {
-    pub async fn open(files: &[(&str, &str)]) -> Self {
-        Self::open_with(files, |_| {}).await
+    pub fn open(files: &[(&str, &str)]) -> Self {
+        Self::open_with(files, |_| {})
     }
 
-    pub async fn open_with(files: &[(&str, &str)], prepare: impl FnOnce(&Library)) -> Self {
-        Self::start(files, prepare, None).await
+    pub fn open_with(files: &[(&str, &str)], prepare: impl FnOnce(&Library)) -> Self {
+        Self::start(files, prepare, None)
     }
 
-    pub async fn previewing(
+    pub fn previewing(
         files: &[(&str, &str)],
         prepare: impl FnOnce(&Library),
     ) -> (Self, Arc<FakePreview>) {
         let preview = Arc::new(FakePreview::default());
-        let rig = Self::start(files, prepare, Some(Arc::clone(&preview))).await;
+        let rig = Self::start(files, prepare, Some(Arc::clone(&preview)));
         (rig, preview)
     }
 
-    async fn start(
+    fn start(
         files: &[(&str, &str)],
         prepare: impl FnOnce(&Library),
         preview: Option<Arc<FakePreview>>,
     ) -> Self {
         let library = Library::new();
-        let id = library.create("P", "blank").await;
+        let id = library.create("P", "blank");
         let root = library.project_root(&id);
-        std::fs::remove_file(root.join("main.tex")).unwrap();
+        fs::remove_file(root.join("main.tex")).unwrap();
         write(&root, files);
         prepare(&library);
-        let (tx, events) = channel();
-        let tx = Mutex::new(tx);
-        let listener = Box::new(move |said: String| {
-            let _ = tx
-                .lock()
-                .unwrap()
-                .send(serde_json::from_str::<Value>(&said).unwrap());
-        });
+        let (listener, events) = listener();
         let service = Arc::clone(&library.service);
         let sessions = Arc::new(match preview {
             Some(preview) => {
@@ -195,7 +322,7 @@ impl Rig {
         let tex = |e: &Value| e["type"] == "library" && e["value"]["type"] == "tex";
         rig.tex = rig.find(tex)["value"]["value"].take();
         rig.forget();
-        rig.call("OpenProject", json!({ "id": rig.id, "autoCompile": false }));
+        rig.open_in(SESSION, &rig.id);
         rig
     }
 
@@ -205,29 +332,45 @@ impl Rig {
 
     #[track_caller]
     pub fn read(&self, rel: &str) -> String {
-        std::fs::read_to_string(self.root().join(rel)).unwrap()
+        fs::read_to_string(self.root().join(rel)).unwrap()
+    }
+
+    pub fn session(&self, id: u64) -> Session<'_> {
+        Session(self, id)
+    }
+
+    /// The whole library as the app asks it, whose events and replies come to the rig.
+    pub fn app(&self) -> App<'_> {
+        App(self)
+    }
+
+    pub fn agent(&self) -> Agent<'_> {
+        Agent(self)
     }
 
     #[track_caller]
-    pub fn call(&self, command: &str, args: Value) -> Value {
-        self.call_to(SESSION, command, args)
+    pub fn open_in(&self, session: u64, project: impl Serialize) -> Value {
+        let open = json!({ "id": project, "autoCompile": false });
+        self.session(session).call("OpenProject", open)
+    }
+
+    /// Adds a folder to the library in place. The project it is there.
+    #[track_caller]
+    pub fn add_folder(&self, folder: &Path) -> Value {
+        self.app().call("OpenPath", json!({ "path": folder }))["project"].take()
     }
 
     #[track_caller]
-    pub fn call_to(&self, session: u64, command: &str, args: Value) -> Value {
-        answer(command, self.reply(self.send(session, command, args)))
+    pub fn set(&self, patch: Value) {
+        self.call("SetSettings", json!({ "patch": patch }));
     }
 
+    /// Builds the project and waits for the build to end.
     #[track_caller]
-    pub fn refuse(&self, command: &str, args: Value) -> ErrorKind {
-        self.reply(self.send(SESSION, command, args))
-            .unwrap_err()
-            .kind
-    }
-
-    #[track_caller]
-    pub fn ask_library(&self, command: &str, args: Value) -> Result<Value, Refused> {
-        self.reply(self.send_library(command, args))
+    pub fn build(&self) -> Value {
+        self.call("Compile", json!({}));
+        self.event("buildFinished", |_| true);
+        self.section("build", |b| !b["result"].is_null())
     }
 
     pub fn send_library(&self, command: &str, args: Value) -> u64 {
@@ -372,6 +515,37 @@ impl Rig {
     pub fn forget(&self) {
         self.seen.lock().unwrap().clear();
         while self.events.try_recv().is_ok() {}
+    }
+}
+
+pub struct Session<'a>(&'a Rig, u64);
+pub struct App<'a>(&'a Rig);
+pub struct Agent<'a>(&'a Rig);
+
+impl Asks for Rig {
+    #[track_caller]
+    fn ask(&self, command: &str, args: Value) -> Result<Value, Refused> {
+        self.session(SESSION).ask(command, args)
+    }
+}
+
+impl Asks for Session<'_> {
+    #[track_caller]
+    fn ask(&self, command: &str, args: Value) -> Result<Value, Refused> {
+        self.0.reply(self.0.send(self.1, command, args))
+    }
+}
+
+impl Asks for App<'_> {
+    #[track_caller]
+    fn ask(&self, command: &str, args: Value) -> Result<Value, Refused> {
+        self.0.reply(self.0.send_library(command, args))
+    }
+}
+
+impl Asks for Agent<'_> {
+    fn ask(&self, command: &str, args: Value) -> Result<Value, Refused> {
+        wait(self.0.sessions.ask(SESSION, command, args)).map_err(Refused::from)
     }
 }
 
@@ -567,9 +741,7 @@ pub fn apply(doc: &texlocal_core::session::Document, edit: &Value) -> bool {
 
 /// Whether Pandoc 3.1.6 or later is installed for the tests that run it; they pass without it.
 pub fn pandoc() -> bool {
-    let said = std::process::Command::new("pandoc")
-        .arg("--version")
-        .output();
+    let said = Command::new("pandoc").arg("--version").output();
     let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
     let found = said.is_ok_and(|said| {
         let version = said.split_whitespace().nth(1).unwrap_or_default();
