@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use texlocal_latex::facts::Facts;
-use texlocal_latex::file_kind;
 use texlocal_latex::project::Scan;
 use texlocal_latex::syntax::{Installed, Source, SourceDocument, TextEdit};
+use texlocal_latex::{file_kind, is_source};
 
 pub fn run(doc: &mut SourceDocument, command: &str, args: Value) -> Value {
     Source::call(doc, command, args).expect(command)
@@ -30,5 +30,7 @@ pub fn scan(files: &[(&str, &str)], installed: Installed) -> Scan {
         )
     };
     let names = files.iter().map(|(name, _)| (*name).to_owned()).collect();
-    Scan::new(files.iter().map(read).collect(), names, Arc::new(installed))
+    // As the core reads a project: every file is named, and only the sources have facts.
+    let sources = files.iter().filter(|(name, _)| is_source(name));
+    Scan::new(sources.map(read).collect(), names, Arc::new(installed))
 }

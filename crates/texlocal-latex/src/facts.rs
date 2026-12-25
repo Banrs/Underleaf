@@ -187,7 +187,8 @@ impl Input {
         let place = Place::of(text, at);
         let input = Self {
             before: 0,
-            name: name.trim().to_owned(),
+            // TeX takes the quotes around a name with spaces off.
+            name: name.trim().replace('"', ""),
             folder,
             place,
         };
@@ -252,7 +253,6 @@ impl Facts {
             prose: Reading::whole(&text),
             structure: Structure::default(),
             title: None,
-            heading_line: None,
             comments: Vec::new(),
         };
         let scanner = Scanner::whole(&text.units, &mut reader);
@@ -304,7 +304,6 @@ struct Reader<'a> {
     prose: Reading<'a>,
     structure: Structure,
     title: Option<(usize, String)>,
-    heading_line: Option<usize>,
     comments: Vec<usize>,
 }
 
@@ -428,16 +427,13 @@ impl Reader<'_> {
 
     fn titled(&mut self, depth: Option<usize>, name_end: usize) {
         let (title, _) = braced(&self.text.units, name_end);
+        // A title with a parameter in it is a macro's, not one the document has.
+        let title = title.filter(|(title, _)| !title.replace("\\#", "").contains('#'));
         let title = title.map(|(title, at)| (at.end, plain_title(&title)));
-        if let Some(depth) = depth {
+        if let Some((depth, (_, title))) = depth.zip(title.as_ref()) {
             let line = self.text.line_index(name_end as u32) + 1;
-            if self.heading_line != Some(line)
-                && let Some((_, title)) = &title
-            {
-                let heading = Heading::new(depth, title.clone(), line);
-                self.facts.headings.push(heading);
-            }
-            self.heading_line = Some(line);
+            let heading = Heading::new(depth, title.clone(), line);
+            self.facts.headings.push(heading);
         }
         self.title = title.and_then(|(end, title)| Some((end, title?)));
     }

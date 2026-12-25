@@ -73,6 +73,24 @@ fn checks_trust_inputs_tex_has_and_skip_citations_without_their_bib() {
 }
 
 #[test]
+fn checks_say_nothing_of_names_only_tex_can_know() {
+    let bbl = "\\begin{document}\n\\cite{a}\n\\input{main.bbl}\n\\end{document}\n";
+    let files = [("main.tex", bbl), ("main.bbl", "\\bibitem{a}")];
+    assert!(found(&project(&files, &["article"])).is_empty());
+    let label = "\\newcommand{\\eql}[1]{\\label{eq:#1}}\n\\eql{sum} \\ref{eq:sum}\n";
+    assert!(found(&project(&[("main.tex", label)], &[])).is_empty());
+}
+
+#[test]
+fn an_input_named_in_quotes_is_the_file_without_them() {
+    let files = [
+        ("main.tex", "\\input{\"my part\"}\n\\ref{here}\n"),
+        ("my part.tex", "\\label{here}\n"),
+    ];
+    assert!(found(&project(&files, &["article"])).is_empty());
+}
+
+#[test]
 fn checks_read_what_the_import_package_brings_in_from_the_folders_it_reads_from() {
     let main = "\\begin{document}\n\\import{a/}{sub/file}\n\\inputfrom{c}{d}\n\
         See \\ref{in-x}, \\ref{in-y} and \\ref{in-d}.\n\\end{document}\n";
@@ -283,6 +301,18 @@ fn the_outline_nests_headings_across_inputs_and_counts_words() {
     assert_eq!(lone.files, ["lone.tex"]);
     let shown = project::analyze(&scan, Some("main.tex"), Some("ch.tex"));
     assert_eq!(shown.files, ["main.tex", "ch.tex"]);
+}
+
+#[test]
+fn the_outline_has_every_heading_of_a_line_and_none_a_macro_makes() {
+    let main = "\\newcommand{\\topic}[1]{\\section{#1}}\n\\chapter{One}\\section{C\\# at once}\n";
+    let outline = project::analyze(&project(&[("main.tex", main)], &[]), Some("main.tex"), None);
+    let titles: Vec<_> = outline
+        .outline
+        .iter()
+        .map(|h| (&*h.title, h.line))
+        .collect();
+    assert_eq!(titles, [("One", 2), ("C# at once", 2)]);
 }
 
 #[test]

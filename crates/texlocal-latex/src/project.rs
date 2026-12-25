@@ -211,6 +211,8 @@ struct Walk<'a> {
     labels: Vec<(&'a str, &'a Named)>,
     slips: Vec<(&'a str, &'a Slip)>,
     missing: Vec<(&'a str, &'a Input)>,
+    /// Whether an input is a file whose facts aren't read, such as a `.bbl`.
+    unread: bool,
     outline: Vec<Heading>,
     words: usize,
 }
@@ -233,6 +235,7 @@ impl<'a> Walk<'a> {
             labels: Vec::new(),
             slips: Vec::new(),
             missing: Vec::new(),
+            unread: false,
             outline: Vec::new(),
             words: 0,
         };
@@ -246,6 +249,7 @@ impl<'a> Walk<'a> {
             return;
         }
         let Some((file, facts)) = scan.facts.get_key_value(file) else {
+            self.unread = true;
             return;
         };
         let file = file.as_str();
@@ -367,7 +371,9 @@ pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
         messages::label_defined_twice(name, line, file)
     });
 
-    if !packages.contains("xr") && !packages.contains("xr-hyperref") {
+    // A label a macro makes from its argument has a name only TeX knows.
+    let labels_known = walk.labels.iter().all(|(_, label)| literal(&label.name));
+    if labels_known && !packages.contains("xr") && !packages.contains("xr-hyperref") {
         let mut labels: HashSet<&str> = walk.labels.iter().map(|(_, l)| l.name.as_str()).collect();
         if packages.contains("lastpage") {
             labels.extend(["LastPage", "VeryLastPage"]);
@@ -393,7 +399,7 @@ pub fn check(scan: &Scan, main: &str) -> Vec<LogItem> {
     items.extend(twice(entries.iter().copied(), |name, line, file| {
         messages::citation_defined_twice(name, line, file)
     }));
-    if every_bib_found {
+    if every_bib_found && !walk.unread {
         let bibitems = reached().flat_map(|(_, facts)| read(facts, &facts.defined.citations));
         let mut keys: HashSet<&str> = bibitems.map(|c| c.name.as_str()).collect();
         keys.extend(entries.iter().map(|(_, c)| c.name.as_str()));
