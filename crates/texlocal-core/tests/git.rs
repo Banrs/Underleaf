@@ -390,27 +390,19 @@ async fn stage_and_unstage_only_touch_the_files_chosen_even_for_pattern_names() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn discarding_a_staged_deletion_keeps_the_restored_file_when_its_name_has_been_reused() {
+async fn a_discard_restores_a_file_whose_name_was_reused_and_forgets_a_new_one_already_removed() {
     let rig = open(&[("main.tex", MAIN), ("ch.tex", "first\n")]).await;
     rig.call("GitInit", json!({}));
     commit_all(&rig, "First");
     let root = rig.root();
     git(&rig.library, &root, &["rm", "--cached", "ch.tex"]);
     fs::write(root.join("ch.tex"), "another\n").unwrap();
-    let discarded = rig.call("GitDiscard", json!({ "paths": ["ch.tex"] }));
-    assert_eq!(files(&discarded), Vec::<String>::new());
+    fs::write(root.join("new.tex"), "new\n").unwrap();
+    rig.call("GitStage", json!({ "paths": ["new.tex"] }));
+    fs::remove_file(root.join("new.tex")).unwrap();
+    let discarded = rig.call("GitDiscard", json!({ "paths": ["ch.tex", "new.tex"] }));
+    assert_eq!(files(&discarded), [""; 0]);
     assert_eq!(rig.read("ch.tex"), "first\n");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn discarding_a_new_file_that_was_already_removed_just_unstages_it() {
-    let rig = open(&[("main.tex", MAIN), ("ch.tex", "first\n")]).await;
-    rig.call("GitInit", json!({}));
-    let paths = json!({ "paths": ["ch.tex"] });
-    rig.call("GitStage", paths.clone());
-    fs::remove_file(rig.root().join("ch.tex")).unwrap();
-    let discarded = rig.call("GitDiscard", paths);
-    assert_eq!(files(&discarded), ["main.tex - untracked"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

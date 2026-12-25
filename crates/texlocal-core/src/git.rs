@@ -245,11 +245,17 @@ impl Git {
     }
 
     pub async fn status(&self) -> Result<GitState, CoreError> {
-        if self.top().is_none() {
-            return Ok(GitState::default());
+        match self.top() {
+            Some(_) => Ok(self.opened().await?.2),
+            None => Ok(GitState::default()),
         }
+    }
+
+    /// The repository, as `repository` gives it, and its state.
+    async fn opened(&self) -> Result<(PathBuf, Config, GitState), CoreError> {
         let (top, config) = self.repository().await?;
-        self.state(&top, &config).await
+        let state = self.state(&top, &config).await?;
+        Ok((top, config, state))
     }
 
     async fn state(&self, top: &Path, config: &Config) -> Result<GitState, CoreError> {
@@ -336,8 +342,7 @@ impl Git {
     }
 
     pub async fn stage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+        let (top, config, state) = self.opened().await?;
         // Git refuses to add a file whose deletion is staged already.
         let settled = state.files.iter().filter(|file| file.unstaged.is_none());
         let settled: BTreeSet<_> = settled.map(|file| file.path.as_str()).collect();
@@ -351,8 +356,7 @@ impl Git {
     }
 
     pub async fn unstage(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+        let (top, config, state) = self.opened().await?;
         let paths = state.changed(paths);
         // 'reset --' without paths unstages the entire repository.
         if !paths.is_empty() {
@@ -364,8 +368,7 @@ impl Git {
 
     /// Puts the files back as the last commit has them, staged and not; a file it hasn't goes to the Trash.
     pub async fn discard(&self, paths: &[RelPath]) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+        let (top, config, state) = self.opened().await?;
         let changed = state.changed(paths);
         if changed.is_empty() {
             return Ok(state);
@@ -406,8 +409,7 @@ impl Git {
         if message.is_empty() {
             return Err(CoreError::bad_request(messages::commit_needs_message()));
         }
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+        let (top, _, state) = self.opened().await?;
         if state.conflicted() {
             return Err(CoreError::conflict(messages::conflicts_left()));
         }
@@ -416,7 +418,7 @@ impl Git {
         }
         // Other files can be staged between checking the index and making the commit.
         if !state.merging && top != self.root {
-            self.commit_folder(&top, &config, message).await?;
+            self.commit_folder(&top, message).await?;
         } else {
             let commit = ["commit", "--quiet", "--no-verify", "--message", message];
             self.local(&top, commit).await?;
@@ -429,12 +431,7 @@ impl Git {
     /// as they were. Its tree is put together in an index of its own, so the repository's index keeps what it holds
     /// and what is staged elsewhere stays staged. `git commit` takes the whole index, or with paths what the files
     /// hold rather than what is staged.
-    async fn commit_folder(
-        &self,
-        top: &Path,
-        config: &Config,
-        message: &str,
-    ) -> Result<(), CoreError> {
+    async fn commit_folder(&self, top: &Path, message: &str) -> Result<(), CoreError> {
         let git_dir = self.local(top, ["rev-parse", "--git-dir"]).await?;
         let scratch = temp_builder().tempdir_in(self.root.join(git_dir.trim_end()))?;
         let index = Some(scratch.path().join("index"));
@@ -455,13 +452,8 @@ impl Git {
         let mut commit = vec!["commit-tree", "-m", message];
         commit.extend(head.iter().flat_map(|head| ["-p", head.as_str()]));
         // `commit-tree` signs only when told to, where `commit` goes by the person's setting.
-        if config.get("commit.gpgsign").is_some()
-            && self
-                .local(top, ["config", "--bool", "commit.gpgsign"])
-                .await?
-                .trim()
-                == "true"
-        {
+        let signs = "config --bool --default false --get commit.gpgsign".split(' ');
+        if self.local(top, signs).await?.trim() == "true" {
             commit.push("-S");
         }
         commit.push(tree.trim());
@@ -487,8 +479,8 @@ impl Git {
     /// Merges the upstream's new commits. Stopped by conflicts, the merge is left for the person to resolve. Refused
     /// while conflicts are left from before: Git merges nothing then, and conflicts after it wouldn't be this pull's.
     pub async fn pull(&self) -> Result<GitState, CoreError> {
-        let (top, config) = self.repository().await?;
-        if self.state(&top, &config).await?.conflicted() {
+        let (top, config, state) = self.opened().await?;
+        if state.conflicted() {
             return Err(CoreError::conflict(messages::conflicts_left()));
         }
         let pull = "pull --no-rebase --no-edit --no-stat --no-recurse-submodules --upload-pack=git-upload-pack";
@@ -503,8 +495,7 @@ impl Git {
 
     /// Pushes the branch to its upstream, setting it on the first push to the only remote. Never forced.
     pub async fn push(&self) -> Result<(), CoreError> {
-        let (top, config) = self.repository().await?;
-        let state = self.state(&top, &config).await?;
+        let (top, config, state) = self.opened().await?;
         let no_upstream = || CoreError::bad_request(messages::no_upstream());
         let branch = state.branch.ok_or_else(no_upstream)?;
         let remote = config.remote(Some(&branch)).ok_or_else(no_upstream)?;
