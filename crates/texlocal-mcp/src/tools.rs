@@ -1,5 +1,6 @@
 //! The tools an agent calls, each a request to the session of an open project.
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,14 +14,14 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use texlocal_core::agents::Agent;
 use texlocal_core::agents::AgentActivity::{Compiling, Working};
 use texlocal_core::session::{ProjectOpen, Sessions};
 use texlocal_core::{CoreError, messages};
 
-use crate::text;
+use crate::text::{self, Change, Paged, items, str};
 
 const INSTRUCTIONS: &str = "These tools work on the LaTeX projects open in TeXLocal as its editor has them, unsaved \
 edits included. Paths are relative to the project's folder, and lines and pages count from 1. A tool works on the \
@@ -101,21 +102,21 @@ fn real(path: &Path) -> PathBuf {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
-/// Leaves a field out of what is sent, without marking it write-only in the tool's schema, as `skip_serializing` does.
-fn always<T>(_: &T) -> bool {
-    true
+/// Sends what an agent left out as false, as the requests have no default.
+fn or_false<S: Serializer>(asked: &Option<bool>, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_bool(asked.unwrap_or(false))
 }
 
-/// Structs of a tool's arguments, each with `project` first. Without it, those that match a request serialise to it.
+/// Structs of a tool's arguments, each with `project` first. They serialise to the tool's request, which `Call::ask`
+/// takes the project and the page from.
 macro_rules! on_project {
-    ($($name:ident { $($(#[doc = $doc:literal])* $field:ident: $ty:ty,)* })*) => {$(
+    ($($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty,)* })*) => {$(
         #[derive(Deserialize, Serialize, JsonSchema)]
         #[serde(deny_unknown_fields, rename_all(serialize = "camelCase"))]
         struct $name {
             /// The open project to use, by name or folder. Leave it out for the project the agent runs in.
-            #[serde(skip_serializing_if = "always")]
             project: Option<String>,
-            $($(#[doc = $doc])* $field: $ty,)*
+            $($(#[$attr])* $field: $ty,)*
         }
     )*};
 }
@@ -126,6 +127,7 @@ on_project! {
         /// The file, relative to the project's folder.
         path: String,
         /// Compare the last commit with what is staged, rather than what is staged with the file now.
+        #[serde(serialize_with = "or_false")]
         staged: Option<bool>,
     }
     GitStage {
@@ -165,8 +167,10 @@ on_project! {
         /// The text to find, taken literally.
         query: String,
         /// Whether upper and lower case must match. Defaults to false.
+        #[serde(serialize_with = "or_false")]
         match_case: Option<bool>,
         /// Whether to match whole words only. Defaults to false.
+        #[serde(serialize_with = "or_false")]
         whole_word: Option<bool>,
         /// Which of the matches to start from, counting from 0.
         offset: Option<usize>,
@@ -241,15 +245,18 @@ on_project! {
         /// The file, relative to the project's folder.
         path: String,
         /// The text to replace, exactly as the file has it, with its spaces and line breaks.
+        #[serde(rename(serialize = "old"))]
         old_text: String,
         /// The text to put in its place.
+        #[serde(rename(serialize = "new"))]
         new_text: String,
         /// Whether to replace every place the text is, rather than the one place. Defaults to false.
+        #[serde(rename(serialize = "all"), serialize_with = "or_false")]
         replace_all: Option<bool>,
     }
     RenameSymbol {
         /// What to rename.
-        kind: SymbolArg,
+        kind: text::Kind,
         /// The name it has now.
         from: String,
         /// The new name, without spaces, braces, commas, `%` or `\`.
@@ -261,8 +268,10 @@ on_project! {
         /// The text to put in place of each match.
         replacement: String,
         /// Whether upper and lower case must match. Defaults to false.
+        #[serde(serialize_with = "or_false")]
         match_case: Option<bool>,
         /// Whether to match whole words only. Defaults to false.
+        #[serde(serialize_with = "or_false")]
         whole_word: Option<bool>,
     }
     AddReference {
@@ -369,23 +378,29 @@ on_project! {
         dest: String,
         /// Whether to make it ready for arXiv: with a `00README.json` naming the main file and engine, the index and
         /// glossary files the build made, and the `.tex` files without their comment threads. Defaults to false.
+        #[serde(serialize_with = "or_false")]
         for_arxiv: Option<bool>,
     }
     ExportDocx {
         /// The full path of the Word file to make, ending in `.docx`. Nothing may be there yet.
+        #[serde(rename(serialize = "to"))]
         path: String,
     }
     ExportSubmission {
         /// The full path of the zip to make, ending in `.zip`. Nothing may be there yet.
+        #[serde(rename(serialize = "dest"))]
         path: String,
         /// Whether the submission is anonymous, so that the answer lists what gives the authors away. Defaults to
         /// false.
+        #[serde(serialize_with = "or_false")]
         anonymous: Option<bool>,
     }
     ChangesPdf {
         /// The version's id, from `versions`: the changes are those made since it.
+        #[serde(rename(serialize = "from"))]
         version: String,
         /// The full path of the PDF to make, ending in `.pdf`. Nothing may be there yet.
+        #[serde(rename(serialize = "to"))]
         path: String,
     }
     LookUp {
@@ -484,16 +499,6 @@ enum TemplateArg {
     Apa,
     /// A first project for a person new to LaTeX or to TeXLocal, which teaches by being edited.
     Tour,
-}
-
-#[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-#[schemars(inline)]
-enum SymbolArg {
-    /// A `\label`, referred to by `\ref` and the like.
-    Label,
-    /// A bibliography key, cited by `\cite` and the like.
-    Citation,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -805,15 +810,9 @@ tools! {
 /// A refusal to show the agent. Invalid arguments are protocol errors handled before dispatch.
 struct Refused(String);
 
-impl From<String> for Refused {
-    fn from(reason: String) -> Self {
-        Self(reason)
-    }
-}
-
-impl From<CoreError> for Refused {
-    fn from(err: CoreError) -> Self {
-        Self(err.to_string())
+impl<T: Display> From<T> for Refused {
+    fn from(reason: T) -> Self {
+        Self(reason.to_string())
     }
 }
 
@@ -824,13 +823,6 @@ fn args<T: DeserializeOwned>(args: Value) -> Result<T, McpError> {
     serde_json::from_value(args).map_err(|err| McpError::invalid_params(err.to_string(), None))
 }
 
-fn page(offset: Option<usize>, limit: Option<usize>) -> text::Paged {
-    text::Paged {
-        offset: offset.unwrap_or(0),
-        limit: limit.unwrap_or(100).clamp(1, 500),
-    }
-}
-
 /// Each tool that reads or changes a project must first have the agent's grant for that session.
 struct Call<'a> {
     tools: &'a Tools,
@@ -838,14 +830,14 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
-    async fn session(&mut self, named: Option<String>) -> Result<u64, Refused> {
+    async fn session(&mut self, named: Option<&str>) -> Result<u64, Refused> {
         let tools = self.tools;
         let mut open = tools.sessions.open_projects();
         while open.is_empty() && tools.started.elapsed() < RESTORING {
             tokio::time::sleep(Duration::from_millis(100)).await;
             open = tools.sessions.open_projects();
         }
-        let (project, note) = tools.project(&open, named.as_deref())?;
+        let (project, note) = tools.project(&open, named)?;
         tools
             .agent
             .allowed(project.session, &project.name, &real(&project.root))
@@ -854,14 +846,47 @@ impl Call<'_> {
         Ok(project.session)
     }
 
-    async fn ask(
-        &mut self,
-        command: &str,
-        input: Value,
-        named: Option<String>,
-    ) -> Result<Value, Refused> {
+    /// Asks the project's session. The arguments are the request's, with the project and the page an agent asked for.
+    async fn ask(&mut self, command: &str, args: impl Serialize) -> Result<Value, Refused> {
+        let mut input = json!(args);
+        let fields = input.as_object_mut().expect("arguments are an object");
+        let named = fields.remove("project");
+        fields.retain(|field, _| field != "offset" && field != "limit");
+        let named = named.as_ref().and_then(Value::as_str);
         let session = self.session(named).await?;
         Ok(self.tools.sessions.ask(session, command, input).await?)
+    }
+
+    /// Asks, and answers with the reply and what `said` says of it.
+    async fn tell(
+        &mut self,
+        command: &str,
+        args: impl Serialize,
+        said: impl FnOnce(&Value) -> String,
+    ) -> Answer {
+        let reply = self.ask(command, args).await?;
+        Ok((said(&reply), reply))
+    }
+
+    /// Asks for a list, and answers with the page of it the arguments ask for.
+    async fn list(
+        &mut self,
+        command: &str,
+        args: impl Serialize,
+        said: impl FnOnce(Value, Paged) -> (String, Value),
+    ) -> Answer {
+        let args = json!(args);
+        let asked = |field: &str| args[field].as_u64().map(|n| n as usize);
+        let page = Paged {
+            offset: asked("offset").unwrap_or(0),
+            limit: asked("limit").unwrap_or(100).clamp(1, 500),
+        };
+        Ok(said(self.ask(command, args).await?, page))
+    }
+
+    async fn change(&mut self, command: &str, args: impl Serialize, what: Change<'_>) -> Answer {
+        let said = |reply: &Value| text::changed(&what, reply);
+        self.tell(command, args, said).await
     }
 }
 
@@ -943,254 +968,160 @@ impl Tools {
         let (text, value) = match request {
             Invocation::Projects(_) => self.projects()?,
             Invocation::OpenProject(a) => self.open_project(&a.project).await?,
-            Invocation::NewProject(a) => self.new_project(a).await?,
+            Invocation::NewProject(a) => {
+                let template = a.template.unwrap_or(TemplateArg::Blank);
+                let input = json!({ "name": a.name, "template": template, "engine": a.engine });
+                self.make_project("CreateProject", input).await?
+            }
             Invocation::ImportDocument(a) => self.import_document(&a.path).await?,
-            Invocation::CloneProject(a) => {
-                let made = self
-                    .sessions
-                    .service()
-                    .call("CloneProject", json!(a))
-                    .await?;
-                self.show_project(&str_of(&made["id"]), true).await?
-            }
-            Invocation::Project(a) => {
-                let v = call.ask("ProjectSummary", json!({}), a.project).await?;
-                (text::summary(&v), v)
-            }
-            Invocation::ReadFile(a) => {
+            Invocation::CloneProject(a) => self.make_project("CloneProject", json!(a)).await?,
+            Invocation::Project(a) => call.tell("ProjectSummary", &a, text::summary).await?,
+            Invocation::ReadFile(mut a) => {
                 let from = a.from.unwrap_or(1).max(1);
-                let to =
-                    a.to.unwrap_or(from.saturating_add(399))
-                        .min(from.saturating_add(1999));
-                let input = json!({ "path": a.path, "from": from, "to": to });
-                let v = call.ask("ReadText", input, a.project).await?;
-                (text::file(&v), v)
+                let to = a.to.unwrap_or(from.saturating_add(399));
+                a.from = Some(from);
+                a.to = Some(to.min(from.saturating_add(1999)));
+                call.tell("ReadText", &a, text::file).await?
             }
             Invocation::Compile(a) => {
                 let wait = a.wait_seconds.unwrap_or(50).clamp(1, 600);
-                let session = call.session(a.project).await?;
+                let session = call.session(a.project.as_deref()).await?;
                 self.compile(session, Duration::from_secs(wait.into()), context)
                     .await?
             }
-            Invocation::Diagnostics(a) => {
-                let v = call.ask("Issues", json!({}), a.project).await?;
-                text::issues(v, page(a.offset, a.limit))
-            }
+            Invocation::Diagnostics(a) => call.list("Issues", &a, text::issues).await?,
             Invocation::Search(a) => {
-                let input = json!({
-                    "query": a.query,
-                    "matchCase": a.match_case.unwrap_or(false),
-                    "wholeWord": a.whole_word.unwrap_or(false),
-                });
-                let v = call.ask("Search", input, a.project).await?;
-                text::search(&a.query, v, page(a.offset, a.limit))
+                let said = |found, page| text::search(&a.query, found, page);
+                call.list("Search", &a, said).await?
             }
-            Invocation::Labels(a) => {
-                let v = call
-                    .ask("LabelIndex", json!({ "name": a.name }), a.project)
-                    .await?;
-                text::indexed(text::Kind::Label, v, page(a.offset, a.limit))
-            }
-            Invocation::Citations(a) => {
-                let v = call
-                    .ask("CitationIndex", json!({ "key": a.key }), a.project)
-                    .await?;
-                text::indexed(text::Kind::Citation, v, page(a.offset, a.limit))
-            }
-            Invocation::Outline(a) => {
-                let v = call.ask("Headings", json!({}), a.project).await?;
-                (text::outline(&v), v)
-            }
-            Invocation::Comments(a) => {
-                let v = call
-                    .ask("Comments", json!({ "path": a.path }), a.project)
-                    .await?;
-                text::comments(v, page(a.offset, a.limit))
-            }
+            Invocation::Labels(a) => call.list("LabelIndex", &a, text::labels).await?,
+            Invocation::Citations(a) => call.list("CitationIndex", &a, text::citations).await?,
+            Invocation::Outline(a) => call.tell("Headings", &a, text::outline).await?,
+            Invocation::Comments(a) => call.list("Comments", &a, text::comments).await?,
             Invocation::AddComment(a) => {
                 let input = json!({
+                    "project": a.project,
                     "path": a.path,
                     "line": a.line,
                     "text": a.text,
                     "author": self.agent.program(),
                 });
                 let (command, change) = match a.reply.unwrap_or(false) {
-                    true => ("AgentReplyComment", text::Change::Replied(a.path, a.line)),
-                    false => ("AgentAddComment", text::Change::Commented(a.path, a.line)),
+                    true => ("AgentReplyComment", Change::Replied(&a.path, a.line)),
+                    false => ("AgentAddComment", Change::Commented(&a.path, a.line)),
                 };
-                let v = call.ask(command, input, a.project).await?;
-                (text::changed(&change, &v), v)
+                call.change(command, input, change).await?
             }
             Invocation::ResolveComment(a) => {
-                let v = call.ask("AgentResolveComment", json!(a), a.project).await?;
-                (
-                    text::changed(&text::Change::Resolved(a.path, a.line), &v),
-                    v,
-                )
+                let change = Change::Resolved(&a.path, a.line);
+                call.change("AgentResolveComment", &a, change).await?
             }
             Invocation::CommentAsTodo(a) => {
-                let v = call.ask("CommentAsTodo", json!(a), a.project).await?;
-                (text::changed(&text::Change::Noted(a.path, a.line), &v), v)
+                let change = Change::Noted(&a.path, a.line);
+                call.change("CommentAsTodo", &a, change).await?
             }
             Invocation::PdfLocation(a) => {
-                let v = call.ask("SynctexForward", json!(a), a.project).await?;
-                (text::pdf_location(&a.file, a.line, &v), v)
+                let said = |found: &Value| text::pdf_location(&a.file, a.line, found);
+                call.tell("SynctexForward", &a, said).await?
             }
             Invocation::SourceLocation(a) => {
-                let v = call.ask("SynctexInverse", json!(a), a.project).await?;
-                (text::source_location(&v), v)
+                call.tell("SynctexInverse", &a, text::source_location)
+                    .await?
             }
             Invocation::PageLines(a) => {
-                let v = call.ask("PageLines", json!(a), a.project).await?;
-                (
-                    text::page_lines(a.page, &v),
-                    json!({ "page": a.page, "files": v }),
-                )
+                let v = call.ask("PageLines", &a).await?;
+                let text = text::page_lines(a.page, &v);
+                (text, json!({ "page": a.page, "files": v }))
             }
-            Invocation::WriteFile(a) => {
-                let v = call.ask("WriteText", json!(a), a.project).await?;
-                (text::changed(&text::Change::Write, &v), v)
-            }
-            Invocation::EditFile(a) => {
-                let input = json!({
-                    "path": a.path,
-                    "old": a.old_text,
-                    "new": a.new_text,
-                    "all": a.replace_all.unwrap_or(false),
-                });
-                let v = call.ask("EditText", input, a.project).await?;
-                (text::changed(&text::Change::Edit, &v), v)
-            }
+            Invocation::WriteFile(a) => call.change("WriteText", &a, Change::Write).await?,
+            Invocation::EditFile(a) => call.change("EditText", &a, Change::Edit).await?,
             Invocation::RenameSymbol(a) => {
-                let input = json!(a);
-                let kind = match a.kind {
-                    SymbolArg::Label => text::Kind::Label,
-                    SymbolArg::Citation => text::Kind::Citation,
-                };
-                let change = text::Change::Rename(kind, a.from, a.to);
-                let v = call.ask("RenameSymbol", input, a.project).await?;
-                (text::changed(&change, &v), v)
+                let change = Change::Rename(a.kind, &a.from, &a.to);
+                call.change("RenameSymbol", &a, change).await?
             }
             Invocation::ReplaceAll(a) => {
-                let input = json!({
-                    "query": a.query,
-                    "replacement": a.replacement,
-                    "matchCase": a.match_case.unwrap_or(false),
-                    "wholeWord": a.whole_word.unwrap_or(false),
-                });
-                let change = text::Change::Replace(a.query, a.replacement);
-                let v = call.ask("Replace", input, a.project).await?;
-                (text::changed(&change, &v), v)
+                let change = Change::Replace(&a.query, &a.replacement);
+                call.change("Replace", &a, change).await?
             }
-            Invocation::AddReference(a) => {
-                let v = call.ask("AddReference", json!(a), a.project).await?;
-                (text::reference(&v), v)
-            }
+            Invocation::AddReference(a) => call.tell("AddReference", &a, text::reference).await?,
             Invocation::FindReference(a) => {
-                let v = call.ask("FindReferences", json!(a), a.project).await?;
-                (
-                    text::found(&a.query, &v),
-                    json!({ "query": a.query, "found": v }),
-                )
+                let v = call.ask("FindReferences", &a).await?;
+                let text = text::found(&a.query, &v);
+                (text, json!({ "query": a.query, "found": v }))
             }
             Invocation::ReferenceInPdf(a) => {
-                let v = call.ask("ReferenceInPdf", json!(a), a.project).await?;
-                (text::in_pdf(&a.path, &v), v)
+                let said = |found: &Value| text::in_pdf(&a.path, found);
+                call.tell("ReferenceInPdf", &a, said).await?
             }
             Invocation::TidyBibliography(a) => {
-                let v = call.ask("TidyBibliography", json!({}), a.project).await?;
-                text::tidied(v, page(a.offset, a.limit))
+                call.list("TidyBibliography", &a, text::tidied).await?
             }
             Invocation::ApplyBibliographyFix(a) => {
-                let input = json!(a);
-                let change = match a.fix {
-                    FixArg::Merge { remove, keep } => text::Change::Merge(remove, keep),
-                    FixArg::Rename { from, to } => {
-                        text::Change::Rename(text::Kind::Citation, from, to)
-                    }
+                let change = match &a.fix {
+                    FixArg::Merge { remove, keep } => Change::Merge(remove, keep),
+                    FixArg::Rename { from, to } => Change::Rename(text::Kind::Citation, from, to),
                 };
-                let v = call.ask("ApplyTidyFix", input, a.project).await?;
-                (text::changed(&change, &v), v)
+                call.change("ApplyTidyFix", &a, change).await?
             }
             Invocation::ImportReferences(a) => {
-                let v = call.ask("ImportReferences", json!(a), a.project).await?;
-                (text::references_imported(&a.path, &v), v)
+                let said = |imported: &Value| text::references_imported(&a.path, imported);
+                call.tell("ImportReferences", &a, said).await?
             }
             Invocation::Move(a) => {
-                let v = saved(call.ask("AgentMove", json!(a), a.project).await?)?;
+                let v = saved(call.ask("AgentMove", &a).await?)?;
                 (text::moved(&v), v)
             }
             Invocation::CreateFolder(a) => {
-                let v = call.ask("AgentCreateFolder", json!(a), a.project).await?;
-                let made = v.as_str().unwrap_or_default();
-                (format!("Made the folder {made}."), json!({ "path": made }))
+                let v = call.ask("AgentCreateFolder", &a).await?;
+                let text = format!("Made the folder {}.", str(&v));
+                (text, json!({ "path": v }))
             }
             Invocation::Trash(a) => {
-                let v = saved(call.ask("Trash", json!(a), a.project).await?)?;
-                (
-                    text::trashed(&a.path, &v),
-                    json!({ "path": a.path, "trashed": v }),
-                )
+                let v = saved(call.ask("Trash", &a).await?)?;
+                let text = text::trashed(&a.path, &v);
+                (text, json!({ "path": a.path, "trashed": v }))
             }
-            Invocation::Versions(a) => {
-                let v = call.ask("ListVersions", json!({}), a.project).await?;
-                text::versions(v, page(a.offset, a.limit))
-            }
+            Invocation::Versions(a) => call.list("ListVersions", &a, text::versions).await?,
             Invocation::CompareVersion(a) => {
-                let v = call.ask("CompareVersion", json!(a), a.project).await?;
+                let v = call.ask("CompareVersion", &a).await?;
                 let text = text::compared(&a.id, &a.path, &v);
                 (text, json!({ "id": a.id, "path": a.path, "lines": v }))
             }
-            Invocation::SaveVersion(a) => {
-                let v = call.ask("SaveVersion", json!(a), a.project).await?;
-                (text::saved_version(&v), v)
-            }
+            Invocation::SaveVersion(a) => call.tell("SaveVersion", &a, text::saved_version).await?,
             Invocation::RestoreVersion(a) => {
-                let v = call.ask("RestoreVersion", json!(a), a.project).await?;
-                (text::changed(&text::Change::Restore(a.id), &v), v)
+                let change = Change::Restore(&a.id);
+                call.change("RestoreVersion", &a, change).await?
             }
             Invocation::Settings(a) => {
-                let patch = json!(a);
-                if patch
-                    .as_object()
-                    .is_some_and(|fields| fields.values().all(Value::is_null))
-                {
-                    return Err(
-                        "Nothing to change: give `main_file`, `engine`, `stop_on_first_error`, \
-                                   `word_limit` or `page_limit`."
-                            .to_owned()
-                            .into(),
-                    );
+                let mut patch = json!(a);
+                let fields = patch.as_object_mut().expect("arguments are an object");
+                fields.remove("project");
+                if fields.values().all(Value::is_null) {
+                    let nothing = "Nothing to change: give `main_file`, `engine`, `stop_on_first_error`, \
+                                   `word_limit` or `page_limit`.";
+                    return Err(nothing.into());
                 }
-                let session = call.session(a.project).await?;
-                self.sessions
-                    .ask(session, "SetSettings", json!({ "patch": patch }))
-                    .await?;
-                let mut summary = self
-                    .sessions
-                    .ask(session, "ProjectSummary", json!({}))
-                    .await?;
-                let settings = summary["settings"].take();
+                let session = call.session(a.project.as_deref()).await?;
+                let ask = |command, input| self.sessions.ask(session, command, input);
+                ask("SetSettings", json!({ "patch": patch })).await?;
+                let settings = ask("ProjectSummary", json!({})).await?["settings"].take();
                 (text::settings_changed(&settings), settings)
             }
-            Invocation::Tagging(a) => {
-                let v = call.ask("TaggingReport", json!({}), a.project).await?;
-                (text::tagging(&v), v)
-            }
+            Invocation::Tagging(a) => call.tell("TaggingReport", &a, text::tagging).await?,
             Invocation::SetTagging(a) => {
-                let v = call.ask("SetTagging", json!(a), a.project).await?;
-                (text::changed(&text::Change::Tagging(a.on), &v), v)
+                let change = Change::Tagging(a.on);
+                call.change("SetTagging", &a, change).await?
             }
             Invocation::StopCompile(a) => {
-                call.ask("StopCompile", json!({}), a.project).await?;
+                call.ask("StopCompile", &a).await?;
                 (text::STOPPED.into(), json!({}))
             }
             Invocation::Clean(a) => {
-                call.ask("Clean", json!({}), a.project).await?;
+                call.ask("Clean", &a).await?;
                 (text::CLEANED.into(), json!({}))
             }
             Invocation::Show(a) => {
-                let v = call.ask("Open", json!(a), a.project).await?;
+                let v = call.ask("Open", &a).await?;
                 (text::shown(&v), json!({ "shown": v }))
             }
             Invocation::PageImage(a) => {
@@ -1204,8 +1135,8 @@ impl Tools {
                         "height": a.height.unwrap_or(PAST_THE_EDGE),
                     })
                 });
-                let input = json!({ "page": a.page, "region": region, "scale": a.scale });
-                let mut rendered = call.ask("PageImage", input, a.project).await?;
+                let input = json!({ "project": a.project, "page": a.page, "region": region, "scale": a.scale });
+                let mut rendered = call.ask("PageImage", input).await?;
                 // The image goes once, as an image; the structured answer describes it.
                 if let Some(Value::String(png)) =
                     rendered.as_object_mut().and_then(|page| page.remove("png"))
@@ -1215,82 +1146,57 @@ impl Tools {
                 (text::page_image(&rendered), rendered)
             }
             Invocation::LookUp(a) => {
-                let v = call.ask("AgentLookUp", json!(a), a.project).await?;
-                (
-                    text::looked_up(&a.path, a.line, a.column, &v),
-                    json!({ "found": v }),
-                )
+                let v = call.ask("AgentLookUp", &a).await?;
+                let text = text::looked_up(&a.path, a.line, a.column, &v);
+                (text, json!({ "found": v }))
             }
             Invocation::ApplyFix(a) => {
-                let v = call.ask("AgentApplyFix", json!(a), a.project).await?;
-                (text::fixed(&a.id, &v), v)
+                let said = |fixed: &Value| text::fixed(&a.id, fixed);
+                call.tell("AgentApplyFix", &a, said).await?
             }
-            Invocation::ImportFiles(a) => {
-                let input = json!({
-                    "folder": a.folder.unwrap_or_default(),
-                    "paths": a.paths,
-                    "conflict": a.conflict,
-                });
-                let v = call.ask("AgentImportFiles", input, a.project).await?;
-                if a.conflict.is_none()
-                    && v["existing"]
-                        .as_array()
-                        .is_some_and(|list| !list.is_empty())
-                {
+            Invocation::ImportFiles(mut a) => {
+                a.folder.get_or_insert_default();
+                let v = call.ask("AgentImportFiles", &a).await?;
+                if a.conflict.is_none() && !items(&v["existing"]).is_empty() {
                     return Err(text::clashes(&v).into());
                 }
-                (
-                    text::imported(&v, a.conflict == Some(ConflictArg::Replace)),
-                    v,
-                )
+                let replacing = a.conflict == Some(ConflictArg::Replace);
+                (text::imported(&v, replacing), v)
             }
             Invocation::PutBack(a) => {
-                let input = json!(a);
-                call.ask("PutBack", input, a.project).await?;
+                call.ask("PutBack", &a).await?;
                 (text::put_back(&a.path), json!({ "path": a.path }))
             }
             Invocation::ExportZip(a) => {
-                let for_arxiv = a.for_arxiv.unwrap_or(false);
-                let input = json!({ "dest": a.dest, "forArxiv": for_arxiv });
-                call.ask("ExportZip", input, a.project).await?;
-                (
-                    text::exported(&a.dest, for_arxiv),
-                    json!({ "dest": a.dest }),
-                )
+                call.ask("ExportZip", &a).await?;
+                let text = text::exported(&a.dest, a.for_arxiv == Some(true));
+                (text, json!({ "dest": a.dest }))
             }
             Invocation::ExportDocx(a) => {
-                let input = json!({ "to": a.path });
-                let v = call.ask("ExportDocx", input, a.project).await?;
+                let v = call.ask("ExportDocx", &a).await?;
                 let warnings = &v["warnings"];
-                (
-                    text::exported_docx(&a.path, warnings),
-                    json!({ "path": a.path, "warnings": warnings }),
-                )
+                let text = text::exported_docx(&a.path, warnings);
+                (text, json!({ "path": a.path, "warnings": warnings }))
             }
             Invocation::ExportSubmission(a) => {
-                let anonymous = a.anonymous.unwrap_or(false);
-                let input = json!({ "dest": a.path, "anonymous": anonymous });
-                let mut v = call.ask("ExportSubmission", input, a.project).await?;
+                let mut v = call.ask("ExportSubmission", &a).await?;
                 v["path"] = json!(a.path);
+                let anonymous = a.anonymous == Some(true);
                 (text::exported_submission(&a.path, anonymous, &v), v)
             }
             Invocation::ChangesPdf(a) => {
-                let input = json!({ "from": a.version, "to": a.path });
-                let mut v = call.ask("ChangesPdf", input, a.project).await?;
+                let mut v = call.ask("ChangesPdf", &a).await?;
                 v["version"] = json!(a.version);
                 v["path"] = json!(a.path);
                 (text::changes_pdf(&a.version, &a.path, &v), v)
             }
-            Invocation::GitStatus(a) => {
-                let v = call.ask("GitStatus", json!({}), a.project).await?;
-                text::git(v, page(a.offset, a.limit))
-            }
+            Invocation::GitStatus(a) => call.list("GitStatus", &a, text::git).await?,
             Invocation::GitDiff(a) => {
-                let staged = a.staged.unwrap_or(false);
-                let input = json!({ "path": a.path, "staged": staged });
-                let v = call.ask("GitDiff", input, a.project).await?;
+                let v = call.ask("GitDiff", &a).await?;
+                let staged = a.staged == Some(true);
+                let text = text::git_diff(&a.path, staged, &v);
                 (
-                    text::git_diff(&a.path, staged, &v),
+                    text,
                     json!({ "path": a.path, "staged": staged, "lines": v }),
                 )
             }
@@ -1299,38 +1205,22 @@ impl Tools {
                     Some(true) => "GitUnstage",
                     _ => "GitStage",
                 };
-                let v = call
-                    .ask(command, json!({ "paths": a.paths }), a.project)
-                    .await?;
-                text::git_changed(v)
+                let input = json!({ "project": a.project, "paths": a.paths });
+                text::git_changed(call.ask(command, input).await?)
             }
             Invocation::GitCommit(a) => {
-                let v = call.ask("GitCommit", json!(a), a.project).await?;
-                (
-                    format!("Committed as {}.", str_of(&v)),
-                    json!({ "commit": v }),
-                )
+                let v = call.ask("GitCommit", &a).await?;
+                let text = format!("Committed as {}.", str(&v));
+                (text, json!({ "commit": v }))
             }
-            Invocation::GitDiscard(a) => {
-                let v = call.ask("GitDiscard", json!(a), a.project).await?;
-                text::git_changed(v)
-            }
-            Invocation::GitPull(a) => {
-                let v = call.ask("GitPull", json!({}), a.project).await?;
-                text::git_changed(v)
-            }
+            Invocation::GitDiscard(a) => text::git_changed(call.ask("GitDiscard", &a).await?),
+            Invocation::GitPull(a) => text::git_changed(call.ask("GitPull", &a).await?),
             Invocation::GitPush(a) => {
-                call.ask("GitPush", json!({}), a.project).await?;
+                call.ask("GitPush", &a).await?;
                 (text::PUSHED.into(), json!({}))
             }
-            Invocation::GitAbortMerge(a) => {
-                let v = call.ask("GitAbortMerge", json!({}), a.project).await?;
-                text::git_changed(v)
-            }
-            Invocation::GitInit(a) => {
-                let v = call.ask("GitInit", json!({}), a.project).await?;
-                text::git_changed(v)
-            }
+            Invocation::GitAbortMerge(a) => text::git_changed(call.ask("GitAbortMerge", &a).await?),
+            Invocation::GitInit(a) => text::git_changed(call.ask("GitInit", &a).await?),
         };
         let text = match call.note {
             Some(note) => format!("{note}\n\n{text}"),
@@ -1392,7 +1282,7 @@ impl Tools {
                     return Err(CoreError::bad_request(refused).into());
                 }
                 let opening = service.call("OpenPath", json!({ "path": path })).await?;
-                str_of(&opening["project"]["id"])
+                str(&opening["project"]["id"]).to_owned()
             }
             [] => return Err(text::not_in_library(asked).into()),
             many => return Err(text::named_often(asked, many.iter().map(|p| &p.path)).into()),
@@ -1400,11 +1290,10 @@ impl Tools {
         self.show_project(&id, false).await
     }
 
-    async fn new_project(&self, asked: NewProject) -> Answer {
-        let template = asked.template.unwrap_or(TemplateArg::Blank);
-        let input = json!({ "name": asked.name, "template": template, "engine": asked.engine });
-        let made = self.sessions.service().call("CreateProject", input).await?;
-        self.show_project(&str_of(&made["id"]), true).await
+    /// Has the library make a project, and opens it.
+    async fn make_project(&self, command: &str, input: Value) -> Answer {
+        let made = self.sessions.service().call(command, input).await?;
+        self.show_project(str(&made["id"]), true).await
     }
 
     /// Makes a project of a document through Pandoc and opens it, answering with what the conversion left out.
@@ -1413,12 +1302,12 @@ impl Tools {
         let imported = service
             .call("ImportDocument", json!({ "path": path }))
             .await?;
-        let id = str_of(&imported["project"]["id"]);
-        let (opened, mut value) = self.show_project(&id, true).await?;
-        let left_out: Vec<Value> = (imported["leftOut"].as_array().into_iter().flatten())
+        let id = str(&imported["project"]["id"]);
+        let (opened, mut value) = self.show_project(id, true).await?;
+        let left_out: Vec<Value> = (items(&imported["leftOut"]).iter())
             .map(|left| json!({ "what": left["what"]["text"], "count": left["count"] }))
             .collect();
-        let notes = imported["notes"].as_array().into_iter().flatten();
+        let notes = items(&imported["notes"]).iter();
         let notes: Vec<&str> = notes.filter_map(|note| note["text"].as_str()).collect();
         let mut said = format!("{opened}\n\n{}", text::left_out(&left_out));
         for note in &notes {
@@ -1493,14 +1382,10 @@ impl Tools {
     }
 }
 
-fn str_of(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
-}
-
 /// A move or trash returns null when the editor couldn't save its changes first.
 fn saved(answer: Value) -> Result<Value, Refused> {
     match answer {
-        Value::Null => Err(text::UNSAVED.to_owned().into()),
+        Value::Null => Err(text::UNSAVED.into()),
         answer => Ok(answer),
     }
 }

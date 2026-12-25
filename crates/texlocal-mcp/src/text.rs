@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use texlocal_core::session::SEARCH_MAX;
 
@@ -39,7 +41,7 @@ impl Paged {
     }
 }
 
-fn str(value: &Value) -> &str {
+pub(crate) fn str(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
@@ -47,7 +49,7 @@ fn number(value: &Value) -> usize {
     value.as_u64().unwrap_or_default() as usize
 }
 
-fn items(value: &Value) -> &[Value] {
+pub(crate) fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -309,28 +311,27 @@ pub(crate) fn search(query: &str, groups: Value, page: Paged) -> (String, Value)
     paged(page, hits.collect(), "matches", none, heading, line)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
 pub(crate) enum Kind {
+    /// A `\label`, referred to by `\ref` and the like.
     Label,
+    /// A bibliography key, cited by `\cite` and the like.
     Citation,
 }
 
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Label => "label",
-            Self::Citation => "citation key",
-        }
-    }
+pub(crate) fn labels(list: Value, page: Paged) -> (String, Value) {
+    indexed("label", "referred to", "labels", list, page)
 }
 
-pub(crate) fn indexed(kind: Kind, list: Value, page: Paged) -> (String, Value) {
-    let (used, key) = match kind {
-        Kind::Label => ("referred to", "labels"),
-        Kind::Citation => ("cited", "keys"),
-    };
-    let none = format!("No {}s.", kind.name());
-    let heading = |total| format!("{}:", plural(total, kind.name()));
+pub(crate) fn citations(list: Value, page: Paged) -> (String, Value) {
+    indexed("citation key", "cited", "keys", list, page)
+}
+
+fn indexed(one: &str, used: &str, key: &str, list: Value, page: Paged) -> (String, Value) {
+    let none = format!("No {one}s.");
+    let heading = |total| format!("{}:", plural(total, one));
     let line = |entry: &Value| {
         let detail = entry["detail"].as_str().map(|d| format!(" ({d})"));
         let detail = detail.unwrap_or_default();
@@ -462,17 +463,17 @@ pub(crate) const CLEANED: &str =
     "Removed the build output and the PDF; the next build starts from nothing.";
 
 /// What an agent's change was, for its answer.
-pub(crate) enum Change {
+pub(crate) enum Change<'a> {
     Write,
     Edit,
-    Rename(Kind, String, String),
-    Merge(String, String),
-    Replace(String, String),
-    Restore(String),
-    Commented(String, u32),
-    Replied(String, u32),
-    Resolved(String, u32),
-    Noted(String, u32),
+    Rename(Kind, &'a str, &'a str),
+    Merge(&'a str, &'a str),
+    Replace(&'a str, &'a str),
+    Restore(&'a str),
+    Commented(&'a str, u32),
+    Replied(&'a str, u32),
+    Resolved(&'a str, u32),
+    Noted(&'a str, u32),
     Tagging(bool),
 }
 
@@ -502,7 +503,7 @@ fn file_names(written: &[Value]) -> String {
     and(written.iter().map(|w| str(&w["file"])))
 }
 
-pub(crate) fn changed(what: &Change, change: &Value) -> String {
+pub(crate) fn changed(what: &Change<'_>, change: &Value) -> String {
     let written = items(&change["written"]);
     let places: usize = written.iter().map(|w| number(&w["count"])).sum();
     let first = written.first().map(|w| str(&w["file"])).unwrap_or_default();
@@ -511,7 +512,10 @@ pub(crate) fn changed(what: &Change, change: &Value) -> String {
         Change::Write => format!("Wrote {first}."),
         Change::Edit => format!("Replaced {} in {first}.", plural(places, "place")),
         Change::Rename(kind, from, to) => {
-            let kind = kind.name();
+            let kind = match kind {
+                Kind::Label => "label",
+                Kind::Citation => "citation key",
+            };
             format!("Renamed the {kind} “{from}” to “{to}” in {files}.")
         }
         Change::Merge(remove, keep) => {
