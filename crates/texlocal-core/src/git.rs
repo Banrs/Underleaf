@@ -755,14 +755,9 @@ fn without_credentials(url: &str) -> String {
 
 /// A path as an exclude pattern matches it, and nothing else.
 fn literal(path: &str) -> String {
-    let mut literal = String::new();
-    for c in path.chars() {
-        if matches!(c, '*' | '?' | '[' | '\\') {
-            literal.push('\\');
-        }
-        literal.push(c);
-    }
-    literal
+    let escape = |c| matches!(c, '*' | '?' | '[' | '\\').then_some('\\');
+    let escaped = path.chars().flat_map(|c| escape(c).into_iter().chain([c]));
+    escaped.collect()
 }
 
 #[cfg(test)]

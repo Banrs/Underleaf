@@ -204,13 +204,8 @@ impl LiveRun for Session {
         self.send(&json!(["open", self.root.join(rel), text]));
     }
     fn change(&self, rel: &str, offset: usize, remove: usize, text: &str) {
-        self.send(&json!([
-            "change",
-            self.root.join(rel),
-            offset,
-            remove,
-            text
-        ]));
+        let path = self.root.join(rel);
+        self.send(&json!(["change", path, offset, remove, text]));
     }
     fn view(&self, first: u32, last: u32) {
         self.send(&json!(["view", first, last.max(first)]));

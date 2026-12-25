@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -17,7 +17,9 @@ use super::skip_unreadable;
 use super::tree::{listed, shown, walk};
 use crate::agents::millis;
 use crate::error::{CoreError, Result};
-use crate::paths::{Project, fold_case, safe_rel_file, same_folded, sanitize_name, ui_file};
+use crate::paths::{
+    Project, fold_case, relative, safe_rel_file, same_folded, sanitize_name, ui_file,
+};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, read_settings, write_settings};
 use crate::{SETTINGS_FILE, atomic, sys};
@@ -273,7 +275,7 @@ pub fn put_back_project(service: &Service, id: &str, trashed: &Path) -> Result<(
 pub(crate) fn real_path(path: &Path) -> PathBuf {
     let (mut head, mut tail) = (path, Vec::new());
     loop {
-        if let Ok(real) = std::fs::canonicalize(head) {
+        if let Ok(real) = fs::canonicalize(head) {
             return tail.iter().rev().fold(real, |real, name| real.join(name));
         }
         let (Some(parent), Some(name)) = (head.parent(), head.file_name()) else {
@@ -289,30 +291,19 @@ pub fn locate(service: &Service, path: &Path) -> Result<Option<Located>> {
         return Ok(None);
     }
     let real = real_path(path);
-    let segments = |rest: &Path| -> Option<Vec<String>> {
-        (rest.components())
-            .map(|part| match part {
-                Component::Normal(name) => name.to_str().map(str::to_owned),
-                _ => None,
-            })
-            .collect()
-    };
     let data_dir = &service.data_dir;
-    if let Ok(rest) = real.strip_prefix(std::fs::canonicalize(data_dir)?) {
-        let segments = segments(rest);
-        let Some([id, inside @ ..]) = segments.as_deref() else {
-            return Ok(None);
-        };
-        if id.starts_with('.') || !data_dir.join(id).is_dir() {
+    if let Some(rel) = relative(&fs::canonicalize(data_dir)?, &real) {
+        let (id, path) = rel.split_once('/').unwrap_or((&rel, ""));
+        if id.is_empty() || id.starts_with('.') || !data_dir.join(id).is_dir() {
             return Ok(None);
         }
-        let (id, path) = (id.clone(), inside.join("/"));
+        let (id, path) = (id.to_owned(), path.to_owned());
         return Ok(Some(Located { id, path }));
     }
     let mut folders = opened::folders(&service.state_dir);
     folders.sort_by_key(|(_, folder)| Reverse(folder.path.as_os_str().len()));
     Ok(folders.into_iter().find_map(|(id, folder)| {
-        let path = segments(real.strip_prefix(&folder.path).ok()?)?.join("/");
+        let path = relative(&folder.path, &real)?;
         Some(Located { id, path })
     }))
 }

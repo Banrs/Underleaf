@@ -368,11 +368,10 @@ impl Sessions {
                     }
                 }));
                 let mut open = lock(&sessions.open);
-                if open
-                    .get(&session)
-                    .is_some_and(|open| open.tx.same_channel(&tx))
+                if let Entry::Occupied(open) = open.entry(session)
+                    && open.get().tx.same_channel(&tx)
                 {
-                    open.remove(&session);
+                    open.remove();
                 }
             })
             .expect("the session's thread starts");

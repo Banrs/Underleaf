@@ -214,7 +214,7 @@ impl Actor {
         }
         self.docs.publish(&mut self.core);
         self.builds.publish(&mut self.core, &self.docs);
-        self.live.publish(&mut self.core, &self.docs, false);
+        self.live.publish(&mut self.core, &self.docs);
         self.core
             .wrote(vec![renamed.from.clone(), renamed.to.clone()]);
         self.reload_tree();

@@ -105,15 +105,8 @@ pub(crate) async fn render_page(
     let pixels = |points: f64| ((points * fit.scale).round() as u32).to_string();
     let mut render = tools.command(&pdftoppm);
     render
-        .args([
-            "-png",
-            "-singlefile",
-            "-cropbox",
-            "-f",
-            &number,
-            "-l",
-            &number,
-        ])
+        .args(["-png", "-singlefile", "-cropbox"])
+        .args(["-f", &number, "-l", &number])
         .args(["-r", &format!("{:.6}", fit.scale * 72.0)])
         .args(["-x", &pixels(fit.region.x), "-y", &pixels(fit.region.y)])
         .args(["-W", &fit.width.to_string(), "-H", &fit.height.to_string()])

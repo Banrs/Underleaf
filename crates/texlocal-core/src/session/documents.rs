@@ -612,7 +612,7 @@ impl Actor {
 
     pub fn closed(&mut self) {
         self.builds.publish(&mut self.core, &self.docs);
-        self.live.publish(&mut self.core, &self.docs, false);
+        self.live.publish(&mut self.core, &self.docs);
         self.docs.publish_open(&mut self.core, &self.tree);
     }
 

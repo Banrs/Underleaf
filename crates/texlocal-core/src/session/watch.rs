@@ -218,7 +218,8 @@ fn linked(project: &Project, index: &TreeIndex) -> BTreeMap<PathBuf, PathBuf> {
     let mut links = BTreeMap::new();
     let folders = std::iter::once("").chain(index.folders.iter().map(String::as_str));
     for folder in folders {
-        let Ok(entries) = fs::read_dir(project.root.join(folder)) else {
+        let dir = project.root.join(folder);
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -233,11 +234,7 @@ fn linked(project: &Project, index: &TreeIndex) -> BTreeMap<PathBuf, PathBuf> {
                 continue;
             }
             if let Ok(target) = fs::read_link(&path) {
-                let target = path
-                    .parent()
-                    .expect("a directory entry has a parent")
-                    .join(target);
-                links.insert(path, real_path(&target));
+                links.insert(path, real_path(&dir.join(target)));
             }
         }
     }

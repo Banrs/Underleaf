@@ -169,17 +169,13 @@ pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameRes
     dest.parent().map_or(Ok(()), fs::create_dir_all)?;
     let main_file = read_settings(&project.settings).main_file;
     let moved = |path: &str| after_entry(path, &from).map(|rest| format!("{to}{rest}"));
-    let moved_main = moved(&main_file);
+    let patch = SettingsPatch {
+        main_file: moved(&main_file),
+        ..SettingsPatch::default()
+    };
+    let main_moved = patch.main_file.is_some();
     sys::rename_exclusive(&src, &dest)?;
-    if let Some(main_file) = &moved_main
-        && let Err(err) = write_settings(
-            &project.settings,
-            &SettingsPatch {
-                main_file: Some(main_file.clone()),
-                ..SettingsPatch::default()
-            },
-        )
-    {
+    if main_moved && let Err(err) = write_settings(&project.settings, &patch) {
         return Err(match sys::rename_exclusive(&dest, &src) {
             Ok(()) => err,
             Err(rollback) => CoreError::internal(messages::rollback_failed(err, rollback)),
@@ -189,7 +185,7 @@ pub fn rename_entry(project: &Project, from: &str, to: &str) -> Result<RenameRes
     Ok(RenameResult {
         from,
         to,
-        main_moved: moved_main.is_some(),
+        main_moved,
     })
 }
 

@@ -378,10 +378,7 @@ impl History {
             return;
         }
         used.extend(self.working().unwrap_or_default().into_values());
-        let Ok(objects) = fs::read_dir(self.objects()) else {
-            return;
-        };
-        for entry in objects.flatten() {
+        for entry in fs::read_dir(self.objects()).into_iter().flatten().flatten() {
             if !used.contains(entry.file_name().to_string_lossy().as_ref()) {
                 let _ = fs::remove_file(entry.path());
             }

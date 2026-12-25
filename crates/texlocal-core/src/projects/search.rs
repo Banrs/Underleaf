@@ -138,18 +138,18 @@ pub(crate) fn replace_in_files(
     chosen: &dyn Fn(&str) -> bool,
     found: &dyn Fn(&str, &str) -> Replacements,
 ) -> Result<Vec<Written>> {
-    let replace = |abs: &Path, rel: &str| -> Result<Option<(String, usize, String)>> {
+    let replace = |abs: &Path, rel: &str| -> Result<Option<Planned<Written>>> {
         let Some(bytes) = read_capped(abs, cap(rel))? else {
             return Ok(None);
         };
-        let (file, utf8) = match String::from_utf8(bytes) {
-            Ok(file) => (file, true),
+        let (was, utf8) = match String::from_utf8(bytes) {
+            Ok(was) => (was, true),
             Err(err) => (String::from_utf8_lossy(err.as_bytes()).into_owned(), false),
         };
-        let places = if file.contains('\r') {
-            found(rel, &lf(file.clone()))
+        let places = if was.contains('\r') {
+            found(rel, &lf(was.clone()))
         } else {
-            found(rel, &file)
+            found(rel, &was)
         };
         if places.is_empty() {
             return Ok(None);
@@ -157,11 +157,17 @@ pub(crate) fn replace_in_files(
         if !utf8 {
             return Err(CoreError::bad_request(messages::not_utf8_file(rel)));
         }
-        let now = replaced(&file, &places);
-        if file.len().max(now.len()) as u64 > MAX_KEPT {
+        let now = replaced(&was, &places);
+        if was.len().max(now.len()) as u64 > MAX_KEPT {
             return Err(CoreError::bad_request(messages::too_large_to_keep(rel)));
         }
-        Ok(Some((now, places.len(), file)))
+        let (file, count) = (rel.to_owned(), places.len());
+        Ok(Some(Planned {
+            abs: abs.to_owned(),
+            bytes: now.into_bytes(),
+            was: Some(was.into_bytes()),
+            done: Written { file, count },
+        }))
     };
     // A file reached by two paths is replaced once, and the open document's not at all: the editor takes its edits.
     let real = |abs: &Path| fs::canonicalize(abs).ok();
@@ -180,15 +186,7 @@ pub(crate) fn replace_in_files(
             edited.insert(rel, path);
         }
     }
-    write_all(edited, |(rel, abs)| {
-        let planned = replace(&abs, &rel)?.map(|(file, count, was)| Planned {
-            abs,
-            bytes: file.into_bytes(),
-            was: Some(was.into_bytes()),
-            done: Written { file: rel, count },
-        });
-        Ok(planned)
-    })
+    write_all(edited, |(rel, abs)| replace(&abs, &rel))
 }
 
 fn replaced(file: &str, places: &[(Place, String)]) -> String {
