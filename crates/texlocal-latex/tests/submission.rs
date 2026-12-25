@@ -303,6 +303,15 @@ fn a_comment_goes_and_its_percent_stays_only_where_the_line_end_would_otherwise_
             "\\begin{verbatim}\n% kept\n\\end{verbatim}\n",
             "\\begin{verbatim}\n% kept\n\\end{verbatim}\n",
         ),
+        (
+            "A\n\\begin{comment}\nNo % x\n\\end{comment} % y\nB\n",
+            "A\nB\n",
+        ),
+        ("A \\begin{comment}\nNo\n\\end{comment}\nB", "A \nB"),
+        (
+            "\\newenvironment{comment}{\\em}{}\n\\begin{comment}\nShown\n\\end{comment}\n",
+            "\\newenvironment{comment}{\\em}{}\n\\begin{comment}\nShown\n\\end{comment}\n",
+        ),
         ("Last % no line end", "Last"),
         ("A\n% last line", "A\n"),
         ("Ünïcode % c\r\n", "Ünïcode\r\n"),

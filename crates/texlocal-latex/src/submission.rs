@@ -13,7 +13,7 @@ use crate::message::Message;
 use crate::messages;
 use crate::project::INPUT_DEPTH;
 use crate::syntax::headings::LEVELS;
-use crate::syntax::scan::{Group, Scanner, Visit, braced, environment_name, tex_space};
+use crate::syntax::scan::{Group, Scanner, Visit, blank_line, braced, environment_name, tex_space};
 use crate::syntax::{Text, command_name_ends, is};
 use crate::utf16;
 
@@ -270,27 +270,66 @@ impl Visit for Inputs<'_> {
 
 /// The text without its comments, as the scanner finds them: not `\%`, nor in verbatim. A line that is only a comment
 /// goes whole. A comment after text leaves its `%`, which keeps TeX from reading the line's end as a space, unless a
-/// space or a command's name comes before it, after which TeX reads no space there anyway.
+/// space or a command's name comes before it, after which TeX reads no space there anyway. A `comment` environment
+/// goes too, with what follows it on its last line, unless the text defines its own.
 pub fn without_comments(source: &str) -> String {
     let text = Text::new(source);
-    let units = &text.units;
+    let mut comments = Comments {
+        text: &text,
+        cuts: Vec::new(),
+        own: false,
+    };
+    Scanner::whole(&text.units, &mut comments);
     let (mut kept, mut at) = (String::new(), 0);
-    for comment in crate::syntax::comments::starts(units) {
-        let line = text.around(comment);
-        let before = &units[line.start..comment];
-        let code = before.len() - before.iter().rev().take_while(|&&u| tex_space(u)).count();
-        let (cut, resume) = if code == 0 {
-            (line.start, line.next)
-        } else if code < before.len() || command_name_ends(&before[..code]) {
-            (line.start + code, line.end)
-        } else {
-            (comment + 1, line.end)
-        };
-        kept.push_str(&utf16::lossy(&units[at..cut]));
-        at = resume;
+    for cut in comments.cuts {
+        // A comment can follow a `comment` environment on its last line.
+        if cut.start < at {
+            continue;
+        }
+        kept.push_str(&utf16::lossy(&text.units[at..cut.start]));
+        at = cut.end;
     }
-    kept.push_str(&utf16::lossy(&units[at..]));
+    kept.push_str(&utf16::lossy(&text.units[at..]));
     kept
+}
+
+struct Comments<'a> {
+    text: &'a Text,
+    cuts: Vec<Range<usize>>,
+    // Whether the text defines a `comment` environment.
+    own: bool,
+}
+
+impl Visit for Comments<'_> {
+    fn command(&mut self, name: &str, _: usize, name_end: usize) {
+        let named = || braced(&self.text.units, name_end).0;
+        self.own |= name.ends_with("nvironment") && named().is_some_and(|(of, _)| of == "comment");
+    }
+
+    fn comment(&mut self, from: usize, _: usize) {
+        let line = self.text.around(from);
+        let before = &self.text.units[line.start..from];
+        let code = before.len() - before.iter().rev().take_while(|&&u| tex_space(u)).count();
+        self.cuts.push(if code == 0 {
+            line.start..line.next
+        } else if code < before.len() || command_name_ends(&before[..code]) {
+            line.start + code..line.end
+        } else {
+            from + 1..line.end
+        });
+    }
+
+    fn literal(&mut self, open: usize, close: Range<usize>) {
+        let units = &self.text.units;
+        let named = environment_name(units, open + r"\begin".len());
+        if !self.own && named.is_some_and(|(name, _)| utf16::lossy(name) == "comment") {
+            let (first, last) = (self.text.around(open), self.text.around(close.start));
+            self.cuts.push(match blank_line(&units[first.start..open]) {
+                true => first.start..last.next,
+                false => open..last.end,
+            });
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
