@@ -15,7 +15,7 @@ use super::tree::{Entry, shown_files};
 use crate::error::CoreError;
 use crate::messages;
 use crate::paths::Project;
-use crate::{lf, lossy_string, newline};
+use crate::{file_text, lf, newline};
 
 const SEARCH_FILE_MAX: u64 = 8 << 20;
 
@@ -67,7 +67,7 @@ pub fn search_project(
         let text = match open.get(&rel) {
             Some(text) => Cow::Borrowed(text.as_str()),
             None => match read_capped(&path, cap(&rel))? {
-                Some(bytes) => Cow::Owned(lf(lossy_string(bytes))),
+                Some(bytes) => Cow::Owned(file_text(bytes)),
                 None => continue,
             },
         };

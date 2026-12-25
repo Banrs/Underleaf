@@ -74,6 +74,11 @@ pub(crate) fn lossy_string(bytes: Vec<u8>) -> String {
         .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
+/// The text of a file's bytes, with its line endings made LF.
+pub(crate) fn file_text(bytes: Vec<u8>) -> String {
+    lf(lossy_string(bytes))
+}
+
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(bytes);

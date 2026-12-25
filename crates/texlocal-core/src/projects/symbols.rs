@@ -26,7 +26,7 @@ pub fn scan_facts(
         let found = match open.get(&rel) {
             Some(text) => Some(Arc::new(Facts::read(text, kind))),
             None => skip_unreadable(facts.0.get(&path, |abs| {
-                let text = crate::lf(crate::lossy_string(fs::read(abs)?));
+                let text = crate::file_text(fs::read(abs)?);
                 Ok::<_, std::io::Error>(Facts::read(&text, kind))
             }))?,
         };

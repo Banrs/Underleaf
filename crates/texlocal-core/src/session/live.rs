@@ -21,7 +21,7 @@ use crate::events::{Event, LiveDocument, LivePage};
 use crate::projects::read_capped;
 use crate::settings::{self, Engine};
 use crate::texpresso::{LiveEvent, LiveRun, RunEnd};
-use crate::{messages, paths, synctex};
+use crate::{file_text, messages, paths, synctex};
 
 mod sources;
 use sources::Sources;
@@ -429,8 +429,7 @@ impl Live {
             if is_text(&path)
                 && let Ok(Some(bytes)) = read_capped(&file, MAX_FILE)
             {
-                let text = crate::lossy_string(bytes);
-                self.sources.send(&*run, &path, &text);
+                self.sources.send(&*run, &path, &file_text(bytes));
             }
         }
         if others {

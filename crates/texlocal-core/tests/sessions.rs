@@ -1044,40 +1044,29 @@ async fn revert_takes_the_disks_text() {
     assert_eq!(rig.read("ch.tex"), "theirs\n");
 }
 
-fn revert_once_hidden(rig: &Rig) {
+#[tokio::test(flavor = "multi_thread")]
+async fn revert_for_a_document_no_longer_shown_gives_it_and_live_preview_the_disks_text() {
+    let files = [("main.tex", MAIN), ("ch.tex", CHAPTER)];
+    let (rig, preview) = Rig::previewing(&files, |_| {}).await;
+    rig.call("StartLive", json!({}));
     let doc = rig.open_document("ch.tex");
     doc.edit(0, 0, "mine ", None, false);
-    fs::write(rig.root().join("ch.tex"), "theirs\n").unwrap();
-    asked(rig, "ch.tex", "changed");
+    fs::write(rig.root().join("ch.tex"), "theirs\r\n").unwrap();
+    asked(&rig, "ch.tex", "changed");
     std::thread::sleep(Duration::from_millis(300));
     rig.call("Resolve", json!({ "path": "ch.tex", "answer": "cancel" }));
     rig.forget();
     rig.open_document("main.tex");
-    asked(rig, "ch.tex", "changed");
+    asked(&rig, "ch.tex", "changed");
     rig.call("Resolve", json!({ "path": "ch.tex", "answer": "revert" }));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn revert_for_a_document_no_longer_shown_gives_it_the_disks_text_when_it_opens_again() {
-    let rig = project().await;
-    revert_once_hidden(&rig);
+    wait_until("Live Preview takes the disk's text", || {
+        preview.text("ch.tex").as_deref() == Some("theirs\n")
+    });
     let doc = rig.open_document("ch.tex");
     assert_eq!(doc.with(|d| d.text()), "theirs\n");
     doc.edit(0, 0, "later ", None, false);
     assert_eq!(rig.call("Save", json!({ "reporting": true })), true);
-    let saved = rig.read("ch.tex");
-    assert_eq!(saved, "later theirs\n");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn revert_for_a_document_no_longer_shown_gives_live_preview_the_disks_text() {
-    let files = [("main.tex", MAIN), ("ch.tex", CHAPTER)];
-    let (rig, preview) = Rig::previewing(&files, |_| {}).await;
-    rig.call("StartLive", json!({}));
-    revert_once_hidden(&rig);
-    wait_until("Live Preview takes the disk's text", || {
-        preview.text("ch.tex").as_deref() == Some("theirs\n")
-    });
+    assert_eq!(rig.read("ch.tex"), "later theirs\r\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -12,7 +12,7 @@ use texlocal_latex::{file_kind, is_source, is_text};
 use super::actor::Actor;
 use super::{Document, Pending};
 use crate::projects::{self, SearchGroup};
-use crate::{CoreError, lf, lossy_string, paths};
+use crate::{CoreError, file_text, paths};
 
 /// The most matches a project search gives.
 pub const SEARCH_MAX: usize = 100;
@@ -120,6 +120,6 @@ pub(super) fn current_text(
         Some(doc) => Some(doc.snapshot().0),
         None => fs::read(paths::safe_path(root, rel).ok()?)
             .ok()
-            .map(|bytes| lf(lossy_string(bytes))),
+            .map(file_text),
     }
 }

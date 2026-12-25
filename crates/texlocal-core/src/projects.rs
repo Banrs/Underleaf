@@ -16,7 +16,7 @@ use texlocal_latex::diff::{DiffLine, compare};
 use crate::error::CoreError;
 use crate::paths::fold_case;
 use crate::process::MAX_OUTPUT;
-use crate::{lf, lossy_string, messages};
+use crate::{file_text, messages};
 
 pub(crate) const MAX_FILES: usize = 20_000;
 
@@ -83,7 +83,7 @@ pub(crate) fn diff(path: &str, old: Vec<u8>, new: Vec<u8>) -> Result<Vec<DiffLin
             Err(CoreError::bad_request(messages::too_large(path)))
         }
         _ if is_binary(&bytes) => Err(CoreError::bad_request(messages::not_text(path))),
-        bytes => Ok(lf(lossy_string(bytes))),
+        bytes => Ok(file_text(bytes)),
     };
     Ok(compare(&text(old)?, &text(new)?))
 }

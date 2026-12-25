@@ -254,7 +254,7 @@ pub(crate) fn inverse(
         .ok_or_else(|| CoreError::not_found(messages::no_match_in_source()))?;
     let rel = source_file(project, name)
         .ok_or_else(|| CoreError::not_found(messages::no_source_file()))?;
-    let disk = || Some(crate::lossy_string(std::fs::read(root.join(&rel)).ok()?));
+    let disk = || Some(crate::file_text(std::fs::read(root.join(&rel)).ok()?));
     let source = typeset(&rel).or_else(disk);
     if let Some(text) = source.as_deref()
         && let SyncLines::Whole(picture) = sync_lines(text, line)

@@ -15,7 +15,7 @@ use crate::changes::{self, ChangesMade};
 use crate::messages;
 use crate::paths::{Project, RelPath};
 use crate::projects::{self, History, Reason, Snapshot, Taken, Written};
-use crate::{CoreError, lf, lossy_string};
+use crate::{CoreError, file_text};
 
 pub(super) type Then<T> =
     Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T, CoreError> + Send>;
@@ -136,17 +136,16 @@ impl Actor {
         let edited = self.docs.get(&path).map(|doc| doc.doc.snapshot().0);
         let abs = self.core.project.root.join(&path);
         let compared = move |history: &History| {
-            let text = |bytes| lf(lossy_string(bytes));
             let old = history.files(&id, |p| p == path)?.pop();
             let new = match edited {
                 Some(text) => text,
                 None => match fs::read(abs) {
                     Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
-                    read => text(read?),
+                    read => file_text(read?),
                 },
             };
             Ok(compare(
-                &old.map_or(String::new(), |(_, bytes)| text(bytes)),
+                &old.map_or(String::new(), |(_, bytes)| file_text(bytes)),
                 &new,
             ))
         };
@@ -268,13 +267,11 @@ impl Actor {
             for (path, bytes) in files {
                 match &open {
                     Some(open) if open.path == path => {
-                        edits = edit_to(&open.text, &lf(lossy_string(bytes))).map(|edit| {
-                            DocumentEdits {
-                                path,
-                                version: open.version,
-                                edits: vec![edit],
-                                agent: None,
-                            }
+                        edits = edit_to(&open.text, &file_text(bytes)).map(|edit| DocumentEdits {
+                            path,
+                            version: open.version,
+                            edits: vec![edit],
+                            agent: None,
                         });
                     }
                     _ => others.push((path, bytes)),

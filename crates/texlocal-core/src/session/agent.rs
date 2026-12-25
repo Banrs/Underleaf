@@ -17,7 +17,7 @@ use super::watch::Tree;
 use super::{Document, Pending};
 use crate::pageimage::{self, Region, RenderedPage};
 use crate::settings::{self, ProjectSettings};
-use crate::{CoreError, lf, lossy_string, messages, projects};
+use crate::{CoreError, file_text, messages, projects};
 
 /// The largest file an agent can read or edit directly.
 pub(super) const FILE_MAX: usize = 8 << 20;
@@ -345,7 +345,7 @@ impl Tree {
 
 fn read_from_disk(abs: &Path, path: &str) -> Result<String, CoreError> {
     match projects::read_capped(abs, FILE_MAX as u64)? {
-        Some(bytes) => Ok(lf(lossy_string(bytes))),
+        Some(bytes) => Ok(file_text(bytes)),
         None if abs.is_file() => Err(CoreError::bad_request(messages::too_large(path))),
         None => Err(CoreError::not_found(messages::not_found())),
     }
