@@ -1546,20 +1546,15 @@ async fn kill_all_ends_every_child_and_starts_none_after() {
     let rig = compiling_slowly();
     program(&rig.library.path("tex/bin/tlmgr"), SLEEPS);
     program(&rig.library.path("slow/latexmk"), SLEEPS);
-    let (build, tlmgr, probe) = (
-        rig.root().join("build/child"),
-        rig.library.path("tex/bin/tlmgr.pid"),
-        rig.library.path("slow/latexmk.pid"),
-    );
+    let build = rig.root().join("build/child");
+    let [tlmgr, probe] = ["tex/bin/tlmgr.pid", "slow/latexmk.pid"].map(|pid| rig.library.path(pid));
     let install = rig.send(SESSION, "ApplyFix", json!({ "id": "install:x.sty" }));
     wait_until("the install starts", || tlmgr.exists());
     let checked = rig.send_library("SetTexDir", json!({ "dir": rig.library.path("slow") }));
     wait_until("the probe starts", || build.exists() && probe.exists());
     rig.library.call("KillAll", json!({}));
     wait_until("every child ends", || {
-        ![&build, &tlmgr, &probe]
-            .map(|pid| alive(pid))
-            .contains(&true)
+        ![&build, &tlmgr, &probe].iter().any(|pid| alive(pid))
     });
     let built = rig.section("build", |b| !b["result"].is_null());
     assert_eq!(built["result"]["stopped"], true);
@@ -1606,10 +1601,8 @@ async fn a_stopped_build_discards_what_it_wrote_and_leaves_other_projects_buildi
     wait_until("the build's own processes end", || {
         !alive(&build.join("child"))
     });
-    assert!(
-        alive(&other_build.join("child")),
-        "the other project still builds"
-    );
+    let still_builds = alive(&other_build.join("child"));
+    assert!(still_builds, "the other project still builds");
     assert!(other_build.join("main.aux").exists());
 }
 
@@ -1621,8 +1614,7 @@ async fn a_build_folder_that_came_with_links_is_built_in_without_them() {
         fs::create_dir(&elsewhere).unwrap();
         symlink(elsewhere, library.project_root("P").join("build")).unwrap();
     });
-    rig.call("Compile", json!({}));
-    rig.section("build", |b| b["result"]["ok"] == true);
+    assert_eq!(rig.build()["result"]["ok"], true);
     let elsewhere = fs::read_dir(rig.library.path("elsewhere")).unwrap();
     assert_eq!(elsewhere.count(), 0);
     assert!(rig.root().join("build/main.pdf").is_file());
@@ -1631,31 +1623,25 @@ async fn a_build_folder_that_came_with_links_is_built_in_without_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_build_keeps_the_last_pdf_it_did_not_touch() {
     let rig = Rig::open_with(&FILES, stub_tex);
-    rig.call("Compile", json!({}));
-    rig.section("build", |b| b["result"]["ok"] == true);
-    let main = "\\documentclass{article}\n% slowly\n\\begin{document}\n\\end{document}\n";
-    write(&rig.root(), &[("main.tex", main)]);
-    rig.forget();
-    rig.call("Compile", json!({}));
+    assert_eq!(rig.build()["result"]["ok"], true);
     let build = rig.root().join("build");
-    wait_until("the build starts", || build.join("started").exists());
-    rig.call("StopCompile", json!({}));
-    rig.section("build", |b| b["result"]["stopped"] == true);
+    let stopped_in = |step: &str| {
+        let main = format!(
+            "\\documentclass{{article}}\n% {step}\n\\begin{{document}}\n\\end{{document}}\n"
+        );
+        write(&rig.root(), &[("main.tex", &main)]);
+        let _ = fs::remove_file(build.join("started"));
+        rig.forget();
+        rig.call("Compile", json!({}));
+        wait_until("the build starts", || build.join("started").exists());
+        rig.call("StopCompile", json!({}));
+        let ended = rig.section("build", |b| b["compiling"] == false);
+        assert_eq!(ended["result"]["stopped"], true);
+    };
+    stopped_in("slowly");
     assert!(!build.join("main.aux").exists());
-    assert_eq!(
-        fs::read_to_string(build.join("main.pdf")).unwrap(),
-        "%PDF-1.4\n"
-    );
-    write(
-        &rig.root(),
-        &[("main.tex", &main.replace("slowly", "slowly over"))],
-    );
-    fs::remove_file(build.join("started")).unwrap();
-    rig.forget();
-    rig.call("Compile", json!({}));
-    wait_until("the build starts over", || build.join("started").exists());
-    rig.call("StopCompile", json!({}));
-    rig.section("build", |b| b["compiling"] == false);
+    assert_eq!(rig.read("build/main.pdf"), "%PDF-1.4\n");
+    stopped_in("slowly over");
     assert!(!build.join("main.pdf").exists());
     assert_eq!(rig.section("shownPdf", |_| true)["path"], Value::Null);
 }
@@ -1676,8 +1662,8 @@ async fn closing_answers_once_the_build_it_stopped_has_ended() {
 async fn turning_auto_compile_on_builds_after_a_save() {
     let rig = Rig::open_with(&FILES, stub_tex);
     rig.call("SetOptions", json!({ "autoCompile": true }));
-    rig.open_document("ch.tex")
-        .edit(0, 0, "% more\n", None, false);
+    let doc = rig.open_document("ch.tex");
+    doc.edit(0, 0, "% more\n", None, false);
     rig.call("Save", json!({ "reporting": true }));
     let started = rig.section("build", |b| b["compiling"] == true);
     assert_eq!(started["auto"], true);
@@ -1745,9 +1731,8 @@ async fn tex_folders_chosen_together_both_land_and_keep_what_the_file_already_ha
     for id in sent {
         rig.reply(id).unwrap();
     }
-    let stored = read_json(&rig.library.path("state/.texlocal-app.json"));
     let expected = json!({ "later": true, "texDir": tex, "texpressoDir": texpresso });
-    assert_eq!(stored, expected);
+    assert_eq!(rig.library.app_settings(), expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1832,16 +1817,16 @@ async fn autosave_waits_while_text_is_composed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_projects_latexmkrc_is_read_only_with_shell_escape_granted() {
     let rig = Rig::open_with(&FILES, stub_tex);
-    let args = || rig.read("build/args");
-    rig.build();
-    assert!(args().lines().any(|a| a == "-norc"));
-    assert!(args().lines().any(|a| a == "-synctex=-1"));
-    assert!(!args().contains("-shell-escape"));
-    rig.forget();
-    rig.set(json!({ "shellEscape": true }));
-    rig.build();
-    assert!(args().lines().any(|a| a == "-shell-escape"));
-    assert!(!args().lines().any(|a| a == "-norc"));
+    for granted in [false, true] {
+        rig.forget();
+        rig.set(json!({ "shellEscape": granted }));
+        rig.build();
+        let args = rig.read("build/args");
+        let given = |arg: &str| args.lines().any(|line| line == arg);
+        assert!(given("-synctex=-1"), "{args}");
+        assert_eq!(given("-norc"), !granted, "{args}");
+        assert_eq!(given("-shell-escape"), granted, "{args}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1853,11 +1838,8 @@ async fn a_fix_adds_the_package_a_command_needs() {
     let edit = &fixed["edits"]["edits"][0];
     assert_eq!(edit["text"], "\n\\usepackage{booktabs}");
     assert_eq!(edit["start"], "\\documentclass{article}".len());
-    rig.refuses(
-        "ApplyFix",
-        json!({ "id": "format:disk" }),
-        ErrorKind::Invalid,
-    );
+    let unknown = json!({ "id": "format:disk" });
+    rig.refuses("ApplyFix", unknown, ErrorKind::Invalid);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1874,24 +1856,19 @@ async fn a_folder_opened_in_place_keeps_its_own_build_folder_as_sources() {
     let rig = project();
     let entry = json!({ "folder": "build", "name": "plot.tex", "dir": false });
     rig.refuses("CreateEntry", entry.clone(), ErrorKind::Invalid);
-    let folder = rig.library.path("Thesis");
-    write(&folder, &[("main.tex", MAIN), ("build/fig.png", "png")]);
-    let opened = rig.app().ask("OpenPath", json!({ "path": folder }));
-    let id = opened.unwrap()["project"]["id"].clone();
-    rig.open_in(2, &id);
+    let files = [("main.tex", MAIN), ("build/fig.png", "png")];
+    let (folder, _) = thesis(&rig, &files);
+    let project = rig.session(2);
     let tree = rig.section_in(2, "tree", |_| true);
     assert_eq!(names(&tree, "name"), ["build", "main.tex"]);
-    rig.session(2)
-        .call("SaveVersion", json!({ "name": "Draft" }));
-    let versions = rig.session(2).call("ListVersions", json!({}));
-    let first = &versions.as_array().unwrap().last().unwrap()["changed"];
+    project.call("SaveVersion", json!({ "name": "Draft" }));
+    let first = &project.versions().pop().unwrap()["changed"];
     assert_eq!(names(first, "path"), ["build/fig.png", "main.tex"]);
-    assert_eq!(rig.session(2).call("CreateEntry", entry), "build/plot.tex");
-    fs::write(folder.join("build/new.png"), "png").unwrap();
+    assert_eq!(project.call("CreateEntry", entry), "build/plot.tex");
+    write(&folder, &[("build/new.png", "png")]);
     rig.section_in(2, "tree", |t| t.to_string().contains("new.png"));
     let dest = rig.library.path("Thesis.zip");
-    rig.session(2)
-        .call("ExportZip", json!({ "dest": dest, "forArxiv": false }));
+    project.call("ExportZip", json!({ "dest": dest, "forArxiv": false }));
     let exported = [
         "build/",
         "build/fig.png",
@@ -1910,32 +1887,24 @@ async fn a_deleted_file_restored_unchanged_releases_its_question_and_saves_the_e
     doc.edit(0, 0, "mine ", None, false).unwrap();
     fs::remove_file(&path).unwrap();
     asked(&rig, "ch.tex", "gone");
-    rig.section("tree", |tree| {
-        !names(tree, "path").contains(&"ch.tex".into())
-    });
+    rig.section("tree", |tree| names(tree, "path") == ["main.tex"]);
     rig.forget();
 
     fs::write(&path, CHAPTER).unwrap();
-    rig.section("tree", |tree| {
-        names(tree, "path").contains(&"ch.tex".into())
-    });
+    rig.section("tree", |tree| names(tree, "path") == ["ch.tex", "main.tex"]);
     assert_eq!(rig.call("Save", json!({ "reporting": true })), true);
-    rig.section("documents", |documents| {
-        documents.as_array().unwrap().iter().any(|doc| {
-            doc["path"] == "ch.tex" && doc["conflict"].is_null() && doc["asking"] == false
-        })
-    });
-    assert_eq!(fs::read_to_string(path).unwrap(), format!("mine {CHAPTER}"));
+    let settled = |doc: &Value| {
+        doc["path"] == "ch.tex" && doc["conflict"].is_null() && doc["asking"] == false
+    };
+    rig.section("documents", |d| d.as_array().unwrap().iter().any(settled));
+    assert_eq!(rig.read("ch.tex"), format!("mine {CHAPTER}"));
     assert_eq!(rig.call("CloseProject", json!({})), true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_acknowledgement_keeps_the_shown_pdfs_source_snapshot() {
-    let (rig, preview) = Rig::previewing(&[("main.tex", PICTURED)], |_| {});
-    let pdf = rig.library.path("live.pdf");
-    fs::write(pdf.with_extension("synctex"), PICTURED_SYNCTEX).unwrap();
-    let doc = rig.open_document("main.tex");
-    rig.call("StartLive", json!({}));
+    let (rig, preview, doc) = live(&[("main.tex", PICTURED)], "");
+    let pdf = with_synctex(&rig, "live.pdf", PICTURED_SYNCTEX);
     let typeset = preview.revision();
     preview.typeset(&pdf, 2, typeset);
     rig.event("liveDocument", |_| true);
@@ -1944,8 +1913,7 @@ async fn a_live_acknowledgement_keeps_the_shown_pdfs_source_snapshot() {
         preview.revision() > typeset
     });
     preview.send(LiveEvent::Synced(preview.revision()));
-    let moved = json!({ "file": "main.tex", "line": 30 });
-    assert_eq!(rig.call("SynctexForward", moved)["page"], 2.0);
+    assert_eq!(forward(&rig, 30)["page"], 2.0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1957,18 +1925,10 @@ async fn importing_a_folder_leaves_nested_links_unread() {
     write(&outside, &[("private.png", "private")]);
     symlink(&outside, folder.join("linked")).unwrap();
     chmod(&outside, 0o0);
-    let asked = rig.send(
-        SESSION,
-        "ImportFiles",
-        json!({ "dir": "", "paths": [folder] }),
-    );
-    let imported = rig.reply(asked);
+    let imported = rig.ask("ImportFiles", json!({ "dir": "", "paths": [folder] }));
     chmod(&outside, 0o755);
     assert_eq!(imported.unwrap()["existing"], json!([]));
-    assert_eq!(
-        fs::read(rig.root().join("Import/plot.png")).unwrap(),
-        b"png"
-    );
+    assert_eq!(rig.read("Import/plot.png"), "png");
     assert!(!rig.root().join("Import/linked").exists());
 }
 
@@ -1978,32 +1938,25 @@ async fn linked_sources_reload_after_external_edits_and_retargeting_the_folder()
         for (folder, text) in [("one", "first\n"), ("two", "second\n")] {
             write(&library.path(folder), &[("ch.tex", text)]);
         }
-        symlink(
-            library.path("one"),
-            library.project_root("P").join("shared"),
-        )
-        .unwrap();
+        let shared = library.project_root("P").join("shared");
+        symlink(library.path("one"), shared).unwrap();
     });
     let doc = rig.open_document("shared/ch.tex");
-    let written = rig.library.path("one/written");
-    fs::write(&written, "first edited\n").unwrap();
-    fs::rename(&written, rig.library.path("one/ch.tex")).unwrap();
-    take_reload(&rig, &doc);
-    assert_eq!(doc.with(|source| source.text()), "first edited\n");
-    rig.call("Save", json!({ "reporting": false }));
-
+    let reloads = |text: &str| {
+        take_reload(&rig, &doc);
+        assert_eq!(doc.with(|source| source.text()), text);
+        rig.call("Save", json!({ "reporting": false }));
+    };
+    let edited = |file: &str, text: &str| {
+        replaced_on_disk(&rig, &rig.library.path(file), text);
+        reloads(text);
+    };
+    edited("one/ch.tex", "first edited\n");
     let next = rig.root().join(".next-link");
     symlink(rig.library.path("two"), &next).unwrap();
     fs::rename(next, rig.root().join("shared")).unwrap();
-    take_reload(&rig, &doc);
-    assert_eq!(doc.with(|source| source.text()), "second\n");
-    rig.call("Save", json!({ "reporting": false }));
-
-    let written = rig.library.path("two/written");
-    fs::write(&written, "second edited\n").unwrap();
-    fs::rename(&written, rig.library.path("two/ch.tex")).unwrap();
-    take_reload(&rig, &doc);
-    assert_eq!(doc.with(|source| source.text()), "second edited\n");
+    reloads("second\n");
+    edited("two/ch.tex", "second edited\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2015,8 +1968,8 @@ async fn bibliography_actions_follow_the_just_edited_document_without_waiting_fo
     ]);
     let doc = rig.open_document("main.tex");
     rig.section("outline", |o| !o.is_null());
-    doc.edit(0, 19, "\\cite{cited}\n\\bibliography{new}\n", None, false)
-        .unwrap();
+    let new = "\\cite{cited}\n\\bibliography{new}\n";
+    doc.edit(0, 19, new, None, false).unwrap();
     let findings = rig.call("TidyBibliography", json!({}));
     assert_eq!(names(&findings, "kind"), ["missingFields"]);
     let entry = "@article{a, author={Ada Lovelace}, title={Notes}, year={1843}}";
@@ -2035,42 +1988,28 @@ async fn a_fetched_citation_is_added_to_the_named_bibliography_once() {
     ]);
     rig.open_document("main.tex");
     rig.section("outline", |o| !o.is_null());
+    let add = |entry: &str| rig.call("AddCitation", json!({ "entry": entry }));
     let fetched = "@article{Abbott_2016, title={Observation of Gravitational Waves}, \
                    DOI={10.1103/PhysRevLett.116.061102}, author={Abbott, B. P.}, year={2016}}";
-    let added = rig.call("AddCitation", json!({ "entry": fetched }));
+    let added = add(fetched);
     assert_eq!(added["key"], "abbott2016observation");
     assert_eq!(added["file"], "refs.bib");
     assert!(!added["edits"].is_null());
     let bib = rig.read("refs.bib");
-    assert!(
-        bib.starts_with(
-            "@book{knuth1984, title = {The TeXbook}}\n\n@article{abbott2016observation,\n  author"
-        ),
-        "{bib}"
-    );
-    let again = rig.call(
-        "AddCitation",
-        json!({ "entry": fetched.replace("PhysRevLett", "physrevlett") }),
-    );
-    assert_eq!(again["key"].as_str(), Some("abbott2016observation"));
-    assert_eq!(again["edits"].is_null(), true);
+    let start =
+        "@book{knuth1984, title = {The TeXbook}}\n\n@article{abbott2016observation,\n  author";
+    assert!(bib.starts_with(start), "{bib}");
+    let again = add(&fetched.replace("PhysRevLett", "physrevlett"));
+    assert_eq!(again["key"], "abbott2016observation");
+    assert!(again["edits"].is_null());
     assert_eq!(rig.read("refs.bib"), bib);
-    let plain =
-        json!({ "entry": "@misc{item, author={Ada Lovelace}, title={Notes}, year={1843}}" });
-    let twice = [(); 2].map(|()| rig.call("AddCitation", plain.clone()));
-    assert_eq!(
-        twice.each_ref().map(|added| added["edits"].is_null()),
-        [false, true]
-    );
-    assert_eq!(
-        twice.map(|added| added["key"].clone()),
-        ["lovelace1843notes"; 2]
-    );
-    rig.refuses(
-        "AddCitation",
-        json!({ "entry": "<html>" }),
-        ErrorKind::Invalid,
-    );
+    for had in [false, true] {
+        let plain = add("@misc{item, author={Ada Lovelace}, title={Notes}, year={1843}}");
+        assert_eq!(plain["edits"].is_null(), had);
+        assert_eq!(plain["key"], "lovelace1843notes");
+    }
+    let page = json!({ "entry": "<html>" });
+    rig.refuses("AddCitation", page, ErrorKind::Invalid);
 }
 
 const ZOTERO_ITEMS: &str = r#"[
@@ -2082,15 +2021,14 @@ const ZOTERO_ITEMS: &str = r#"[
      "title": "The TeXbook", "date": "1984", "creators": [], "publisher": "Addison-Wesley"}}
 ]"#;
 
+const LIGO: &str =
+    "@article{LIGO2016,\n  title = {Observation of Gravitational Waves},\n  year = {2016}\n}\n";
+
 /// Zotero 7 with Better BibTeX, as their documentation and source describe them.
 fn zotero_with_better_bibtex(request: &str) -> (u16, String) {
-    assert!(
-        request.contains("\r\nZotero-API-Version: 3\r\n"),
-        "{request}"
-    );
+    let versioned = request.contains("\r\nZotero-API-Version: 3\r\n");
+    assert!(versioned, "{request}");
     let rpc = |result: Value| json!({ "jsonrpc": "2.0", "result": result, "id": 1 }).to_string();
-    let entry =
-        "@article{LIGO2016,\n  title = {Observation of Gravitational Waves},\n  year = {2016}\n}\n";
     match request.lines().next().unwrap() {
         line if line.starts_with("GET /api/users/0/items?q=gravitational%20waves&") => {
             (200, ZOTERO_ITEMS.into())
@@ -2101,72 +2039,57 @@ fn zotero_with_better_bibtex(request: &str) -> (u16, String) {
         "POST /better-bibtex/json-rpc HTTP/1.1"
             if request.contains(r#"[["LIGO2016"],"bibtex"]"#) =>
         {
-            (200, rpc(json!(entry)))
+            (200, rpc(json!(LIGO)))
         }
         _ => (404, "No endpoint found\n".into()),
     }
 }
 
+const KNUTH: &str = "\n@book{knuth_texbook_1984,\n\ttitle = {The {TeXbook}},\n\tauthor = {Knuth, Donald E.},\n\tyear = {1984}\n}\n";
+
 /// Zotero 7 without Better BibTeX.
 fn zotero_alone(request: &str) -> (u16, String) {
     match request.lines().next().unwrap() {
-        "GET /api/users/0/items/BCDF2345?format=bibtex HTTP/1.1" => (
-            200,
-            "\n@book{knuth_texbook_1984,\n\ttitle = {The {TeXbook}},\n\tauthor = {Knuth, Donald E.},\n\tyear = {1984}\n}\n"
-                .into(),
-        ),
+        "GET /api/users/0/items/BCDF2345?format=bibtex HTTP/1.1" => (200, KNUTH.into()),
         _ => (404, "No endpoint found\n".into()),
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_else_our_own() {
-    let port = common::serve(zotero_with_better_bibtex).port;
+    let beside = |answer: fn(&str) -> (u16, String), bib: &str| {
+        let files = [("main.tex", "\\bibliography{refs}\n"), ("refs.bib", bib)];
+        let port = common::serve(answer).port;
+        Rig::open_with(&files, |library| library.service.ask_zotero_at(port))
+    };
     let bib = "@book{knuth, title = {The {TeXbook}}, year = {1984}}\n";
-    let rig = Rig::open_with(
-        &[("main.tex", "\\bibliography{refs}\n"), ("refs.bib", bib)],
-        |library| {
-            library.service.ask_zotero_at(port);
-        },
-    );
+    let rig = beside(zotero_with_better_bibtex, bib);
     let found = rig.call("FindInZotero", json!({ "query": " gravitational waves " }));
-    assert_eq!(
-        found[0],
-        json!({
-            "id": "zotero:X42A7DEE",
-            "title": "Observation of Gravitational Waves",
-            "authors": ["B. P. Abbott"],
-            "year": 2016,
-            "venue": "Physical Review Letters",
-            "source": "zotero",
-            "inBibliography": null
-        })
-    );
+    let ligo = json!({
+        "id": "zotero:X42A7DEE",
+        "title": "Observation of Gravitational Waves",
+        "authors": ["B. P. Abbott"],
+        "year": 2016,
+        "venue": "Physical Review Letters",
+        "source": "zotero",
+        "inBibliography": null
+    });
+    assert_eq!(found[0], ligo);
     assert_eq!(found[1]["inBibliography"], "knuth");
     let added = rig.call("AddReference", json!({ "id": "zotero:X42A7DEE" }));
     assert_eq!(added["key"], "LIGO2016");
     assert_eq!(added["file"], "refs.bib");
-    assert_eq!(
-        rig.read("refs.bib"),
-        format!(
-            "{bib}\n@article{{LIGO2016,\n  title = {{Observation of Gravitational Waves}},\n  year = {{2016}}\n}}\n"
-        )
-    );
-    let with_both = rig.read("refs.bib");
-    rig.library
-        .service
-        .ask_zotero_at(common::serve(zotero_alone).port);
+    let with_both = format!("{bib}\n{LIGO}");
+    assert_eq!(rig.read("refs.bib"), with_both);
+    let alone = common::serve(zotero_alone).port;
+    rig.library.service.ask_zotero_at(alone);
     let had = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
     assert_eq!(had["key"], "knuth");
     assert_eq!(rig.read("refs.bib"), with_both);
-    let missing = rig.ask("AddReference", json!({ "id": "zotero:ZZZZZZZZ" }));
-    assert_eq!(missing.unwrap_err().kind, ErrorKind::NotFound);
+    let missing = json!({ "id": "zotero:ZZZZZZZZ" });
+    rig.refuses("AddReference", missing, ErrorKind::NotFound);
 
-    let port = common::serve(zotero_alone).port;
-    let files = [("main.tex", "\\bibliography{refs}\n"), ("refs.bib", "")];
-    let rig = Rig::open_with(&files, |library| {
-        library.service.ask_zotero_at(port);
-    });
+    let rig = beside(zotero_alone, "");
     let added = rig.call("AddReference", json!({ "id": "zotero:BCDF2345" }));
     assert_eq!(added["key"], "knuth1984texbook");
 }
@@ -2174,29 +2097,26 @@ async fn zoteros_items_are_found_marked_and_added_under_better_bibtexs_keys_or_e
 #[tokio::test(flavor = "multi_thread")]
 async fn zotero_closed_not_allowing_other_applications_or_too_old_says_so() {
     let rig = Rig::open(&[("main.tex", "Text.\n")]);
-    let closed = common::closed_port();
+    let refused = |port| {
+        rig.library.service.ask_zotero_at(port);
+        rig.refusal("FindInZotero", json!({ "query": "waves" }))
+    };
     let not_allowed = common::serve(|_| (403, "Local API is not enabled".into())).port;
     let old = common::serve(|_| (404, "No endpoint found\n".into())).port;
     for (port, said) in [
-        (closed, "zotero_not_running"),
+        (common::closed_port(), "zotero_not_running"),
         (not_allowed, "zotero_not_allowed"),
         (old, "zotero_too_old"),
     ] {
-        rig.library.service.ask_zotero_at(port);
-        let asked = rig.send(SESSION, "FindInZotero", json!({ "query": "waves" }));
-        let refused = rig.reply(asked).unwrap_err();
-        assert_eq!(refused.message["id"], said);
+        assert_eq!(refused(port).id(), said);
     }
     // Something that takes the connection and says nothing: the failure is in curl's words alone.
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    rig.library
-        .service
-        .ask_zotero_at(silent.local_addr().unwrap().port());
+    let port = silent.local_addr().unwrap().port();
     std::thread::spawn(move || silent.incoming().for_each(drop));
-    let asked = rig.send(SESSION, "FindInZotero", json!({ "query": "waves" }));
-    let refused = rig.reply(asked).unwrap_err();
-    assert_eq!(refused.message["id"], "reference_failed");
-    let said = refused.message["text"].as_str().unwrap();
+    let refused = refused(port);
+    assert_eq!(refused.id(), "reference_failed");
+    let said = refused.text();
     assert!(said.contains(":\ncurl: ("), "{said}");
 }
 
@@ -2204,9 +2124,7 @@ async fn zotero_closed_not_allowing_other_applications_or_too_old_says_so() {
 async fn a_reference_is_refused_without_a_doi_or_arxiv_identifier() {
     let rig = Rig::open(&[("main.tex", "Text.\n")]);
     for id in ["", "hello", "see 1706.03762 here"] {
-        let id = json!({ "id": id });
-        let refused = rig.refusal("AddReference", id);
-        assert_eq!(refused.kind, ErrorKind::Invalid);
+        rig.refuses("AddReference", json!({ "id": id }), ErrorKind::Invalid);
     }
     assert!(!rig.root().join("references.bib").exists());
 }
@@ -2221,40 +2139,21 @@ async fn a_reference_is_fetched_by_its_arxiv_identifier_and_added() {
     assert_eq!(added["file"], "references.bib");
     assert!(rig.read("references.bib").contains("1706.03762"));
     let missing = json!({ "id": "10.9999/no-such-record" });
-    let refused = rig.refusal("AddReference", missing);
-    assert_eq!(refused.kind, ErrorKind::NotFound);
+    rig.refuses("AddReference", missing, ErrorKind::NotFound);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fetched_citation_avoids_keys_typed_since_the_last_scan() {
-    let rig = Rig::open(&[
-        ("main.tex", "\\cite{x}\n\\bibliography{refs}\n"),
-        ("refs.bib", ""),
-    ]);
+    let main = "\\cite{x}\n\\bibliography{refs}\n";
+    let rig = Rig::open(&[("main.tex", main), ("refs.bib", "")]);
     rig.section("outline", |o| !o.is_null());
     let doc = rig.open_document("refs.bib");
-    doc.edit(
-        0,
-        0,
-        "@book{lovelace1843notes,title={Existing}}",
-        None,
-        false,
-    )
-    .unwrap();
-    let added = rig.call(
-        "AddCitation",
-        json!({ "entry": "@misc{k,author={Ada Lovelace},title={Notes},year={1843}}" }),
-    );
+    let typed = "@book{lovelace1843notes,title={Existing}}";
+    doc.edit(0, 0, typed, None, false).unwrap();
+    let entry = "@misc{k,author={Ada Lovelace},title={Notes},year={1843}}";
+    let added = rig.call("AddCitation", json!({ "entry": entry }));
     assert_eq!(added["key"], "lovelace1843notesa");
-    let edit = &added["edits"]["edits"]["edits"][0];
-    doc.edit(
-        edit["start"].as_u64().unwrap() as u32,
-        0,
-        edit["text"].as_str().unwrap(),
-        None,
-        false,
-    )
-    .unwrap();
+    assert!(common::apply(&doc, &added["edits"]["edits"]["edits"][0]));
     let bib = doc.with(|source| source.text());
     assert_eq!(bib.matches("{lovelace1843notes,").count(), 1);
     assert_eq!(bib.matches("{lovelace1843notesa,").count(), 1);
@@ -2262,58 +2161,41 @@ async fn a_fetched_citation_avoids_keys_typed_since_the_last_scan() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_tidying_proposed_edits_the_open_document_and_keeps_a_version_before() {
-    let refs = "@book{a, author={Ada Lovelace}, title={Notes}, year={1843}}\n\
-                @book{b, author={A. Lovelace}, title={Notes}, year={1843}}\n";
-    let rig = Rig::open(&[
-        (
-            "main.tex",
-            "\\cite{b} and \\cite{a}\n\\bibliography{refs}\n",
-        ),
-        ("refs.bib", refs),
-    ]);
+    let kept = "@book{a, author={Ada Lovelace}, title={Notes}, year={1843}}\n";
+    let refs =
+        format!("{kept}@book{{b, author={{A. Lovelace}}, title={{Notes}}, year={{1843}}}}\n");
+    let main = "\\cite{b} and \\cite{a}\n\\bibliography{refs}\n";
+    let rig = Rig::open(&[("main.tex", main), ("refs.bib", &refs)]);
     rig.open_document("main.tex");
     rig.section("outline", |o| !o.is_null());
     let found = rig.call("TidyBibliography", json!({}));
-    assert_eq!(
-        names(&found, "kind"),
-        ["missingFields", "duplicate", "missingFields"]
-    );
+    let kinds = ["missingFields", "duplicate", "missingFields"];
+    assert_eq!(names(&found, "kind"), kinds);
     let merge = json!({ "type": "merge", "value": { "remove": "b", "keep": "a" } });
     assert_eq!(found[1]["fix"], merge);
     let merged = rig.call("ApplyTidyFix", json!({ "fix": merge }));
-    assert_eq!(merged["edits"]["edits"].as_array().unwrap().len(), 1);
     // The open document's citation is the editor's to change, as an edit it can undo.
+    let edits = merged["edits"]["edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["start"], 6);
+    assert_eq!(edits[0]["text"], "a");
     assert_eq!(names(&merged["written"], "file"), ["refs.bib"]);
-    assert_eq!(
-        rig.read("refs.bib"),
-        refs.lines().next().unwrap().to_owned() + "\n"
-    );
-    let edit = &merged["edits"]["edits"][0];
-    assert_eq!((&edit["start"], &edit["text"]), (&json!(6), &json!("a")));
-    let versions = rig.call("ListVersions", json!({}));
-    assert_eq!(versions[0]["reason"], "tidyBibliography");
+    assert_eq!(rig.read("refs.bib"), kept);
+    assert_eq!(rig.reasons()[0], "tidyBibliography");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn importing_a_library_adds_its_new_references_with_a_version_before() {
     let rig = Rig::open(&[("main.tex", "Text.\n")]);
     rig.open_document("main.tex");
-    let folder = tempfile::tempdir().unwrap();
-    let library = folder.path().join("My Library.bib");
-    fs::write(
-        &library,
-        "@misc{k, author={Ada Lovelace}, title={Notes}, year={1843}}\n",
-    )
-    .unwrap();
+    let library = rig.library.path("My Library.bib");
+    let entry = "@misc{k, author={Ada Lovelace}, title={Notes}, year={1843}}\n";
+    fs::write(&library, entry).unwrap();
     let imported = rig.call("ImportReferences", json!({ "path": library }));
-    assert_eq!(imported["file"].as_str(), Some("references.bib"));
+    assert_eq!(imported["file"], "references.bib");
     assert_eq!(imported["added"], json!(["k"]));
-    assert_eq!(
-        rig.read("references.bib"),
-        "@misc{k, author={Ada Lovelace}, title={Notes}, year={1843}}\n"
-    );
-    let versions = rig.call("ListVersions", json!({}));
-    assert_eq!(versions[0]["reason"], "importReferences");
+    assert_eq!(rig.read("references.bib"), entry);
+    assert_eq!(rig.reasons()[0], "importReferences");
 }
 
 const NOTED: &str =
@@ -2328,32 +2210,24 @@ async fn a_comment_turned_into_a_todo_note_adds_todonotes_to_the_main_file_with_
     assert_eq!(turned["addedTo"], "main.tex");
     assert_eq!(turned["needsPackage"], false);
     assert_eq!(names(&turned["written"], "file"), ["main.tex"]);
-    assert_eq!(
-        rig.read("main.tex"),
-        main.replace("{amsmath}\n", "{amsmath}\n\\usepackage{todonotes}\n")
-    );
+    let loads = main.replace("{amsmath}\n", "{amsmath}\n\\usepackage{todonotes}\n");
+    assert_eq!(rig.read("main.tex"), loads);
     // The thread is in the shown document, so it is the editor's to change, as an edit it can undo.
     let notes = "\\todo[author={Ada}]{Cite this.}%\n\\todo[author={Ben}]{Done?}%";
     let end = NOTED.find("\nA claim").unwrap();
+    let edit = json!({ "start": 0, "length": end, "text": notes });
     assert_eq!(turned["edits"]["path"], "ch.tex");
-    assert_eq!(
-        turned["edits"]["edits"],
-        json!([{ "start": 0, "length": end, "text": notes }])
-    );
-    let versions = rig.call("ListVersions", json!({}));
-    assert_eq!(versions[0]["reason"], "commentAsTodo");
-    assert_eq!(turned["snapshot"], versions[0]["id"]);
+    assert_eq!(turned["edits"]["edits"], json!([edit]));
+    let latest = &rig.versions()[0];
+    assert_eq!(latest["reason"], "commentAsTodo");
+    assert_eq!(turned["snapshot"], latest["id"]);
 
-    rig.refuses(
-        "CommentAsTodo",
-        json!({ "path": "ch.tex", "line": 3 }),
-        ErrorKind::NotFound,
-    );
-    rig.refuses(
-        "CommentAsTodo",
-        json!({ "path": "refs.bib", "line": 1 }),
-        ErrorKind::Invalid,
-    );
+    for (path, line, kind) in [
+        ("ch.tex", 3, ErrorKind::NotFound),
+        ("refs.bib", 1, ErrorKind::Invalid),
+    ] {
+        rig.refuses("CommentAsTodo", json!({ "path": path, "line": line }), kind);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2363,36 +2237,34 @@ async fn a_todo_note_in_the_shown_main_file_is_one_edit_of_it_and_a_document_tha
         format!("\\documentclass{{article}}\n\\begin{{document}}\n{NOTED}\\end{{document}}\n");
     let rig = Rig::open(&[("main.tex", main.as_str())]);
     rig.open_document("main.tex");
-    let before = rig.call("ListVersions", json!({}));
+    let before = rig.versions();
     let turned = rig.call("CommentAsTodo", json!({ "path": "main.tex", "line": 3 }));
     assert_eq!(turned["addedTo"], "main.tex");
     assert_eq!(turned["written"], json!([]));
-    let edits = turned["edits"]["edits"].as_array().unwrap();
+    let edits = &turned["edits"]["edits"];
     assert_eq!(edits[0]["start"], "\\documentclass{article}".len());
     assert_eq!(edits[0]["text"], "\n\\usepackage{todonotes}");
     assert_eq!(edits[1]["start"], main.find("% NOTE").unwrap());
     assert!(turned["snapshot"].is_null(), "{turned}");
-    assert_eq!(rig.call("ListVersions", json!({})), before);
+    assert_eq!(rig.versions(), before);
     assert_eq!(rig.read("main.tex"), main);
 
     let loads = "\\documentclass{article}\n\\input{preamble}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
-    let rig = Rig::open(&[
-        ("main.tex", loads),
-        ("preamble.tex", "\\usepackage[obeyFinal]{todonotes}\n"),
-        ("ch.tex", NOTED),
-    ]);
-    rig.open_document("ch.tex");
-    let turned = rig.call("CommentAsTodo", json!({ "path": "ch.tex", "line": 1 }));
-    assert_eq!(turned["addedTo"], Value::Null);
-    assert_eq!(turned["needsPackage"], false);
-    assert_eq!(turned["written"], json!([]));
-    assert_eq!(rig.read("main.tex"), loads);
-
-    let rig = Rig::open(&[("main.tex", "\\input{ch}\n"), ("ch.tex", NOTED)]);
-    rig.open_document("ch.tex");
-    let turned = rig.call("CommentAsTodo", json!({ "path": "ch.tex", "line": 1 }));
-    assert_eq!(turned["addedTo"], Value::Null);
-    assert_eq!(turned["needsPackage"], true);
+    let preamble = "\\usepackage[obeyFinal]{todonotes}\n";
+    for (main, needs_package) in [(loads, false), ("\\input{ch}\n", true)] {
+        let files = [
+            ("main.tex", main),
+            ("preamble.tex", preamble),
+            ("ch.tex", NOTED),
+        ];
+        let rig = Rig::open(&files);
+        rig.open_document("ch.tex");
+        let turned = rig.call("CommentAsTodo", json!({ "path": "ch.tex", "line": 1 }));
+        assert_eq!(turned["addedTo"], Value::Null);
+        assert_eq!(turned["needsPackage"], needs_package);
+        assert_eq!(turned["written"], json!([]));
+        assert_eq!(rig.read("main.tex"), main);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2402,73 +2274,58 @@ async fn limits_are_set_in_settings_and_shown_beside_the_counts_with_what_is_ove
     assert_eq!(outline["words"], 7);
     assert_eq!(outline["wordLimit"], Value::Null);
     rig.forget();
-    let limits = json!({ "patch": { "wordLimit": 5, "pageLimit": 1 } });
-    rig.call("SetSettings", limits);
-    let settings = rig.section("project", |_| true)["settings"].take();
-    assert_eq!(settings["wordLimit"], 5);
-    assert_eq!(settings["pageLimit"], 1);
-    let stored = read_json(&rig.root().join(".texlocal.json"));
-    assert_eq!(stored["wordLimit"], 5);
-    assert_eq!(stored["pageLimit"], 1);
+    rig.set(json!({ "wordLimit": 5, "pageLimit": 1 }));
+    let shown = rig.section("project", |_| true)["settings"].take();
+    for settings in [shown, read_json(&rig.root().join(".texlocal.json"))] {
+        assert_eq!(settings["wordLimit"], 5);
+        assert_eq!(settings["pageLimit"], 1);
+    }
+    let words = json!({ "limit": 5, "over": 2 });
     let outline = rig.section("outline", |o| !o["wordLimit"].is_null());
-    assert_eq!(outline["wordLimit"], json!({ "limit": 5, "over": 2 }));
+    assert_eq!(outline["wordLimit"], words);
     // A limit changes nothing a build reads, so setting one starts no build.
     rig.listen(Duration::from_millis(300));
     assert!(!rig.heard("build"), "{:?}", rig.said());
 
-    rig.call("Compile", json!({}));
-    let build = rig.section("build", |b| !b["result"].is_null());
-    assert_eq!(build["pages"], 1);
-    assert_eq!(build["pageLimit"], json!({ "limit": 1, "over": 0 }));
+    let build = rig.build();
     let summary = rig.call("ProjectSummary", json!({}));
+    for build in [&build, &summary["build"]] {
+        assert_eq!(build["pages"], 1);
+        assert_eq!(build["pageLimit"], json!({ "limit": 1, "over": 0 }));
+    }
     assert_eq!(summary["words"], 7);
-    assert_eq!(summary["wordLimit"], json!({ "limit": 5, "over": 2 }));
-    assert_eq!(summary["build"]["pages"], 1);
-    assert_eq!(
-        summary["build"]["pageLimit"],
-        json!({ "limit": 1, "over": 0 })
-    );
-    let headings = rig.call("Headings", json!({}));
-    assert_eq!(headings["wordLimit"], json!({ "limit": 5, "over": 2 }));
+    assert_eq!(summary["wordLimit"], words);
+    assert_eq!(rig.call("Headings", json!({}))["wordLimit"], words);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_limit_set_to_nothing_is_cleared_and_the_other_is_left_as_it_is() {
-    let limited = |library: &Library| {
-        let settings = library.project_root("P").join(".texlocal.json");
-        fs::write(settings, r#"{"wordLimit":5,"pageLimit":10}"#).unwrap();
-    };
-    let rig = Rig::open_with(&FILES, limited);
+    let limits = (".texlocal.json", r#"{"wordLimit":5,"pageLimit":10}"#);
+    let rig = Rig::open(&[FILES[0], FILES[1], limits]);
+    let stored = || read_json(&rig.root().join(".texlocal.json"));
     let outline = rig.section("outline", |o| !o.is_null());
     assert_eq!(outline["wordLimit"], json!({ "limit": 5, "over": 2 }));
     rig.set(json!({ "wordLimit": 0 }));
-    let settings =
-        rig.section("project", |p| p["settings"]["wordLimit"].is_null())["settings"].take();
-    assert_eq!(settings["pageLimit"], 10);
-    let stored = read_json(&rig.root().join(".texlocal.json"));
-    assert_eq!(stored.get("wordLimit"), None);
-    assert_eq!(stored["pageLimit"], 10);
+    let project = rig.section("project", |p| p["settings"]["wordLimit"].is_null());
+    assert_eq!(project["settings"]["pageLimit"], 10);
+    assert_eq!(stored().get("wordLimit"), None);
+    assert_eq!(stored()["pageLimit"], 10);
     rig.section("outline", |o| !o.is_null() && o["wordLimit"].is_null());
     // A patch that leaves a limit out leaves it set.
     rig.set(json!({ "engine": "lualatex" }));
-    assert_eq!(
-        read_json(&rig.root().join(".texlocal.json"))["pageLimit"],
-        10
-    );
+    assert_eq!(stored()["pageLimit"], 10);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reopened_project_shows_the_pages_of_the_pdf_an_earlier_build_left() {
-    let built = |library: &Library| {
-        let log = "LaTeX2e <2023-11-01> patch level 1\nOutput written on main.pdf (12 pages, 3456 bytes).\n";
-        let files = [
-            ("build/main.pdf", "%PDF-1.4\n"),
-            ("build/main.log", log),
-            (".texlocal.json", r#"{"pageLimit":10}"#),
-        ];
-        write(&library.project_root("P"), &files);
-    };
-    let rig = Rig::open_with(&FILES, built);
+    let log =
+        "LaTeX2e <2023-11-01> patch level 1\nOutput written on main.pdf (12 pages, 3456 bytes).\n";
+    let built = [
+        ("build/main.pdf", "%PDF-1.4\n"),
+        ("build/main.log", log),
+        (".texlocal.json", r#"{"pageLimit":10}"#),
+    ];
+    let rig = Rig::open(&[&FILES[..], &built].concat());
     let build = rig.section("build", |_| true);
     assert_eq!(build["result"], Value::Null);
     assert_eq!(build["pages"], 12);
@@ -2487,38 +2344,29 @@ async fn turning_tagging_on_is_an_edit_to_the_main_file_with_a_version_before_an
 {
     let rig = project();
     let doc = rig.open_document("main.tex");
+    let set = |on: bool| rig.call("SetTagging", json!({ "on": on }));
     assert_eq!(rig.call("TaggingReport", json!({}))["tagging"], "off");
-    let on = rig.call("SetTagging", json!({ "on": true }));
+    let on = set(true);
     assert_eq!(on["edits"]["path"], "main.tex");
     let line = "\\DocumentMetadata{tagging=on}\n";
-    assert_eq!(
-        on["edits"]["edits"],
-        json!([{ "start": 0, "length": 0, "text": line }])
-    );
+    let edit = json!({ "start": 0, "length": 0, "text": line });
+    assert_eq!(on["edits"]["edits"], json!([edit]));
     // The shown document's edit is the editor's to make, as one a person can undo.
     assert_eq!(on["written"], json!([]));
     assert_eq!(rig.read("main.tex"), MAIN);
-    let versions = rig.call("ListVersions", json!({}));
+    let versions = rig.versions();
     assert_eq!(versions[0]["reason"], "tagging");
     assert_eq!(on["snapshot"], versions[0]["id"]);
     doc.edit(0, 0, line, None, false);
     assert_eq!(rig.call("TaggingReport", json!({}))["tagging"], "on");
 
-    let again = rig.call("SetTagging", json!({ "on": true }));
+    let again = set(true);
     assert_eq!(again["edits"], Value::Null);
     assert_eq!(again["snapshot"], Value::Null);
-    let kept = rig
-        .call("ListVersions", json!({}))
-        .as_array()
-        .unwrap()
-        .len();
-    assert_eq!(kept, versions.as_array().unwrap().len());
+    assert_eq!(rig.versions().len(), versions.len());
 
-    let off = rig.call("SetTagging", json!({ "on": false }));
-    assert_eq!(
-        off["edits"]["edits"],
-        json!([{ "start": 0, "length": line.len(), "text": "" }])
-    );
+    let taken_out = json!({ "start": 0, "length": line.len(), "text": "" });
+    assert_eq!(set(false)["edits"]["edits"], json!([taken_out]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2547,14 +2395,8 @@ async fn tagging_isnt_switched_where_the_main_file_sets_it_its_own_way_or_has_no
     rig.set(json!({ "mainFile": "part.tex" }));
     rig.refuses("SetTagging", json!({ "on": true }), ErrorKind::Conflict);
     assert_eq!(rig.read("main.tex"), own);
-    let versions = rig.call("ListVersions", json!({}));
-    let reasons = versions.as_array().unwrap().iter();
-    assert!(
-        reasons
-            .clone()
-            .all(|version| version["reason"] != "tagging"),
-        "{versions}"
-    );
+    let reasons = rig.reasons();
+    assert!(!reasons.contains(&json!("tagging")), "{reasons:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2568,13 +2410,11 @@ async fn the_tagging_report_lists_unsupported_packages_and_graphics_without_alte
     assert_eq!(report["problems"], json!([]));
     let caption = json!({ "name": "caption", "status": "currentlyIncompatible", "file": "main.tex", "line": 4 });
     assert_eq!(report["packages"], json!([caption]));
-    assert_eq!(
-        report["figures"],
-        json!([
-            { "kind": "image", "file": "main.tex", "line": 6 },
-            { "kind": "tikz", "file": "ch.tex", "line": 2 },
-        ])
-    );
+    let figures = json!([
+        { "kind": "image", "file": "main.tex", "line": 6 },
+        { "kind": "tikz", "file": "ch.tex", "line": 2 },
+    ]);
+    assert_eq!(report["figures"], figures);
     assert_eq!(report["listRead"], "2026-12-10");
 
     // The report reads the editor's text, so an edit not yet saved counts.
