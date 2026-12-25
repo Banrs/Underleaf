@@ -256,12 +256,8 @@ impl Actor {
             let allowed = |rel: &str| actor.agent_path(rel).map(drop);
             let project = &actor.core.project;
             let imported = import::import_files(project, &folder, &paths, conflict, allowed)?;
-            let written: Vec<Written> = (imported.paths.iter())
-                .map(|file| Written {
-                    file: file.clone(),
-                    count: 0,
-                })
-                .collect();
+            let paths = imported.paths.iter().cloned();
+            let written: Vec<_> = paths.map(Written::whole).collect();
             actor.wrote(&written, true);
             actor.reload_tree();
             Ok(AgentImported { imported, snapshot })

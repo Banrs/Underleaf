@@ -216,24 +216,17 @@ impl ProjectSettings {
 pub fn shown(project: &Project, main: Option<String>) -> ProjectSettings {
     let stored = read_settings(&project.settings);
     let Limits { words, pages } = stored.limits();
-    let StoredSettings {
-        main_file,
-        engine,
-        stop_on_first_error,
-        word_limit: _,
-        page_limit: _,
-    } = stored;
     ProjectSettings {
-        main_file: main.unwrap_or(main_file),
-        engine,
-        stop_on_first_error,
+        main_file: main.unwrap_or(stored.main_file),
+        engine: stored.engine,
+        stop_on_first_error: stored.stop_on_first_error,
         shell_escape: granted(project),
         word_limit: words,
         page_limit: pages,
     }
 }
 
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub main_file: Option<String>,
@@ -247,32 +240,23 @@ pub struct SettingsPatch {
 
 impl SettingsPatch {
     pub(crate) fn is_shell_escape_only(&self) -> bool {
-        matches!(
-            self,
-            Self {
-                main_file: None,
-                engine: None,
-                stop_on_first_error: None,
-                shell_escape: Some(_),
-                word_limit: None,
-                page_limit: None,
-            }
-        )
+        let shell_escape = self.shell_escape;
+        let only = Self {
+            shell_escape,
+            ..Self::default()
+        };
+        shell_escape.is_some() && *self == only
     }
 
     /// Whether the patch sets limits and nothing else, which changes nothing a build reads.
     pub(crate) fn is_limits_only(&self) -> bool {
-        let builds_the_same = matches!(
-            self,
-            Self {
-                main_file: None,
-                engine: None,
-                stop_on_first_error: None,
-                shell_escape: None,
-                ..
-            }
-        );
-        builds_the_same && (self.word_limit.is_some() || self.page_limit.is_some())
+        let (word_limit, page_limit) = (self.word_limit, self.page_limit);
+        let only = Self {
+            word_limit,
+            page_limit,
+            ..Self::default()
+        };
+        (word_limit.is_some() || page_limit.is_some()) && *self == only
     }
 }
 

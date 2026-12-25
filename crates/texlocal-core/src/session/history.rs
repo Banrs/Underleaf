@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
-use texlocal_latex::diff::{DiffLine, compare, edit_to};
+use texlocal_latex::diff::{DiffLine, compare};
 
 use super::actor::{Actor, Core, Timer};
-use super::edits::{DocumentEdits, ProjectEdits};
+use super::edits::ProjectEdits;
 use super::{Msg, Pending};
 use crate::changes::{self, ChangesMade};
 use crate::messages;
@@ -266,14 +266,7 @@ impl Actor {
             let (mut edits, mut others) = (None, Vec::new());
             for (path, bytes) in files {
                 match &open {
-                    Some(open) if open.path == path => {
-                        edits = edit_to(&open.text, &file_text(bytes)).map(|edit| DocumentEdits {
-                            path,
-                            version: open.version,
-                            edits: vec![edit],
-                            agent: None,
-                        });
-                    }
+                    Some(open) if open.path == path => edits = open.becoming(&file_text(bytes)),
                     _ => others.push((path, bytes)),
                 }
             }
@@ -281,10 +274,7 @@ impl Actor {
             if !written.is_empty() {
                 actor.reload_tree();
             }
-            let written: Vec<Written> = written
-                .into_iter()
-                .map(|file| Written { file, count: 0 })
-                .collect();
+            let written: Vec<_> = written.into_iter().map(Written::whole).collect();
             actor.wrote(&written, agent);
             Ok(ProjectEdits {
                 edits,

@@ -122,7 +122,7 @@ pub(crate) async fn tex_available(processes: &Processes, path_env: &str) -> TexS
 }
 
 pub(crate) fn installed(path_env: &str) -> Arc<Installed> {
-    static READ: Kept<Installed> = Kept::new();
+    static READ: Kept<Installed> = Kept::holding(4);
     let ls_r = find_tool("latexmk", path_env).and_then(|latexmk| ls_r_above(&latexmk));
     let installed = ls_r.and_then(|ls_r| READ.get(&ls_r, read_installed).ok());
     installed.unwrap_or_default()

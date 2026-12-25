@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Serialize;
 use texlocal_latex::{is_source, is_text, project};
 
 use super::Pending;
@@ -9,10 +10,9 @@ use crate::convert::{self, ExportedDocument};
 use crate::events::{Event, Renamed};
 use crate::import::{self, ImportConflict, Imported};
 use crate::messages;
-use crate::paths::{self, within};
+use crate::paths::{self, Project, within};
 use crate::projects::{self, RenameResult};
 use crate::settings::{self, SettingsPatch, UiPatch};
-use crate::zipexport::{self, ExportedSubmission};
 use crate::{CoreError, sys};
 
 impl Actor {
@@ -151,28 +151,21 @@ impl Actor {
         self.docs.save_first(&mut self.core)
     }
 
-    /// Writes the project to a zip at `dest`, replacing a file there unless an agent asked.
-    pub fn export(&mut self, dest: PathBuf, for_arxiv: bool, agent: bool, reply: Pending<()>) {
-        if let Err(err) = self.before_export(agent, &dest, "zip") {
-            return reply.send(Err(err));
-        }
-        let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_zip(&project, &dest, for_arxiv, !agent));
-    }
-
-    /// Writes a copy for a journal to a zip at `dest`, replacing a file there unless an agent asked.
-    pub fn export_submission(
+    /// Has `write` make a zip of the project at `dest`, replacing a file there unless an agent asked. `option` is what
+    /// the export asks of it: a copy for arXiv, or an anonymous one.
+    pub fn export<T: Serialize + 'static>(
         &mut self,
+        write: fn(&Project, &Path, bool, bool) -> Result<T, CoreError>,
         dest: PathBuf,
-        anonymous: bool,
+        option: bool,
         agent: bool,
-        reply: Pending<ExportedSubmission>,
+        reply: Pending<T>,
     ) {
         if let Err(err) = self.before_export(agent, &dest, "zip") {
             return reply.send(Err(err));
         }
         let project = self.core.project.clone();
-        reply.spawn(move || zipexport::export_submission(&project, &dest, anonymous, !agent));
+        reply.spawn(move || write(&project, &dest, option, !agent));
     }
 
     /// Converts the project to a Word file at `to`, replacing a file there unless an agent asked.

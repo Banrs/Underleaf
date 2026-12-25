@@ -46,7 +46,7 @@ use crate::service::{InSession, Service};
 use crate::settings::{self, Limits, SettingsPatch, UiPatch, UiState};
 use crate::synctex::{ForwardLoc, InverseLoc, PageClick, PageSpan};
 use crate::zipchanges::ZipChanges;
-use crate::zipexport::ExportedSubmission;
+use crate::zipexport::{ExportedSubmission, export_submission, export_zip};
 
 requests! {
     Session(actor: Actor, pending, agent) {
@@ -124,10 +124,10 @@ requests! {
         LiveLog { shown: bool } -> () = Ok(actor.live.show_log(&mut actor.core, &actor.docs, shown)),
         ImportFiles { dir: String, paths: Vec<PathBuf>, conflict: Option<ImportConflict> } -> Imported
             = actor.import(&dir, &paths, conflict),
-        ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(dest, for_arxiv, agent, pending),
+        ExportZip { dest: PathBuf, for_arxiv: bool } -> () => actor.export(export_zip, dest, for_arxiv, agent, pending),
         ExportDocx { to: PathBuf } -> ExportedDocument => actor.export_docx(to, agent, pending),
         ExportSubmission { dest: PathBuf, anonymous: bool } -> ExportedSubmission
-            => actor.export_submission(dest, anonymous, agent, pending),
+            => actor.export(export_submission, dest, anonymous, agent, pending),
         CompareZip { zip: PathBuf } -> ZipChanges => actor.zip_compare(zip, pending),
         ZipDiff { zip: PathBuf, path: RelPath } -> Vec<DiffLine> => actor.zip_diff(zip, path.0, pending),
         AcceptZip { zip: PathBuf, paths: Vec<RelPath>, compared: String } -> ProjectEdits

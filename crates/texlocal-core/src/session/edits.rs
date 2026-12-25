@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use texlocal_latex::cite::PdfReference;
+use texlocal_latex::diff::edit_to;
 use texlocal_latex::facts::{Facts, Place};
 use texlocal_latex::logparse::Fix;
 use texlocal_latex::lookup::Candidate;
@@ -366,12 +367,7 @@ impl Actor {
                         .into_iter()
                         .map(edit)
                         .collect();
-                    (!edits.is_empty()).then(|| DocumentEdits {
-                        path: open.path.clone(),
-                        version: open.version,
-                        edits,
-                        agent: None,
-                    })
+                    (!edits.is_empty()).then(|| open.edits(edits))
                 });
             let open_path = open.as_ref().map(|open| open.path.as_str());
             let written =
@@ -388,6 +384,22 @@ impl Actor {
 
 pub(crate) struct OpenText {
     pub path: String,
-    pub text: String,
-    pub version: u64,
+    text: String,
+    version: u64,
+}
+
+impl OpenText {
+    fn edits(&self, edits: Vec<TextEdit>) -> DocumentEdits {
+        DocumentEdits {
+            path: self.path.clone(),
+            version: self.version,
+            edits,
+            agent: None,
+        }
+    }
+
+    /// What makes the document's text `text`, for the editor to apply; None when it is that already.
+    pub fn becoming(&self, text: &str) -> Option<DocumentEdits> {
+        Some(self.edits(vec![edit_to(&self.text, text)?]))
+    }
 }

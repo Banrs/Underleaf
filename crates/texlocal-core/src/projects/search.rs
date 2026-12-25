@@ -43,6 +43,13 @@ pub struct Written {
     pub count: usize,
 }
 
+impl Written {
+    /// A file written whole.
+    pub(crate) fn whole(file: String) -> Self {
+        Self { file, count: 0 }
+    }
+}
+
 fn cap(rel: &str) -> u64 {
     match file_kind(rel) {
         FileKind::Tex | FileKind::Bib => u64::MAX,
