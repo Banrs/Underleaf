@@ -31,7 +31,8 @@ struct SubmissionSheet: View {
         .fileExporter(isPresented: $file.isPresent(), item: file, contentTypes: [.zip], defaultFilename: file?.name) { result in
             switch result {
             case .success: if exported?.isClean == true { dismiss() }
-            case .failure(let error): failure = error.localizedDescription
+            // No copy was saved, so what to check in it isn't shown.
+            case .failure(let error): (exported, failure) = (nil, error.localizedDescription)
             }
         }
         .fileExporterFilenameLabel("Export As:")
