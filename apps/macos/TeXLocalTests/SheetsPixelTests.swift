@@ -87,10 +87,8 @@ struct SheetsPixelTests {
         try await hosted("inspector-found", InspectorView(project: project), NSSize(width: 280, height: 560))
         for (state, tex) in [("missing", Self.texMissing), ("no-texpresso", Self.texNoTeXpresso)] {
             app.core.library.apply(.tex(tex))
-            for pane in [SettingsPane.compiling] {
-                app.settingsPane = pane
-                try await hosted("settings-\(pane.rawValue)-\(state)", SettingsView(), NSSize(width: 500, height: 520))
-            }
+            app.settingsPane = .compiling
+            try await hosted("settings-compiling-\(state)", SettingsView(), NSSize(width: 500, height: 520))
             try await hosted("inspector-\(state)", InspectorView(project: project), NSSize(width: 280, height: 560))
         }
         app.core.library.apply(.tex(Self.texFound))
@@ -109,8 +107,8 @@ struct SheetsPixelTests {
         } dismiss: { model.sheet = nil })
         let prompts: [(String, Prompt)] = [("go-to-page", .gotoPage), ("go-to-line", .gotoLine), ("save-version", .saveVersion),
                                            ("add-citation", .addCitation()), ("rename", .rename(SymbolName(kind: .label, name: "sec:intro"))),
-                                           ("version-history-unread", .versionHistory)]
-            + [("insert-table", .insertTable), ("submission", .submission), ("tidy-unread", .tidyBibliography), ("git-unread", .git)]
+                                           ("version-history-unread", .versionHistory), ("insert-table", .insertTable),
+                                           ("submission", .submission), ("tidy-unread", .tidyBibliography), ("git-unread", .git)]
         for (name, shown) in [("clone", WindowSheet.clone), ("pandoc", .pandoc(PandocOffer {}))] {
             focus.append(try await sheet(name, in: window, model, views, suffix: suffix) { model.sheet = shown } dismiss: { model.sheet = nil })
         }

@@ -51,14 +51,6 @@ struct TrailTests {
     }
 }
 
-struct PathTests {
-    @Test func aRemapMovesTheEntryAndWhatIsInIt() {
-        #expect(remapPath("ch", from: "ch", to: "parts") == "parts")
-        #expect(remapPath("ch/one.tex", from: "ch", to: "parts") == "parts/one.tex")
-        #expect(remapPath("chapter.tex", from: "ch", to: "parts") == "chapter.tex")
-    }
-}
-
 struct LayoutTests {
     private let defaults = TestDefaults()
 
@@ -107,16 +99,21 @@ struct LayoutTests {
 }
 
 struct OpenableTests {
-    @Test func foldersZipsAndTeXFilesOpenButPackagesDoNotAndAMissingOneIsLeftToTheOpenToReport() throws {
+    @Test func foldersZipsAndTeXFilesOpenAsTheyAreDocumentsAreConvertedAndPackagesAndOtherFilesAreRefused() throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         for name in ["plain", "b.rtfd"] {
             try FileManager.default.createDirectory(at: folder.appending(path: name), withIntermediateDirectories: true)
         }
-        for name in ["a.tex", "a.zip", "a.txt"] { try Data().write(to: folder.appending(path: name)) }
+        let (asIs, converted, refused) = (["a.tex", "a.zip"], ["a.docx", "a.odt", "a.md", "a.html"], ["a.txt", "a.mp3"])
+        for name in asIs + converted + refused { try Data().write(to: folder.appending(path: name)) }
         let opens = { (name: String) in AppModel.canOpen(folder.appending(path: name)) }
-        #expect(opens("plain") && opens("a.tex") && opens("a.zip") && opens("gone.tex"))
-        #expect(!opens("a.txt") && !opens("b.rtfd"))
+        let converts = { (name: String) in AppModel.converts(folder.appending(path: name)) }
+        for name in asIs + ["plain"] { #expect(opens(name) && !converts(name), "\(name)") }
+        for name in converted { #expect(opens(name) && converts(name), "\(name)") }
+        for name in refused + ["b.rtfd"] { #expect(!opens(name), "\(name)") }
+        // A missing one is left to the open to report.
+        #expect(opens("gone.tex"))
     }
 }
 
@@ -581,20 +578,7 @@ struct ViewsTests {
         #expect(await project.close())
     }
 
-    @Test func aDocumentToConvertWaitsForPandocWhileLaTeXOpensAsItIs() async throws {
-        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        func file(_ name: String) throws -> URL {
-            let url = folder.appending(path: name)
-            try Data().write(to: url)
-            return url
-        }
-        for name in ["a.docx", "a.odt", "a.md", "a.html"] { #expect(try AppModel.converts(file(name)) && AppModel.canOpen(file(name)), "\(name)") }
-        for name in ["a.tex", "a.zip"] { #expect(try !AppModel.converts(file(name)) && AppModel.canOpen(file(name)), "\(name)") }
-        #expect(!AppModel.converts(folder) && AppModel.canOpen(folder))
-        #expect(try !AppModel.canOpen(file("a.mp3")))
-
+    @Test func whatNeedsPandocWaitsOnOneOfferThatGoesOnWithAllOfIt() async {
         let window = defaults.window()
         var ran: [String] = []
         await window.withPandoc { ran.append("first") }

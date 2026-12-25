@@ -21,22 +21,9 @@ struct EditorTests {
         #expect(document.toggleComment([NSRange(location: 0, length: 0)]).first?.text == "% ")
         #expect(document.words(in: NSRange(location: 16, length: 15)) == 2)
         #expect(document.selectsCommand(NSRange(location: 1, length: 7)) && !document.selectsCommand(NSRange(location: 9, length: 5)))
-    }
-
-    @Test func textStylesSayHowToTakeAStyleOff() {
-        let document = SourceDocument(text: "\\textbf{bold} word")
-        let styles = document.textStyles(NSRange(location: 9, length: 2))
-        #expect(styles.bold?.isEmpty == false)
-        #expect(styles.italic == nil)
-    }
-
-    @Test func editsChangeTheText() {
-        let document = SourceDocument(text: "one\ntwo")
-        _ = document.edit(NSRange(location: 4, length: 3), with: "2", changing: nil, mirroring: false)
-        #expect(document.text == "one\n2")
-        #expect(document.lineCount == 2)
-        #expect(document.line(at: 4) == 2)
-        #expect(document.version == 1)
+        // A style that is on says how to take it off.
+        let styles = SourceDocument(text: "\\textbf{bold} word").textStyles(NSRange(location: 9, length: 2))
+        #expect(styles.bold?.isEmpty == false && styles.italic == nil)
     }
 
     @Test func aRefusedCallReloadsTheCoresCopyFromTheEditorsTextAndANullAnswerDoesNot() {

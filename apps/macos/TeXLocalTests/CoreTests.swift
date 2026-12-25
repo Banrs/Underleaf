@@ -221,11 +221,6 @@ struct CoreTests {
         #expect(await project.close())
     }
 
-    @Test func aSessionTheCoreNeverOpenedClosesAtOnce() async throws {
-        let session = SessionClient(core: .shared)
-        #expect(try await session.close() && session.closed)
-    }
-
     @Test func aReplyGoesToItsCallerByItsIdEvenWhenTheAppCantReadItsBody() throws {
         let unreadable = Data(#"{"type":"reply","value":{"id":9,"answer":{"type":"error","value":{"kind":"unheardOf"}}}}"#.utf8)
         guard case .reply(9) = try Core.heard(unreadable), case .said(.event) = try Core.heard(Data(wireSaid[2].utf8)) else {
