@@ -696,7 +696,7 @@ async fn a_second_edit_before_the_editor_takes_the_first_keeps_both() {
         |old: &str, new: &str| json!({ "path": "main.tex", "old": old, "new": new, "all": false });
     ask(&rig, "EditText", edit("Intro", "Opening")).await;
     // The reload hasn't been applied in the editor: the disk is newer and is what an agent reads and edits.
-    ask(&rig, "EditText", edit("Opening", "Start")).await;
+    ask(&rig, "EditText", edit("Opening}", "Start}\\label{new}")).await;
     assert!(rig.read("main.tex").contains("\\section{Start}"));
     let read = ask(
         &rig,
@@ -705,12 +705,14 @@ async fn a_second_edit_before_the_editor_takes_the_first_keeps_both() {
     )
     .await;
     assert!(read["text"].as_str().unwrap().contains("Start"), "{read}");
+    let rename = json!({ "kind": "label", "from": "new", "to": "newer" });
+    ask(&rig, "RenameSymbol", rename).await;
     let rename = json!({ "kind": "label", "from": "intro", "to": "start" });
     // Made on disk in every file, the shown one too, so none is left half renamed.
     ask(&rig, "RenameSymbol", rename).await;
     assert!(
         rig.read("main.tex")
-            .contains("\\section{Start}\\label{start}")
+            .contains("\\section{Start}\\label{newer}\\label{start}")
     );
     assert!(rig.read("ch.tex").contains("\\ref{start}"));
 }

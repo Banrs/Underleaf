@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -114,7 +113,11 @@ impl Actor {
         if to.is_empty() || to.contains(|c: char| "{}%\\,".contains(c) || c.is_whitespace()) {
             return Err(CoreError::bad_request(bad_name()));
         }
-        let defines = self.defined(kind)?;
+        let sources = self.source_scan(&self.settled_docs())?.facts;
+        let defines = |name: &str| {
+            let mut files = sources.values();
+            files.any(|facts| !syntax::definitions(&facts.defined, kind, name).is_empty())
+        };
         if !defines(&from) {
             return Err(CoreError::not_found(undefined(&from)));
         }
@@ -261,25 +264,6 @@ impl Actor {
                 Err(err) => reply.send(Err(err)),
             }
         });
-    }
-
-    /// The facts of each of the project's sources, as the open document has its own now.
-    pub(super) fn facts(&mut self) -> Result<BTreeMap<String, Arc<Facts>>, CoreError> {
-        let open = self.text_to_edit()?;
-        let texts = open.map(|open| (open.path, open.text));
-        projects::scan_facts(
-            &self.core.project,
-            &self.tree.facts,
-            &texts.into_iter().collect(),
-        )
-    }
-
-    fn defined(&mut self, kind: SymbolKind) -> Result<impl Fn(&str) -> bool + use<>, CoreError> {
-        let read = self.facts()?;
-        Ok(move |name: &str| {
-            let mut files = read.values();
-            files.any(|facts| !syntax::definitions(&facts.defined, kind, name).is_empty())
-        })
     }
 
     /// Finds references by words, in Crossref and PubMed or in Zotero, off the actor, marking those the bibliography

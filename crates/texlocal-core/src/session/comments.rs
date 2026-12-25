@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::facts::Facts;
-use texlocal_latex::project::{self, FileThreads, Loading, Scan};
+use texlocal_latex::project::{self, FileThreads, Loading};
 use texlocal_latex::syntax::Text;
 use texlocal_latex::syntax::comments::{self, TODONOTES};
 use texlocal_latex::{FileKind, file_kind, utf16};
@@ -165,9 +165,7 @@ impl Actor {
         if comments::todonotes(&text, line).is_none() {
             return Err(no_thread(path, line, &Text::new(&text)));
         }
-        let facts = self.facts()?;
-        let files: Vec<String> = self.tree.files.iter().cloned().collect();
-        let scan = Scan::new(facts, files, Arc::default());
+        let scan = self.source_scan(&self.settled_docs())?;
         let loading = project::loading(&scan, self.tree.main.as_deref(), path, TODONOTES);
         if let (Loading::AddTo(file), true) = (&loading, agent) {
             self.agent_text(file)?;
