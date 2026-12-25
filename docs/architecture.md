@@ -291,7 +291,7 @@ are unchanged and the timestamp is not a whole second, with the least recently u
 | Cache | Holds | Bound |
 | --- | --- | --- |
 | A session's `projects::Files` | Each source file's `Facts` | Every file of the project; gone with the session |
-| A session's `synctex::Parsed` | Parsed SyncTeX trees: the build's and the live revision's, each kept apart | One of each, gone with the session. A tree is dropped once its build is cleaned, its Live Preview ends or its live revision is superseded, and a job that started before that doesn't keep what it reads after. A tree is large: 62 MB for the 400-page book |
+| A session's `synctex::Parsed` | Parsed SyncTeX trees: the build's and the live revision's, each kept apart | One of each, gone with the session. A tree is dropped once its build is cleaned, its Live Preview ends or its live revision is superseded, and a job that started before that doesn't keep what it reads after. A tree is large: 38 MB for the 400-page book |
 | `HASHES` in `projects/history.rs` | A file's content hash, so an unchanged file isn't hashed for each snapshot | The files of two of the largest projects |
 | `READ` in `tex.rs` | What the TeX distribution has installed, from its `ls-R` | Four |
 
@@ -324,7 +324,7 @@ cargo run --release -p texlocal-latex --example synctex_cost -- /tmp/book
 | Every file's facts read (opening the project) | 9 ms, and they keep 1.6 MB |
 | The project checked, and analysed for the outline | 0.15 ms each |
 | The whole book searched for a word | 3 ms |
-| SyncTeX parsed for the whole book | 50 ms, keeping 62 MB |
+| SyncTeX parsed for the whole book | 50 ms, keeping 38 MB |
 | A line looked up in it | 75 µs |
 | pdfLaTeX, one pass over the book | 1.55 s |
 

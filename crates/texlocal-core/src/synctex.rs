@@ -58,7 +58,7 @@ pub(crate) fn synctex_file(pdf: &Path) -> Option<PathBuf> {
 }
 
 /// A session's parsed SyncTeX: its build's and its live revision's, each kept apart so that forgetting one leaves the
-/// other, and both gone with the session. A 400-page book's is 62 MB.
+/// other, and both gone with the session. A 400-page book's is 38 MB.
 ///
 /// A job on another thread reads through a clone the session makes on its own thread before the job starts. Forgetting
 /// puts an empty cache in place of the old one, so what a job from before then reads goes when the job ends.

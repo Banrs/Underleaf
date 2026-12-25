@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 
 use crate::syntax::SyncLines;
@@ -11,7 +12,8 @@ const LISTS: usize = 1024;
 enum Kind {
     Sheet,
     VBox,
-    HBox,
+    /// With where in `hboxes` the rest of it is.
+    HBox(u32),
     VoidVBox,
     VoidHBox,
     Kern,
@@ -27,12 +29,12 @@ impl Kind {
     fn is_box(self) -> bool {
         matches!(
             self,
-            Self::HBox | Self::VoidHBox | Self::VBox | Self::VoidVBox
+            Self::HBox(_) | Self::VoidHBox | Self::VBox | Self::VoidVBox
         )
     }
 
     fn is_hbox(self) -> bool {
-        matches!(self, Self::HBox | Self::VoidHBox)
+        matches!(self, Self::HBox(_) | Self::VoidHBox)
     }
 }
 
@@ -47,19 +49,26 @@ struct Extent {
 
 type Place = (i32, i32, i32);
 
+/// Where a node is in `nodes`, whose first is a placeholder: a link to no node is then a zero and takes no more space.
+type Id = NonZeroU32;
+
 struct Node {
     kind: Kind,
     tag: i32,
     line: i32,
     column: i32,
-    page: i32,
     at: Extent,
+    parent: Option<Id>,
+    child: Option<Id>,
+    sibling: Option<Id>,
+}
+
+/// What only an hbox has, kept apart because nearly every node is something in one.
+struct HBox {
+    /// Its extent widened to show all it holds.
     seen: Extent,
     mean_line: i32,
     weight: i32,
-    parent: Option<u32>,
-    child: Option<u32>,
-    sibling: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -73,8 +82,8 @@ pub struct Shown {
 
 struct Sheet {
     page: i32,
-    node: u32,
-    hboxes: Vec<u32>,
+    node: Id,
+    hboxes: Vec<Id>,
 }
 
 struct Input {
@@ -84,9 +93,10 @@ struct Input {
 
 pub struct SyncTex {
     nodes: Vec<Node>,
+    hboxes: Vec<HBox>,
     sheets: Vec<Sheet>,
     inputs: BTreeMap<i32, Input>,
-    friends: Vec<Vec<u32>>,
+    friends: Vec<Vec<Id>>,
     magnification: i32,
     unit: f32,
     x_offset: f32,
@@ -111,11 +121,32 @@ impl SyncTex {
         inputs.map(|input| (input.tag, input.name.as_str()))
     }
 
-    fn node(&self, id: u32) -> &Node {
-        &self.nodes[id as usize]
+    fn node(&self, id: Id) -> &Node {
+        &self.nodes[id.get() as usize]
     }
 
-    fn children(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
+    fn node_mut(&mut self, id: Id) -> &mut Node {
+        &mut self.nodes[id.get() as usize]
+    }
+
+    fn hbox(&self, id: Id) -> Option<&HBox> {
+        match self.node(id).kind {
+            Kind::HBox(at) => Some(&self.hboxes[at as usize]),
+            _ => None,
+        }
+    }
+
+    fn seen(&self, id: Id) -> Extent {
+        self.hbox(id).map_or(self.node(id).at, |hbox| hbox.seen)
+    }
+
+    /// The page a node is on: the last whose sheet was read before it.
+    fn page(&self, id: Id) -> i32 {
+        let after = self.sheets.partition_point(|sheet| sheet.node <= id);
+        self.sheets[after - 1].page
+    }
+
+    fn children(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
         std::iter::successors(self.node(id).child, |&child| self.node(child).sibling)
     }
 
@@ -132,57 +163,53 @@ impl SyncTex {
     }
 }
 
-struct Fields<'a> {
-    text: &'a [u8],
-    at: usize,
+/// The number `text` starts with, wrapped to 32 bits, and what follows it.
+fn number(text: &[u8]) -> Option<(i32, &[u8])> {
+    let text = text.trim_ascii_start();
+    let (negative, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] => (false, digits),
+        _ => (false, text),
+    };
+    let (mut value, mut rest) = (0_i32, digits);
+    while let [digit @ b'0'..=b'9', after @ ..] = rest {
+        value = value.wrapping_mul(10).wrapping_add((digit - b'0').into());
+        rest = after;
+    }
+    let value = if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    };
+    (rest.len() < digits.len()).then_some((value, rest))
 }
 
-fn number(text: &[u8], mut at: usize) -> Option<(i32, usize)> {
-    while text.get(at).is_some_and(u8::is_ascii_whitespace) {
-        at += 1;
-    }
-    let negative = text.get(at) == Some(&b'-');
-    if matches!(text.get(at), Some(b'-' | b'+')) {
-        at += 1;
-    }
-    let start = at;
-    let mut value: i64 = 0;
-    while let Some(digit) = text.get(at).filter(|c| c.is_ascii_digit()) {
-        value = value
-            .saturating_mul(10)
-            .saturating_add(i64::from(digit - b'0'));
-        at += 1;
-    }
-    (at > start).then(|| ((if negative { -value } else { value }) as i32, at))
-}
+/// What is left to read of a record.
+struct Fields<'a>(&'a [u8]);
 
 impl Fields<'_> {
     fn int(&mut self) -> Option<i32> {
-        let at = self.at + usize::from(matches!(self.text.get(self.at), Some(b':' | b',')));
-        let (value, end) = number(self.text, at)?;
-        self.at = end;
+        let (value, rest) = match self.0 {
+            [b':' | b',', text @ ..] | text => number(text)?,
+        };
+        self.0 = rest;
         Some(value)
     }
 
     fn column(&mut self) -> Option<i32> {
-        if self.text.get(self.at) != Some(&b',') {
-            return Some(-1);
+        match self.0 {
+            [b',', ..] => self.int(),
+            _ => Some(-1),
         }
-        let (value, end) = number(self.text, self.at + 1)?;
-        self.at = end;
-        Some(value)
     }
 
     fn v(&mut self, last: &mut i32) -> Option<i32> {
         if let Some(v) = self.int() {
             *last = v;
-            Some(v)
-        } else if self.text[self.at..].starts_with(b",=") {
-            self.at += 2;
-            Some(*last)
         } else {
-            None
+            self.0 = self.0.strip_prefix(b",=")?;
         }
+        Some(*last)
     }
 }
 
@@ -196,11 +223,11 @@ struct Reader {
     s: SyncTex,
     last_v: i32,
     sheet: Option<usize>,
-    parent: Option<u32>,
-    child: Option<u32>,
-    pending: Vec<Vec<u32>>,
+    parent: Option<Id>,
+    child: Option<Id>,
+    pending: Vec<Vec<Id>>,
     /// The kern just read, and the glue read after it.
-    kerned: (Option<u32>, Option<u32>),
+    kerned: (Option<Id>, Option<Id>),
     form_depth: u32,
 }
 
@@ -215,7 +242,7 @@ impl SyncTex {
             .collect();
         let mut setting = |name: &[u8]| {
             let value = lines.find_map(|line| line.strip_prefix(name))?;
-            number(value, 0).map(|(value, _)| value)
+            number(value).map(|(value, _)| value)
         };
         let (magnification, unit, x_offset, y_offset) = (
             setting(b"Magnification:")?,
@@ -233,7 +260,8 @@ impl SyncTex {
         let to_points = f64::from(unit) / 65781.76;
         let mut reader = Reader {
             s: Self {
-                nodes: Vec::new(),
+                nodes: vec![Node::new(Kind::Sheet)],
+                hboxes: Vec::new(),
                 sheets: Vec::new(),
                 inputs,
                 friends: vec![Vec::new(); LISTS],
@@ -265,15 +293,15 @@ impl SyncTex {
     }
 
     fn unlink_refs(&mut self) {
-        for id in 0..self.nodes.len() as u32 {
+        for id in (1..self.nodes.len() as u32).filter_map(Id::new) {
             let mut link = self.node(id).child;
-            let mut previous: Option<u32> = None;
+            let mut previous: Option<Id> = None;
             while let Some(child) = link {
                 link = self.node(child).sibling;
                 if self.node(child).kind == Kind::Ref {
                     match previous {
-                        Some(previous) => self.nodes[previous as usize].sibling = link,
-                        None => self.nodes[id as usize].child = link,
+                        Some(previous) => self.node_mut(previous).sibling = link,
+                        None => self.node_mut(id).child = link,
                     }
                 } else {
                     previous = Some(child);
@@ -286,9 +314,8 @@ impl SyncTex {
 impl Input {
     fn parse(line: &[u8]) -> Option<Self> {
         let rest = line.strip_prefix(b"Input:")?;
-        let (tag, end) = number(rest, 0)?;
-        let name = rest.get(end + 1..)?;
-        let name = String::from_utf8_lossy(name);
+        let (tag, rest) = number(rest)?;
+        let name = String::from_utf8_lossy(rest.get(1..)?);
         Some(Self {
             tag,
             name: name.trim_end_matches(['\r', ' ']).to_owned(),
@@ -313,10 +340,10 @@ impl Reader {
         }
         let open = self.parent.map(|parent| self.s.node(parent).kind);
         match line.first().copied().unwrap_or(b'\n') {
-            b'[' => self.begin_box(line, Kind::VBox),
-            b'(' => self.begin_box(line, Kind::HBox),
+            b'[' => drop(self.begin_box(line, Kind::VBox)),
+            b'(' => self.begin_hbox(line),
             b']' if open == Some(Kind::VBox) => self.end_vbox(),
-            b')' if open == Some(Kind::HBox) => self.end_hbox(kern, glue),
+            b')' if matches!(open, Some(Kind::HBox(_))) => self.end_hbox(kern, glue),
             b'k' => self.kerned = (self.leaf(line, Kind::Kern), None),
             b'g' => {
                 let glue = self.leaf(line, Kind::Glue);
@@ -342,7 +369,7 @@ impl Reader {
         (self.parent, self.child) = (None, None);
         if let Some(input) = Input::parse(line) {
             self.s.inputs.insert(input.tag, input);
-        } else if let Some(page) = line.strip_prefix(b"{").and_then(|page| number(page, 0)) {
+        } else if let Some(page) = line.strip_prefix(b"{").and_then(number) {
             let node = self.add(Node::new(Kind::Sheet));
             self.s.sheets.push(Sheet {
                 page: page.0,
@@ -357,18 +384,17 @@ impl Reader {
         true
     }
 
-    fn add(&mut self, node: Node) -> u32 {
+    fn add(&mut self, node: Node) -> Id {
         self.s.nodes.push(node);
-        (self.s.nodes.len() - 1) as u32
+        Id::new(self.s.nodes.len() as u32 - 1).expect("the first is a placeholder")
     }
 
-    fn append(&mut self, mut node: Node) -> u32 {
+    fn append(&mut self, mut node: Node) -> Id {
         node.parent = self.parent;
-        node.page = self.sheet.map_or(-1, |sheet| self.s.sheets[sheet].page);
         let id = self.add(node);
         match (self.child, self.parent) {
-            (Some(child), _) => self.s.nodes[child as usize].sibling = Some(id),
-            (None, Some(parent)) => self.s.nodes[parent as usize].child = Some(id),
+            (Some(child), _) => self.s.node_mut(child).sibling = Some(id),
+            (None, Some(parent)) => self.s.node_mut(parent).child = Some(id),
             (None, None) => {}
         }
         self.child = Some(id);
@@ -376,10 +402,7 @@ impl Reader {
     }
 
     fn decode(&mut self, line: &[u8], kind: Kind) -> Option<Node> {
-        let mut fields = Fields {
-            text: line.get(1..)?,
-            at: 0,
-        };
+        let mut fields = Fields(line.get(1..)?);
         let (tag, line, column) = (fields.int()?, fields.int()?, fields.column()?);
         let (h, v) = (fields.int()?, fields.v(&mut self.last_v)?);
         let (width, height, depth) = match kind {
@@ -399,43 +422,51 @@ impl Reader {
             line,
             column,
             at,
-            seen: at,
             ..Node::new(kind)
         })
     }
 
-    fn make_friend(&mut self, id: u32) {
+    fn make_friend(&mut self, id: Id) {
         let node = self.s.node(id);
         if let Some(list) = friends_of(node.tag, node.line) {
             self.s.friends[list].push(id);
         }
     }
 
-    fn settle_pending(&mut self, from: u32) {
+    fn settle_pending(&mut self, from: Id) {
         let pending = std::mem::take(self.pending.last_mut().expect("the outermost level stays"));
         let place = self.s.node(from).place();
         for id in pending.into_iter().rev() {
-            self.s.nodes[id as usize].set_place(place);
+            self.s.node_mut(id).set_place(place);
             self.make_friend(id);
         }
     }
 
-    fn begin_box(&mut self, line: &[u8], kind: Kind) {
-        let Some(node) = self.decode(line, kind) else {
-            return;
-        };
+    fn begin_box(&mut self, line: &[u8], kind: Kind) -> Option<Id> {
+        let node = self.decode(line, kind)?;
         let id = self.append(node);
         self.pending.push(Vec::new());
         self.parent = Some(id);
         self.child = None;
-        if kind == Kind::HBox {
+        Some(id)
+    }
+
+    fn begin_hbox(&mut self, line: &[u8]) {
+        let kind = Kind::HBox(self.s.hboxes.len() as u32);
+        if let Some(id) = self.begin_box(line, kind) {
             let node = self.s.node(id);
-            let start = self.append(Node::boundary(node.place(), node.at));
+            let (place, seen) = (node.place(), node.at);
+            self.s.hboxes.push(HBox {
+                seen,
+                mean_line: 0,
+                weight: 0,
+            });
+            let start = self.append(Node::boundary(place, seen));
             self.make_friend(start);
         }
     }
 
-    fn close(&mut self) -> u32 {
+    fn close(&mut self) -> Id {
         let closed = self.parent.expect("a box is open");
         self.child = Some(closed);
         self.parent = self.s.node(closed).parent;
@@ -458,54 +489,44 @@ impl Reader {
         self.close();
     }
 
-    fn end_hbox(&mut self, kern: Option<u32>, glue: Option<u32>) {
+    fn end_hbox(&mut self, kern: Option<Id>, glue: Option<Id>) {
         let hbox = self.parent.expect("an hbox is open");
+        let Kind::HBox(at) = self.s.node(hbox).kind else {
+            unreachable!("the open box is an hbox")
+        };
         if let Some(sheet) = self.sheet {
             self.s.sheets[sheet].hboxes.push(hbox);
         }
-        let first = self
-            .s
-            .node(hbox)
-            .child
-            .expect("an hbox starts with its boundary");
-        if let Some(next) = self.s.node(first).sibling {
-            self.s.nodes[first as usize].line = self.s.node(next).line;
-            let (mut weight, mut lines) = (0u32, 0u32);
-            for id in std::iter::successors(Some(next), |&id| self.s.node(id).sibling) {
-                let node = self.s.node(id);
-                let (w, line) = match node.kind {
-                    Kind::HBox => (node.weight.max(1), node.mean_line),
-                    _ => (1, node.line),
-                };
-                weight = weight.wrapping_add(w as u32);
-                lines = lines.wrapping_add(line.wrapping_mul(w) as u32);
+        let first = (self.s.node(hbox).child).expect("an hbox starts with its boundary");
+        let (mut weight, mut lines, mut source) = (0u32, 0u32, first);
+        for id in self.s.children(hbox).skip(1) {
+            let node = self.s.node(id);
+            let (w, line) = (self.s.hbox(id)).map_or((1, node.line), |inner| {
+                (inner.weight.max(1), inner.mean_line)
+            });
+            weight = weight.wrapping_add(w as u32);
+            lines = lines.wrapping_add(line.wrapping_mul(w) as u32);
+            if node.kind != Kind::Ref {
+                source = id;
             }
-            let node = &mut self.s.nodes[hbox as usize];
-            node.mean_line = (lines.wrapping_add(weight / 2) / weight.max(1)) as i32;
-            node.weight = weight as i32;
-        } else {
-            let node = &mut self.s.nodes[hbox as usize];
-            (node.mean_line, node.weight) = (node.line, 1);
         }
-        let source = self
-            .s
-            .children(hbox)
-            .filter(|&id| self.s.node(id).kind != Kind::Ref)
-            .last()
-            .expect("an hbox starts with its boundary");
-        let seen = self.s.node(hbox).seen;
+        let (mean_line, weight) = match self.s.node(first).sibling {
+            Some(next) => {
+                self.s.node_mut(first).line = self.s.node(next).line;
+                let mean = lines.wrapping_add(weight / 2) / weight.max(1);
+                (mean as i32, weight as i32)
+            }
+            None => (self.s.node(hbox).line, 1),
+        };
+        let line = &mut self.s.hboxes[at as usize];
+        (line.mean_line, line.weight) = (mean_line, weight);
+        let seen = line.seen;
         let end = Extent {
             h: seen.h.wrapping_add(seen.width),
             ..seen
         };
         self.append(Node::boundary(self.s.node(source).place(), end));
-        let start = &mut self.s.nodes[first as usize];
-        start.at = Extent {
-            h: seen.h,
-            v: seen.v,
-            ..Extent::default()
-        };
-        start.seen = start.at;
+        self.s.node_mut(first).at = seen.start();
         if let (Some(kern), Some(glue)) = (kern, glue) {
             let before = self
                 .s
@@ -514,16 +535,15 @@ impl Reader {
             if let Some(before) = before {
                 let place = self.s.node(before).place();
                 for id in [kern, glue] {
-                    self.s.nodes[id as usize].set_place(place);
+                    self.s.node_mut(id).set_place(place);
                 }
             }
         }
         self.close();
-        let seen = self.s.node(hbox).seen;
-        self.contain(seen);
+        self.contain(self.s.hboxes[at as usize].seen);
     }
 
-    fn leaf(&mut self, line: &[u8], kind: Kind) -> Option<u32> {
+    fn leaf(&mut self, line: &[u8], kind: Kind) -> Option<Id> {
         let node = self.decode(line, kind)?;
         let previous = self.child.map(|child| self.s.node(child).kind);
         let id = self.append(node);
@@ -554,10 +574,7 @@ impl Reader {
     }
 
     fn form_ref(&mut self, line: &[u8]) {
-        let mut fields = Fields {
-            text: &line[1..],
-            at: 0,
-        };
+        let mut fields = Fields(&line[1..]);
         let mut decode = || Some((fields.int()?, fields.int()?, fields.v(&mut self.last_v)?));
         let Some((tag, h, v)) = decode() else {
             return;
@@ -572,17 +589,16 @@ impl Reader {
             line: 0,
             column: 0,
             at,
-            seen: at,
             ..Node::new(Kind::Ref)
         });
     }
 
     /// Widens the hbox being read to show what it holds.
     fn contain(&mut self, inner: Extent) {
-        let Some(parent) = self.parent.filter(|&p| self.s.node(p).kind == Kind::HBox) else {
+        let Some(Kind::HBox(at)) = self.parent.map(|parent| self.s.node(parent).kind) else {
             return;
         };
-        let seen = &mut self.s.nodes[parent as usize].seen;
+        let seen = &mut self.s.hboxes[at as usize].seen;
         let ((min, max), (inner_min, inner_max)) = (seen.sides(), inner.sides());
         if seen.width < 0 {
             if inner_min < min {
@@ -611,6 +627,15 @@ impl Reader {
 }
 
 impl Extent {
+    /// Its place alone.
+    fn start(self) -> Self {
+        Self {
+            h: self.h,
+            v: self.v,
+            ..Self::default()
+        }
+    }
+
     /// The left and right edges, whichever way the width runs.
     fn sides(self) -> (i64, i64) {
         let (h, end) = (i64::from(self.h), i64::from(self.h) + i64::from(self.width));
@@ -620,14 +645,8 @@ impl Extent {
 
 impl Node {
     fn boundary(place: Place, at: Extent) -> Self {
-        let at = Extent {
-            h: at.h,
-            v: at.v,
-            ..Extent::default()
-        };
         let mut node = Self {
-            at,
-            seen: at,
+            at: at.start(),
             ..Self::new(Kind::BoxBoundary)
         };
         node.set_place(place);
@@ -648,11 +667,7 @@ impl Node {
             tag: 0,
             line: 0,
             column: -1,
-            page: -1,
             at: Extent::default(),
-            seen: Extent::default(),
-            mean_line: 0,
-            weight: 0,
             parent: None,
             child: None,
             sibling: None,
@@ -661,12 +676,12 @@ impl Node {
 }
 
 struct Near {
-    node: Option<u32>,
+    node: Option<Id>,
     distance: i64,
 }
 
 impl Near {
-    fn at(node: u32, distance: i64) -> Self {
+    fn at(node: Id, distance: i64) -> Self {
         Self {
             node: Some(node),
             distance,
@@ -697,7 +712,7 @@ fn outside(at: i64, min: i64, max: i64) -> i64 {
 
 impl SyncTex {
     pub fn forward(&self, tag: i32, lines: &SyncLines) -> Vec<Shown> {
-        let shown = |ids: Vec<u32>| ids.into_iter().map(|id| self.shown(id));
+        let shown = |ids: Vec<Id>| ids.into_iter().map(|id| self.shown(id));
         match lines {
             SyncLines::Nowhere => Vec::new(),
             SyncLines::Within { line, range } => {
@@ -728,19 +743,19 @@ impl SyncTex {
         lines: RangeInclusive<u32>,
         paragraph: bool,
     ) -> Vec<(Shown, f32)> {
-        let ids: Vec<u32> = (lines.clone())
+        let ids: Vec<Id> = (lines.clone())
             .filter_map(|line| self.hits(tag, line))
             .flatten()
             .collect();
         // The page's own box has the line TeX was on as it shipped the page, and so has all it set then.
-        let shipped = |mut id: u32| {
-            let boxed = |up: &u32| self.node(*up).kind != Kind::Sheet;
+        let shipped = |mut id: Id| {
+            let boxed = |up: &Id| self.node(*up).kind != Kind::Sheet;
             while let Some(parent) = self.node(id).parent.filter(boxed) {
                 id = parent;
             }
             (self.node(id).tag, self.node(id).line)
         };
-        let held = |id: &&u32| {
+        let held = |id: &&Id| {
             let node = self.settled(**id);
             let (line, at) = (self.mean_line(node), self.node(node).at);
             let shows = at.width != 0 && at.height.saturating_add(at.depth) != 0;
@@ -749,10 +764,10 @@ impl SyncTex {
                 && u32::try_from(line).is_ok_and(|line| lines.contains(&line))
                 && (self.node(node).tag, line) != shipped(node)
         };
-        let mut boxes: Vec<u32> = ids.iter().filter(held).copied().collect();
+        let mut boxes: Vec<Id> = ids.iter().filter(held).copied().collect();
         // TeX sets a paragraph's lines as it ends, on the last of `lines`; a footnote in it was set before.
         let ended =
-            |id: &u32| u32::try_from(self.node(self.settled(*id)).line).ok() == Some(*lines.end());
+            |id: &Id| u32::try_from(self.node(self.settled(*id)).line).ok() == Some(*lines.end());
         if paragraph && boxes.iter().any(ended) {
             boxes.retain(ended);
         }
@@ -767,9 +782,9 @@ impl SyncTex {
         type Edges = (f32, f32, f32, f32);
         let mut pages: BTreeMap<i32, (Edges, f32)> = BTreeMap::new();
         for id in boxes {
-            let (shown, line) = (self.shown(id), self.node(self.settled(id)));
+            let (shown, line) = (self.shown(id), self.settled(id));
             let (l, t, r, b) = edges(&shown);
-            let over = right(line.seen) - right(line.at);
+            let over = right(self.seen(line)) - right(self.node(line).at);
             let ((left, top, right, bottom), most) =
                 pages.entry(shown.page).or_insert(((l, t, r, b), over));
             (*left, *top) = (left.min(l), top.min(t));
@@ -789,7 +804,7 @@ impl SyncTex {
         pages.into_iter().map(area).collect()
     }
 
-    fn hits(&self, tag: i32, line: u32) -> Option<Vec<u32>> {
+    fn hits(&self, tag: i32, line: u32) -> Option<Vec<Id>> {
         let line = i32::try_from(line).ok()?;
         let list = friends_of(tag, line).map(|i| &self.friends[i])?;
         let groups = self.on_line(list, tag, line, true);
@@ -797,7 +812,7 @@ impl SyncTex {
         Some(self.ordered(groups))
     }
 
-    fn on_line(&self, list: &[u32], tag: i32, line: i32, no_boxes: bool) -> Option<Vec<Vec<u32>>> {
+    fn on_line(&self, list: &[Id], tag: i32, line: i32, no_boxes: bool) -> Option<Vec<Vec<Id>>> {
         let mut found = list.iter().rev().copied().filter(|&id| {
             let node = self.node(id);
             node.tag == tag && node.line == line && !(no_boxes && node.kind.is_box())
@@ -805,17 +820,14 @@ impl SyncTex {
         let first = found.next()?;
         let mut groups = vec![vec![first]];
         while let Some(id) = found.next() {
-            if self.node(id).page == self.node(first).page {
+            if self.page(id) == self.page(first) {
                 groups[0].insert(0, id);
                 continue;
             }
             groups.push(vec![id]);
             for id in found.by_ref() {
-                let page = self.node(id).page;
-                match groups
-                    .iter_mut()
-                    .find(|group| self.node(group[0]).page == page)
-                {
+                let page = self.page(id);
+                match groups.iter_mut().find(|group| self.page(group[0]) == page) {
                     Some(group) => group.insert(1, id),
                     None => groups.insert(0, vec![id]),
                 }
@@ -824,8 +836,8 @@ impl SyncTex {
         Some(groups)
     }
 
-    fn ordered(&self, groups: Vec<Vec<u32>>) -> Vec<u32> {
-        let page = |chain: &[u32]| self.node(chain[0]).page.unsigned_abs();
+    fn ordered(&self, groups: Vec<Vec<Id>>) -> Vec<Id> {
+        let page = |chain: &[Id]| self.page(chain[0]).unsigned_abs();
         let mut groups = groups.into_iter();
         let first = groups.next().expect("a match makes a group");
         let mut best = page(&first);
@@ -842,15 +854,15 @@ impl SyncTex {
         chains.concat()
     }
 
-    fn weighed(&self, group: Vec<u32>) -> Vec<u32> {
+    fn weighed(&self, group: Vec<Id>) -> Vec<Id> {
         let (tag, line) = (self.node(group[0]).tag, self.node(group[0]).line);
         let mut weighed_hboxes = std::collections::HashSet::new();
-        let mut chain: Vec<(u32, usize)> = Vec::new();
+        let mut chain: Vec<(Id, usize)> = Vec::new();
         for id in group {
             let parent = self.node(id).parent;
             let weight = match parent {
                 Some(parent) if !weighed_hboxes.contains(&parent) => {
-                    if self.node(parent).kind == Kind::HBox {
+                    if self.hbox(parent).is_some() {
                         weighed_hboxes.insert(parent);
                     }
                     self.children(parent)
@@ -871,11 +883,10 @@ impl SyncTex {
         chain.into_iter().map(|(id, _)| id).collect()
     }
 
-    fn shown(&self, id: u32) -> Shown {
-        let node = self.settled(id);
-        let seen = self.node(node).seen;
+    fn shown(&self, id: Id) -> Shown {
+        let seen = self.seen(self.settled(id));
         Shown {
-            page: self.node(id).page,
+            page: self.page(id),
             h: self.visible_h(seen.h),
             v: self.visible_v(seen.v) + self.visible_size(seen.depth),
             width: self.visible_size(seen.width),
@@ -884,7 +895,7 @@ impl SyncTex {
     }
 
     /// The box that shows a node: its own, or the line's it's set in.
-    fn settled(&self, id: u32) -> u32 {
+    fn settled(&self, id: Id) -> Id {
         let mut node = id;
         if !self.node(node).kind.is_box() {
             node = self.node(node).parent.unwrap_or(node);
@@ -909,13 +920,10 @@ impl SyncTex {
         node
     }
 
-    fn mean_line(&self, id: u32) -> i32 {
+    fn mean_line(&self, id: Id) -> i32 {
         let node = self.node(id);
-        match node.parent {
-            _ if node.kind == Kind::HBox => node.mean_line,
-            Some(parent) if self.node(parent).kind == Kind::HBox => self.node(parent).mean_line,
-            _ => node.line,
-        }
+        let hbox = self.hbox(id).or_else(|| self.hbox(node.parent?));
+        hbox.map_or(node.line, |hbox| hbox.mean_line)
     }
 
     /// The source lines a page typesets: for each input, the first and last line of its boxes on the page, inputs in
@@ -934,7 +942,7 @@ impl SyncTex {
                     None => spans.push((node.tag, node.line, node.line)),
                 }
             }
-            let children: Vec<u32> = self.children(id).collect();
+            let children: Vec<Id> = self.children(id).collect();
             stack.extend(children.into_iter().rev());
         }
         let named =
@@ -984,13 +992,13 @@ impl SyncTex {
         Some((&input.name, node.line))
     }
 
-    fn contains(&self, hit: Point, id: u32) -> bool {
+    fn contains(&self, hit: Point, id: Id) -> bool {
         self.h_ordered(hit, id) == 0 && self.v_ordered(hit, id) == 0
     }
 
-    fn smallest(&self, node: u32, other: u32) -> u32 {
-        let measure = |id: u32| {
-            let seen = self.node(id).seen;
+    fn smallest(&self, node: Id, other: Id) -> Id {
+        let measure = |id: Id| {
+            let seen = self.seen(id);
             let height =
                 u64::from(seen.depth.unsigned_abs()) + u64::from(seen.height.unsigned_abs());
             (
@@ -1010,12 +1018,13 @@ impl SyncTex {
         if height > other_height { other } else { node }
     }
 
-    fn h_ordered(&self, hit: Point, id: u32) -> i64 {
+    fn h_ordered(&self, hit: Point, id: Id) -> i64 {
         let node = self.node(id);
         match node.kind {
             kind if kind.is_box() => {
-                let min = i64::from(node.seen.h);
-                outside(hit.h, min, min + i64::from(node.seen.width).abs())
+                let seen = self.seen(id);
+                let min = i64::from(seen.h);
+                outside(hit.h, min, min + i64::from(seen.width).abs())
             }
             Kind::Kern => {
                 let (h, width) = (i64::from(node.at.h), i64::from(node.at.width));
@@ -1042,10 +1051,13 @@ impl SyncTex {
         }
     }
 
-    fn v_ordered(&self, hit: Point, id: u32) -> i64 {
+    fn v_ordered(&self, hit: Point, id: Id) -> i64 {
         let node = self.node(id);
         let (v, height, depth) = match node.kind {
-            kind if kind.is_box() => (node.seen.v, node.seen.height, node.seen.depth),
+            kind if kind.is_box() => {
+                let seen = self.seen(id);
+                (seen.v, seen.height, seen.depth)
+            }
             Kind::Rule | Kind::Kern | Kind::Glue | Kind::Math => {
                 let parent = node.parent.map(|p| self.node(p).at).unwrap_or_default();
                 (node.at.v, parent.height, parent.depth)
@@ -1057,7 +1069,7 @@ impl SyncTex {
         outside(hit.v, min, max)
     }
 
-    fn distance(&self, hit: Point, id: u32) -> i64 {
+    fn distance(&self, hit: Point, id: Id) -> i64 {
         let node = self.node(id);
         let at = node.at;
         let parent_height = || i64::from(node.parent.map_or(0, |p| self.node(p).at.height)).abs();
@@ -1066,7 +1078,7 @@ impl SyncTex {
             outside(hit.h, min_h, max_h).abs() + outside(hit.v, min_v, max_v).abs()
         };
         match node.kind {
-            Kind::VBox | Kind::HBox => {
+            Kind::VBox | Kind::HBox(_) => {
                 self.h_ordered(hit, id).abs() + self.v_ordered(hit, id).abs()
             }
             Kind::VoidVBox | Kind::VoidHBox => {
@@ -1088,7 +1100,7 @@ impl SyncTex {
         }
     }
 
-    fn deepest(&self, hit: Point, id: u32, anywhere: bool) -> Near {
+    fn deepest(&self, hit: Point, id: Id, anywhere: bool) -> Near {
         if self.node(id).child.is_none() {
             return NOWHERE;
         }
@@ -1117,7 +1129,7 @@ impl SyncTex {
         }
     }
 
-    fn closest_deep_child(&self, hit: Point, id: u32) -> Near {
+    fn closest_deep_child(&self, hit: Point, id: Id) -> Near {
         let mut best = NOWHERE;
         for child in self.children(id) {
             let near = if self.node(child).kind.is_box() {
@@ -1133,12 +1145,12 @@ impl SyncTex {
         best
     }
 
-    fn closest_children(&self, hit: Point, id: u32) -> (Near, Near) {
-        if self.node(id).kind != Kind::HBox || self.node(id).child.is_none() {
+    fn closest_children(&self, hit: Point, id: Id) -> (Near, Near) {
+        if self.hbox(id).is_none() || self.node(id).child.is_none() {
             return (NOWHERE, NOWHERE);
         }
         let (mut left, mut right) = (NOWHERE, NOWHERE);
-        let earlier = |node: u32, than: u32| {
+        let earlier = |node: Id, than: Id| {
             let (n, t) = (self.node(node), self.node(than));
             t.tag == n.tag && (t.line > n.line || (t.line == n.line && t.column > n.column))
         };
