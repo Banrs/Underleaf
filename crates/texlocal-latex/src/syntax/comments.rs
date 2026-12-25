@@ -16,6 +16,7 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::edit::removal;
 use super::scan::{Scanner, Visit};
 use super::{Line, Text, TextEdit, edit, indentation, splice};
 use crate::facts::Place;
@@ -237,16 +238,6 @@ pub fn without_threads(source: &str) -> Option<String> {
     }
     units.extend_from_slice(&text.units[from..]);
     Some(utf16::lossy(&units))
-}
-
-/// The lines from `first` to `last`, with the line break after them, or before them at the end of the text.
-fn removal(text: &Text, first: usize, last: usize) -> TextEdit {
-    let Line { end, next, .. } = text.bounds(last);
-    let start = match first {
-        1.. if end == next => text.bounds(first - 1).end,
-        _ => text.lines[first] as usize,
-    };
-    splice(start, next - start, "")
 }
 
 /// A comment line, its text on one line and its author's name without the commas and parentheses that end it.

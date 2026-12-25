@@ -278,6 +278,23 @@ fn lines_move_duplicate_and_delete() {
 }
 
 #[test]
+fn deleting_the_last_line_of_text_leaves_the_line_break_that_ends_the_one_above() {
+    for (text, at, left, caret_at) in [
+        ("one\ntwo\n", 5, "one\n", 4),
+        ("one\ntwo", 5, "one", 3),
+        ("one\n", 4, "one", 3),
+        ("one\n", 0, "", 0),
+    ] {
+        let mut doc = SourceDocument::new(text);
+        let args = json!({ "selections": [caret(at)] });
+        let deleted = run(&mut doc, "DeleteLines", args);
+        apply(&mut doc, &deleted["edits"][0]);
+        assert_eq!(doc.text(), left, "{text:?} at {at}");
+        assert_eq!(deleted["selections"], json!([caret(caret_at)]));
+    }
+}
+
+#[test]
 fn a_caret_inside_a_crlf_moved_to_the_last_line_stays_inside_the_text() {
     let mut doc = SourceDocument::new("one\r\ntwo");
     let moved = run(

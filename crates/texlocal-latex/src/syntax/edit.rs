@@ -67,6 +67,16 @@ fn runs(text: &Text, selections: &[TextRange]) -> Vec<(usize, usize)> {
     runs
 }
 
+/// The lines from `first` to `last` taken out, with the line break after them, or before them at the end of the text.
+pub(super) fn removal(text: &Text, first: usize, last: usize) -> TextEdit {
+    let Line { end, next, .. } = text.bounds(last);
+    let start = match first {
+        1.. if end == next => text.bounds(first - 1).end,
+        _ => text.lines[first] as usize,
+    };
+    splice(start, next - start, "")
+}
+
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     let names = headings::LEVELS.map(|level| level.0).join("|") + "|subparagraph";
     Regex::new(&format!(r"\\({names})(\*?)\s*(\[[^\]]*\])?\s*\{{")).unwrap()
@@ -359,13 +369,7 @@ impl SourceDocument {
         let text = &self.text;
         let edits: Vec<TextEdit> = runs(text, selections)
             .into_iter()
-            .map(|(first, last)| {
-                let (mut start, next) = (text.bounds(first).start, text.bounds(last).next);
-                if next == text.units.len() && first > 0 {
-                    start = text.bounds(first - 1).end;
-                }
-                splice(start, next - start, "")
-            })
+            .map(|(first, last)| removal(text, first, last))
             .collect();
         let mut selections = map_selections(&edits, selections);
         selections.dedup();
