@@ -590,10 +590,12 @@ impl Config {
         while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
             let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
             let own = matches!(scope, "local" | "worktree");
-            if own && runs_a_program(key) {
+            let section = key.split('.').next().unwrap_or_default();
+            let name = key.rsplit('.').next().unwrap_or_default();
+            if own && runs_a_program(section, name) {
                 return Err(CoreError::denied(messages::git_runs_a_program(key)));
             }
-            if own && changes_the_connection(key) {
+            if own && changes_the_connection(section, name) {
                 return Err(CoreError::denied(messages::git_changes_connection(key)));
             }
             entries.push((key.to_owned(), value.to_owned()));
@@ -622,9 +624,7 @@ impl Config {
 }
 
 /// Whether a setting, as git lists it, names a program for git to run that no setting given to a run turns off.
-fn runs_a_program(key: &str) -> bool {
-    let section = key.split('.').next().unwrap_or_default();
-    let name = key.rsplit('.').next().unwrap_or_default();
+fn runs_a_program(section: &str, name: &str) -> bool {
     matches!(
         (section, name),
         ("filter", "clean" | "smudge" | "process")
@@ -640,9 +640,7 @@ fn runs_a_program(key: &str) -> bool {
 
 /// Whether a setting, as git lists it, says which transports git may use, which machine it connects through, how it
 /// checks the server that answers, or that it writes a file of cookies.
-fn changes_the_connection(key: &str) -> bool {
-    let section = key.split('.').next().unwrap_or_default();
-    let name = key.rsplit('.').next().unwrap_or_default();
+fn changes_the_connection(section: &str, name: &str) -> bool {
     let checks = [
         "sslverify",
         "sslcainfo",

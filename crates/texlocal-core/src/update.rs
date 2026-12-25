@@ -40,12 +40,6 @@ pub enum UpdateChecks {
     Off,
 }
 
-impl UpdateChecks {
-    pub(crate) fn is_not_asked(&self) -> bool {
-        *self == Self::NotAsked
-    }
-}
-
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct UpdatesState {
     checks: UpdateChecks,
@@ -151,27 +145,21 @@ fn due(asked: Option<u64>, now: u64) -> bool {
     asked.is_none_or(|asked| now.checked_sub(asked).is_none_or(|since| since >= a_day))
 }
 
+type Asked = Result<(u16, Vec<u8>), Unanswered>;
+
 /// Asks for the latest release, once the time is noted beside the app's settings, so a request that learns nothing
 /// counts as one too.
-async fn ask(service: &Service, now: u64) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
+async fn ask(service: &Service, now: u64) -> Result<Asked, CoreError> {
     AppSettings::update(&service.state_dir, |app| app.last_update_check = Some(now))?;
     release::described(&service.tools(None), RELEASE, service.update_stand_in()).await
 }
 
-fn answered(answer: &[u8]) -> Result<UpdateCheck, CoreError> {
+/// What a request came to: what it learned of the latest release, or why it learned of none.
+fn learned(asked: Asked) -> Result<UpdateCheck, CoreError> {
+    let failed = |said| CoreError::unavailable(messages::update_check_failed(said));
     let unread = || CoreError::unavailable(messages::answer_unread("GitHub"));
-    read(answer, RUNNING).ok_or_else(unread)
-}
-
-fn failed(said: String) -> CoreError {
-    CoreError::unavailable(messages::update_check_failed(said))
-}
-
-/// A check the person asked for. It runs whatever the setting says, and says why when it learns of no release.
-pub(crate) async fn check(service: &Service) -> Result<UpdateCheck, CoreError> {
-    let _one = service.update_check.lock().await;
-    Err(match ask(service, now()).await? {
-        Ok((200..=299, answer)) => return answered(&answer),
+    Err(match asked {
+        Ok((200..=299, answer)) => return read(&answer, RUNNING).ok_or_else(unread),
         Ok((404, _)) => CoreError::not_found(messages::no_release_yet()),
         Ok((403 | 429, _)) => CoreError::unavailable(messages::github_turned_away(TEXLOCAL)),
         Ok((status, _)) => failed(format!("HTTP {status}")),
@@ -180,6 +168,12 @@ pub(crate) async fn check(service: &Service) -> Result<UpdateCheck, CoreError> {
             CoreError::unavailable(messages::github_unreachable(TEXLOCAL))
         }
     })
+}
+
+/// A check the person asked for. It runs whatever the setting says, and says why when it learns of no release.
+pub(crate) async fn check(service: &Service) -> Result<UpdateCheck, CoreError> {
+    let _one = service.update_check.lock().await;
+    learned(ask(service, now()).await?)
 }
 
 /// A check TeXLocal makes by itself: only once the person has turned such checks on, and at most once a day, counting
@@ -194,19 +188,16 @@ pub(crate) async fn check_by_itself(service: &Service) -> Result<Option<UpdateCh
         return Ok(None);
     }
     match ask(service, now).await? {
-        Ok((200..=299, answer)) => answered(&answer).map(Some),
         Ok((403 | 404 | 429, _)) | Err(Unanswered::Unreachable | Unanswered::Stalled) => Ok(None),
-        Ok((status, _)) => Err(failed(format!("HTTP {status}"))),
-        Err(Unanswered::Otherwise(said)) => Err(failed(said)),
+        asked => learned(asked).map(Some),
     }
 }
 
 impl Service {
     pub(crate) fn set_update_checks(&self, on: bool) -> Result<(), CoreError> {
-        let checks = if on {
-            UpdateChecks::On
-        } else {
-            UpdateChecks::Off
+        let checks = match on {
+            true => UpdateChecks::On,
+            false => UpdateChecks::Off,
         };
         AppSettings::update(&self.state_dir, |app| app.update_checks = checks)?;
         self.publish_updates();

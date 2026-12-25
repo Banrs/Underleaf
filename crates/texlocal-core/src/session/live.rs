@@ -581,10 +581,7 @@ impl Live {
 }
 
 fn remember(cx: &Core, on: bool) {
-    let _ = settings::store_ui(&cx.project.ui, |ui| {
-        ui.live_preview = on;
-        Ok(())
-    });
+    let _ = settings::store_ui(&cx.project.ui, |ui| ui.live_preview = on);
 }
 
 #[cfg(test)]

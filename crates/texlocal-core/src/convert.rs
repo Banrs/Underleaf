@@ -380,10 +380,9 @@ fn without_fallbacks(xml: &str) -> String {
     let mut parts = xml.split("<mc:Fallback");
     let mut kept = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        kept.push_str(
-            part.split_once("</mc:Fallback>")
-                .map_or("", |(_, after)| after),
-        );
+        if let Some((_, after)) = part.split_once("</mc:Fallback>") {
+            kept.push_str(after);
+        }
     }
     kept
 }

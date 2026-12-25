@@ -256,26 +256,22 @@ pub(crate) fn inverse(
         .ok_or_else(|| CoreError::not_found(messages::no_source_file()))?;
     let disk = || Some(crate::file_text(std::fs::read(root.join(&rel)).ok()?));
     let source = typeset(&rel).or_else(disk);
-    if let Some(text) = source.as_deref()
+    let (line, column) = if let Some(text) = source.as_deref()
         && let SyncLines::Whole(picture) = sync_lines(text, line)
     {
         let line = *picture.start();
         let begin = text.lines().nth(line as usize - 1).unwrap_or_default();
-        let column = begin
-            .find("\\begin")
-            .map(|byte| utf16::len(&begin[..byte]) as u32);
-        return Ok(InverseLoc {
-            file: rel,
-            line,
-            column,
-        });
-    }
-    let found = click
-        .and_then(|PageClick { text, at }| find_in_source(source.as_deref()?, line, &text, at));
+        let before = begin.find("\\begin").map(|byte| &begin[..byte]);
+        (line, before.map(|before| utf16::len(before) as u32))
+    } else {
+        let found = click
+            .and_then(|PageClick { text, at }| find_in_source(source.as_deref()?, line, &text, at));
+        found.map_or((line, None), |(line, column)| (line, Some(column)))
+    };
     Ok(InverseLoc {
         file: rel,
-        line: found.map_or(line, |(line, _)| line),
-        column: found.map(|(_, column)| column),
+        line,
+        column,
     })
 }
 

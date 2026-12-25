@@ -30,12 +30,6 @@ pub enum AgentAccess {
     Always,
 }
 
-impl AgentAccess {
-    pub(crate) fn is_never(&self) -> bool {
-        *self == Self::Never
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentAnswer {
@@ -70,7 +64,7 @@ pub(crate) struct AgentsState {
     grants: Vec<AgentGrant>,
 }
 
-#[derive(Clone, Serialize, JsonSchema)]
+#[derive(Clone, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentInfo {
     id: u64,
@@ -106,6 +100,7 @@ struct Held {
     grants: Vec<AgentGrant>,
 }
 
+#[derive(Default)]
 struct Connection {
     info: AgentInfo,
     question: Option<(PathBuf, oneshot::Sender<bool>)>,
@@ -118,9 +113,8 @@ impl Connection {
         if let Some((_, answer)) = self.question.take() {
             self.info.asking = false;
             if !allow {
-                self.info.project = None;
-                self.info.session = None;
-                self.info.folder = None;
+                let info = &mut self.info;
+                (info.project, info.session, info.folder) = (None, None, None);
             }
             let _ = answer.send(allow);
         }
@@ -250,24 +244,15 @@ impl Service {
             let mut held = lock(&self.agents.held);
             held.next += 1;
             let id = held.next;
-            let info = AgentInfo {
-                id,
-                program: program.to_owned(),
-                project: None,
-                session: None,
-                folder: None,
-                asking: false,
-                activity: None,
-            };
-            held.connected.insert(
-                id,
-                Connection {
-                    info,
-                    question: None,
-                    refused: HashSet::new(),
-                    calls: Vec::new(),
+            let connection = Connection {
+                info: AgentInfo {
+                    id,
+                    program: program.to_owned(),
+                    ..AgentInfo::default()
                 },
-            );
+                ..Connection::default()
+            };
+            held.connected.insert(id, connection);
             id
         };
         self.publish_agents();

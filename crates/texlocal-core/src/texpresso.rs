@@ -180,15 +180,12 @@ impl Session {
         (session, queued)
     }
     fn end(&self, error: Option<Message>) {
-        let link = {
-            let mut state = lock(&self.state);
-            let link = state.link.take();
-            if link.is_some() {
-                state.failed = error.is_some();
-            }
-            link
+        let mut state = lock(&self.state);
+        let Some(link) = state.link.take() else {
+            return;
         };
-        let Some(link) = link else { return };
+        state.failed = error.is_some();
+        drop(state);
         link.tree.kill();
         remove_pdf_folder(&self.pdf);
         (self.sink)(LiveEvent::Ended(error));
@@ -446,12 +443,10 @@ async fn read_output(reader: impl AsyncRead + Unpin, session: Arc<Session>, prot
     }
 }
 
-fn apply_message(session: &Session, mut message: Value) {
-    let verb = message[0].as_str().unwrap_or_default();
-    let number = |index: usize| message[index].as_u64().and_then(|n| u32::try_from(n).ok());
+fn apply_message(session: &Session, message: Value) {
     let protocol_seen = {
         let mut state = lock(&session.state);
-        if !state.protocol_seen && verb == "live" && message[1] == LIVE_VERSION {
+        if !state.protocol_seen && message[0] == "live" && message[1] == LIVE_VERSION {
             state.protocol_seen = true;
             return;
         }
@@ -460,40 +455,39 @@ fn apply_message(session: &Session, mut message: Value) {
     if !protocol_seen {
         return session.end(Some(messages::live_unpatched()));
     }
-    let event = match verb {
-        "page" => match (number(1), message.get_mut(2).map(Value::take)) {
-            (Some(page), Some(Value::String(pdf))) => LiveEvent::Page { page, pdf },
-            _ => return,
-        },
-        "pdf" => match document(session, message) {
-            Some(event) => event,
-            None => return,
-        },
-        "done" => match serde_json::from_value(message.get_mut(1).map(Value::take).into()) {
-            Ok(run) => LiveEvent::Done(run),
-            Err(_) => return,
-        },
-        "synced" => match message[2].as_u64() {
-            Some(revision) => LiveEvent::Synced(revision),
-            None => return,
-        },
-        "truncate" | "append" => {
-            let mut state = lock(&session.state);
-            let output = match message[1].as_str() {
-                Some("out") => &mut state.output,
-                Some("log") => &mut state.log,
-                _ => return,
+    if let Some(event) = event(session, message) {
+        (session.sink)(event);
+    }
+}
+
+/// What a message says happened, if it is one of the protocol's.
+fn event(session: &Session, mut message: Value) -> Option<LiveEvent> {
+    Some(match message[0].as_str()? {
+        "page" => {
+            let page = u32::try_from(message[1].as_u64()?).ok()?;
+            let Value::String(pdf) = message.get_mut(2)?.take() else {
+                return None;
             };
-            match (verb, message[2].as_u64(), message[3].as_str()) {
-                ("truncate", Some(end), _) => output.truncate(end),
-                ("append", Some(offset), Some(text)) => output.append(offset, text.as_bytes()),
-                _ => return,
+            LiveEvent::Page { page, pdf }
+        }
+        "pdf" => document(session, message)?,
+        "done" => LiveEvent::Done(serde_json::from_value(message.get_mut(1)?.take()).ok()?),
+        "synced" => LiveEvent::Synced(message[2].as_u64()?),
+        verb @ ("truncate" | "append") => {
+            let mut state = lock(&session.state);
+            let output = match message[1].as_str()? {
+                "out" => &mut state.output,
+                "log" => &mut state.log,
+                _ => return None,
+            };
+            match (verb, message[2].as_u64()?, message[3].as_str()) {
+                ("truncate", end, _) => output.truncate(end),
+                (_, offset, text) => output.append(offset, text?.as_bytes()),
             }
             LiveEvent::Log
         }
-        _ => return,
-    };
-    (session.sink)(event);
+        _ => return None,
+    })
 }
 
 fn document(session: &Session, message: Value) -> Option<LiveEvent> {

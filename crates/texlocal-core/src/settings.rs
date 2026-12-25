@@ -77,12 +77,16 @@ struct ProjectFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct DeviceFile {
-    #[serde(skip_serializing_if = "StoredUi::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     ui: StoredUi,
     #[serde(rename = "shellEscapeFor", skip_serializing_if = "Option::is_none")]
     shell_escape_for: Option<(u64, u64)>,
     #[serde(flatten)]
     rest: Map<String, Value>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 const MAX_FILE: u64 = 1 << 20;
@@ -124,13 +128,13 @@ fn read_device(file: &Path) -> DeviceFile {
     load(file).unwrap_or_default()
 }
 
-fn update_device(
-    file: &Path,
-    change: impl FnOnce(&mut DeviceFile) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+fn update_device(file: &Path, change: impl FnOnce(&mut DeviceFile)) -> Result<(), CoreError> {
     match fs::create_dir(file.parent().expect("a file is in a folder")) {
         Err(err) if err.kind() != ErrorKind::AlreadyExists => Err(err.into()),
-        _ => update(file, change),
+        _ => update(file, |device| {
+            change(device);
+            Ok(())
+        }),
     }
 }
 
@@ -141,7 +145,6 @@ pub(crate) fn copy_ui(from: &Project, to: &Path) {
                 shell_escape_for: None,
                 ..device
             };
-            Ok(())
         });
     }
 }
@@ -185,7 +188,6 @@ pub fn granted(project: &Project) -> bool {
 pub fn grant(project: &Project, on: bool) -> Result<(), CoreError> {
     update_device(&project.ui, |device| {
         device.shell_escape_for = on.then(|| identity(&project.root)).flatten();
-        Ok(())
     })
 }
 
@@ -238,23 +240,21 @@ pub struct SettingsPatch {
 
 impl SettingsPatch {
     pub(crate) fn is_shell_escape_only(&self) -> bool {
-        let shell_escape = self.shell_escape;
         let only = Self {
-            shell_escape,
+            shell_escape: self.shell_escape,
             ..Self::default()
         };
-        shell_escape.is_some() && *self == only
+        self.shell_escape.is_some() && *self == only
     }
 
     /// Whether the patch sets limits and nothing else, which changes nothing a build reads.
     pub(crate) fn is_limits_only(&self) -> bool {
-        let (word_limit, page_limit) = (self.word_limit, self.page_limit);
         let only = Self {
-            word_limit,
-            page_limit,
+            word_limit: self.word_limit,
+            page_limit: self.page_limit,
             ..Self::default()
         };
-        (word_limit.is_some() || page_limit.is_some()) && *self == only
+        *self != Self::default() && *self == only
     }
 }
 
@@ -263,11 +263,11 @@ impl SettingsPatch {
 pub(crate) struct AppSettings {
     pub tex_dir: Option<PathBuf>,
     pub texpresso_dir: Option<PathBuf>,
-    #[serde(skip_serializing_if = "AgentAccess::is_never")]
+    #[serde(skip_serializing_if = "is_default")]
     pub agent_access: AgentAccess,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agent_grants: Vec<AgentGrant>,
-    #[serde(skip_serializing_if = "UpdateChecks::is_not_asked")]
+    #[serde(skip_serializing_if = "is_default")]
     pub update_checks: UpdateChecks,
     // When TeXLocal last asked for its latest release, in milliseconds since 1970.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,12 +308,6 @@ pub struct StoredUi {
     pub rest: Map<String, Value>,
 }
 
-impl StoredUi {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiState {
@@ -349,18 +343,14 @@ pub fn read_ui(file: &Path) -> UiState {
     }
 }
 
-pub(crate) fn store_ui(
-    file: &Path,
-    change: impl FnOnce(&mut StoredUi) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+pub(crate) fn store_ui(file: &Path, change: impl FnOnce(&mut StoredUi)) -> Result<(), CoreError> {
     update_device(file, |device| {
         let ui = &mut device.ui;
-        change(ui)?;
+        change(ui);
         for list in [&mut ui.expanded_folders, &mut ui.folded_headings] {
             list.sort();
             list.dedup();
         }
-        Ok(())
     })
 }
 
@@ -410,43 +400,26 @@ impl Zoom {
 
 pub fn write_ui(file: &Path, patch: UiPatch) -> Result<(), CoreError> {
     store_ui(file, |state| {
-        let UiPatch {
-            expanded_folders,
-            folded_headings,
-            place,
-        } = patch;
-        if let Some(folders) = expanded_folders {
+        if let Some(folders) = patch.expanded_folders {
             state.expanded_folders = folders;
         }
-        if let Some(headings) = folded_headings {
+        if let Some(headings) = patch.folded_headings {
             state.folded_headings = headings;
         }
-        if let Some(UiPlace {
-            file,
-            line,
-            zoom,
-            pdf_place,
-        }) = place
-        {
-            (state.file, state.line) = (file, line);
-            (state.zoom, state.pdf_place) = (zoom.map(Zoom::stored), pdf_place);
+        if let Some(place) = patch.place {
+            (state.file, state.line) = (place.file, place.line);
+            (state.zoom, state.pdf_place) = (place.zoom.map(Zoom::stored), place.pdf_place);
         }
-        Ok(())
     })
 }
 
 pub(crate) fn move_ui(file: &Path, moved: impl Fn(&str) -> Option<String>) {
     let before = read_device(file).ui;
     let mut state = before.clone();
-    for folder in &mut state.expanded_folders {
-        if let Some(new) = moved(folder) {
-            *folder = new;
+    for path in state.expanded_folders.iter_mut().chain(&mut state.file) {
+        if let Some(new) = moved(path) {
+            *path = new;
         }
-    }
-    if let Some(shown) = &mut state.file
-        && let Some(new) = moved(shown)
-    {
-        *shown = new;
     }
     for key in &mut state.folded_headings {
         if let Some((file, rest)) = key.split_once('\t')
@@ -456,10 +429,7 @@ pub(crate) fn move_ui(file: &Path, moved: impl Fn(&str) -> Option<String>) {
         }
     }
     if state != before {
-        let _ = store_ui(file, |saved| {
-            *saved = state;
-            Ok(())
-        });
+        let _ = store_ui(file, |saved| *saved = state);
     }
 }
 

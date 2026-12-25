@@ -273,36 +273,32 @@ pub(crate) fn changes(
     let mut beside = Beside::open(project, src)?;
     let Unzipped { sums, compared, .. } = beside.read(|_| false)?;
     let (mut files, mut same) = (Vec::new(), 0);
-    for (path, theirs) in &sums {
+    let paths: BTreeSet<&String> = sums.keys().chain(beside.files.keys()).collect();
+    for path in paths {
+        let theirs = sums.get(path);
+        // The main file stays whatever the zip holds, so it's never offered as one to lose.
+        if theirs.is_none() && same_folded(path, &beside.main) {
+            continue;
+        }
         let ours = beside.ours(path, edited)?;
-        let change = match &ours {
-            Some(ours) if ours.same(theirs) => {
+        let change = match (&ours, theirs) {
+            (Some(ours), Some(theirs)) if ours.same(theirs) => {
                 same += 1;
                 continue;
             }
-            Some(_) => ZipChangeKind::Changed,
-            None => ZipChangeKind::Added,
+            (Some(_), Some(_)) => ZipChangeKind::Changed,
+            (None, Some(_)) => ZipChangeKind::Added,
+            (Some(_), None) => ZipChangeKind::Missing,
+            (None, None) => continue,
         };
+        let either = |is: fn(&Summed) -> bool| ours.iter().chain(theirs).any(is);
         files.push(ZipChange {
             path: path.clone(),
             change,
-            binary: theirs.binary() || ours.as_ref().is_some_and(Summed::binary),
-            too_large: theirs.too_large() || ours.as_ref().is_some_and(Summed::too_large),
+            binary: either(Summed::binary),
+            too_large: either(Summed::too_large),
         });
     }
-    // The main file stays whatever the zip holds, so it's never offered as one to lose.
-    let lacked = |path: &&String| !sums.contains_key(*path) && !same_folded(path, &beside.main);
-    for path in beside.files.keys().filter(lacked) {
-        if let Some(ours) = beside.ours(path, edited)? {
-            files.push(ZipChange {
-                path: path.clone(),
-                change: ZipChangeKind::Missing,
-                binary: ours.binary(),
-                too_large: ours.too_large(),
-            });
-        }
-    }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(ZipChanges {
         same_project: sums.keys().any(|path| same_folded(path, &beside.main)),
         files,
