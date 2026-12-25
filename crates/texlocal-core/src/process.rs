@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -143,6 +143,46 @@ pub(crate) fn tool(program: &Path, path_env: &str) -> Command {
     cmd
 }
 
+/// What a program TeXLocal runs is run with: the processes it is counted among, the session it ends with, if it has
+/// one, and its PATH.
+#[derive(Clone, Default)]
+pub(crate) struct Tools {
+    pub processes: Arc<Processes>,
+    pub owner: Option<u64>,
+    pub path: String,
+}
+
+impl Tools {
+    pub fn find(&self, program: &str) -> Option<PathBuf> {
+        find_tool(program, &self.path)
+    }
+
+    pub fn command(&self, program: impl AsRef<Path>) -> Command {
+        tool(program.as_ref(), &self.path)
+    }
+
+    /// Runs a command, answering with its code, its output and then its errors, and whether it was stopped for
+    /// taking longer than `timeout`.
+    pub async fn run(
+        &self,
+        command: Command,
+        timeout: Duration,
+    ) -> io::Result<(i32, String, bool)> {
+        let ran = self.run_apart(command, Some(timeout)).await?;
+        Ok(ran.joined())
+    }
+
+    /// Runs a command as `run` does, keeping what it printed to its errors apart.
+    pub async fn run_apart(
+        &self,
+        mut command: Command,
+        timeout: Option<Duration>,
+    ) -> io::Result<Ran> {
+        let (mut child, tree) = self.processes.spawn(self.owner, &mut command)?;
+        Ok(output(&mut child, &tree, timeout).await)
+    }
+}
+
 async fn read_capped(reader: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
     let Some(mut reader) = reader else {
         return;
@@ -153,16 +193,6 @@ async fn read_capped(reader: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>)
     }
 }
 
-pub(crate) async fn run(
-    processes: &Processes,
-    owner: Option<u64>,
-    mut command: Command,
-    timeout: Option<Duration>,
-) -> io::Result<(i32, String, bool)> {
-    let (mut child, tree) = processes.spawn(owner, &mut command)?;
-    Ok(drive(&mut child, &tree, timeout).await)
-}
-
 /// What a run printed, its output apart from its errors, each capped.
 pub(crate) struct Ran {
     pub code: i32,
@@ -171,15 +201,11 @@ pub(crate) struct Ran {
     pub timed_out: bool,
 }
 
-/// Runs a command as `run` does, keeping what it printed to its errors apart.
-pub(crate) async fn run_apart(
-    processes: &Processes,
-    owner: Option<u64>,
-    mut command: Command,
-    timeout: Option<Duration>,
-) -> io::Result<Ran> {
-    let (mut child, tree) = processes.spawn(owner, &mut command)?;
-    Ok(output(&mut child, &tree, timeout).await)
+impl Ran {
+    fn joined(mut self) -> (i32, String, bool) {
+        self.out.append(&mut self.err);
+        (self.code, crate::lossy_string(self.out), self.timed_out)
+    }
 }
 
 pub(crate) async fn drive(
@@ -187,14 +213,7 @@ pub(crate) async fn drive(
     tree: &Tree,
     timeout: Option<Duration>,
 ) -> (i32, String, bool) {
-    let Ran {
-        code,
-        mut out,
-        mut err,
-        timed_out,
-    } = output(child, tree, timeout).await;
-    out.append(&mut err);
-    (code, crate::lossy_string(out), timed_out)
+    output(child, tree, timeout).await.joined()
 }
 
 async fn output(child: &mut Child, tree: &Tree, timeout: Option<Duration>) -> Ran {

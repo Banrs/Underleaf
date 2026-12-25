@@ -14,7 +14,6 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -25,11 +24,11 @@ use crate::atomic::temp_builder;
 use crate::error::CoreError;
 use crate::packages::said;
 use crate::paths::{Project, RelPath, relative, sanitize_name};
-use crate::process::{self, MAX_OUTPUT, Processes, Ran};
+use crate::process::{MAX_OUTPUT, Ran, Tools};
 use crate::projects::{self, ProjectInfo};
 use crate::service::Service;
 use crate::settings::write_settings;
-use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, import, lossy_string, messages, sys, tex};
+use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, if_there, import, lossy_string, messages, sys, tex};
 
 const LOCAL: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(300);
@@ -123,10 +122,8 @@ impl GitState {
 
 #[derive(Clone)]
 pub(crate) struct Git {
-    processes: Arc<Processes>,
-    owner: Option<u64>,
+    tools: Tools,
     program: PathBuf,
-    path_env: String,
     global: Option<PathBuf>,
     root: PathBuf,
     // The project's build folder, when it is in the project.
@@ -151,17 +148,15 @@ impl Git {
         root: &Path,
         build: Option<String>,
     ) -> Result<Self, CoreError> {
-        let path_env = service.tool_paths().0;
-        let dirs = std::env::split_paths(&path_env).filter(|dir| dir.is_absolute());
+        let tools = service.tools(owner);
+        let dirs = std::env::split_paths(&tools.path).filter(|dir| dir.is_absolute());
         let program = dirs
             .filter_map(|dir| tex::executable(&dir, "git"))
             .find(|git| sys::git_runs(git))
             .ok_or_else(|| CoreError::unavailable(messages::no_git()))?;
         Ok(Self {
-            processes: Arc::clone(&service.processes),
-            owner,
+            tools,
             program,
-            path_env,
             global: service.git_config(),
             root: root.to_owned(),
             build,
@@ -176,7 +171,7 @@ impl Git {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         timeout: Duration,
     ) -> Result<Ran, CoreError> {
-        let mut command = process::tool(&self.program, &self.path_env);
+        let mut command = self.tools.command(&self.program);
         for (key, _) in std::env::vars_os() {
             if key.as_encoded_bytes().starts_with(b"GIT_") {
                 command.env_remove(key);
@@ -208,7 +203,7 @@ impl Git {
             command.args(["-c", setting]);
         }
         command.current_dir(&self.root).args(args);
-        let ran = process::run_apart(&self.processes, self.owner, command, Some(timeout)).await?;
+        let ran = self.tools.run_apart(command, Some(timeout)).await?;
         if ran.timed_out {
             return Err(CoreError::unavailable(messages::git_timed_out()));
         }
@@ -299,10 +294,7 @@ impl Git {
             .iter()
             .map(|build| format!("/{prefix}{}/", literal(build)));
         private.extend(build);
-        let kept = match fs::read(file) {
-            Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
-            read => read?,
-        };
+        let kept = if_there(fs::read(file))?.unwrap_or_default();
         let kept = String::from_utf8_lossy(&kept);
         private.retain(|line| !kept.lines().any(|kept| kept == line));
         if private.is_empty() {

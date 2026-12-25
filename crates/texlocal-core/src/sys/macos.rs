@@ -21,7 +21,7 @@ use crate::error::CoreError;
 use crate::messages;
 use crate::packages::said;
 use crate::pageimage::{Drawn, Fit};
-use crate::process::{self, Processes};
+use crate::process::Tools;
 
 pub(crate) fn trash(path: &Path) -> Result<PathBuf, CoreError> {
     let failed = |said: String| CoreError::internal(messages::trash_failed(said));
@@ -62,17 +62,14 @@ pub(crate) fn in_trash(path: &Path) -> bool {
 
 /// Renders a page with CoreGraphics into an sRGB bitmap on white, and encodes it as PNG with ImageIO.
 pub(crate) async fn render_page(
-    _processes: &Processes,
-    _owner: u64,
-    _path_env: &str,
+    _: &Tools,
     pdf: &Path,
     page: u32,
     fit: impl FnOnce((f64, f64)) -> Result<Fit, CoreError> + Send + 'static,
 ) -> Result<Drawn, CoreError> {
     let pdf = pdf.to_owned();
     let rendering = tokio::task::spawn_blocking(move || render_now(&pdf, page, fit));
-    let failed = |err| CoreError::internal(messages::unexpected(err));
-    rendering.await.map_err(failed)?
+    rendering.await.map_err(CoreError::unexpected)?
 }
 
 fn render_now(
@@ -126,16 +123,13 @@ fn render_now(
 /// The first pages' text, each ended by a form feed as Poppler ends them, and the title the metadata gives, read with
 /// PDFKit.
 pub(crate) async fn pdf_text(
-    _processes: &Processes,
-    _owner: u64,
-    _path_env: &str,
+    _: &Tools,
     pdf: &Path,
     pages: usize,
 ) -> Result<(String, Option<String>), CoreError> {
     let pdf = pdf.to_owned();
     let reading = tokio::task::spawn_blocking(move || autoreleasepool(|_| read_now(&pdf, pages)));
-    let failed = |err| CoreError::internal(messages::unexpected(err));
-    reading.await.map_err(failed)?
+    reading.await.map_err(CoreError::unexpected)?
 }
 
 fn read_now(pdf: &Path, pages: usize) -> Result<(String, Option<String>), CoreError> {
@@ -161,19 +155,13 @@ fn read_now(pdf: &Path, pages: usize) -> Result<(String, Option<String>), CoreEr
 }
 
 /// Converts an old Word document to `.docx` with macOS's own textutil.
-pub(crate) async fn docx_from_doc(
-    processes: &Processes,
-    doc: &Path,
-    docx: &Path,
-    path_env: &str,
-) -> Result<(), CoreError> {
-    let mut textutil = process::tool(Path::new("/usr/bin/textutil"), path_env);
+pub(crate) async fn docx_from_doc(tools: &Tools, doc: &Path, docx: &Path) -> Result<(), CoreError> {
+    let mut textutil = tools.command("/usr/bin/textutil");
     textutil
         .args(["-convert", "docx", "-output"])
         .arg(docx)
         .arg(doc);
-    let timeout = Some(Duration::from_secs(120));
-    match process::run(processes, None, textutil, timeout).await? {
+    match tools.run(textutil, Duration::from_secs(120)).await? {
         (0, _, false) => Ok(()),
         (_, out, _) => Err(CoreError::bad_request(messages::doc_unconverted(said(
             &out,

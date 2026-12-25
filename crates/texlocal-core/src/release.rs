@@ -12,7 +12,7 @@ use crate::curl::{self, HTTPS, LOOPBACK, Unanswered};
 use crate::error::CoreError;
 use crate::messages;
 use crate::packages::{run, said};
-use crate::process::{self, Processes};
+use crate::process::{self, Tools};
 
 #[derive(Deserialize)]
 pub(crate) struct Release {
@@ -55,23 +55,22 @@ pub(crate) fn beside(target: &Path, unfinished: &str) -> Result<TempDir, CoreErr
 
 /// Unpacks into `into` the download of the latest release at `latest` named as `named`.
 pub(crate) async fn unpack(
-    processes: &Processes,
+    tools: &Tools,
     program: &str,
     latest: &str,
     named: (&str, &str),
     into: &Path,
-    path_env: &str,
 ) -> Result<(), CoreError> {
     let release = into.join("release.json");
-    fetch(processes, program, latest, &release, path_env).await?;
-    let release = serde_json::from_slice(&std::fs::read(&release)?)
-        .map_err(|err| CoreError::internal(messages::unexpected(err)))?;
+    fetch(tools, program, latest, &release).await?;
+    let release =
+        serde_json::from_slice(&std::fs::read(&release)?).map_err(CoreError::unexpected)?;
     let (url, digest) = download(&release, named)
         .ok_or_else(|| CoreError::internal(messages::no_download(program)))?;
     let archive = into.join("download");
-    fetch(processes, program, url, &archive, path_env).await?;
+    fetch(tools, program, url, &archive).await?;
     check(program, &archive, digest)?;
-    extract(processes, program, &archive, into, path_env).await
+    extract(tools, program, &archive, into).await
 }
 
 /// Refuses a download that isn't the file its SHA-256 says.
@@ -83,15 +82,14 @@ fn check(program: &str, archive: &Path, digest: &str) -> Result<(), CoreError> {
 }
 
 pub(crate) async fn extract(
-    processes: &Processes,
+    tools: &Tools,
     program: &str,
     archive: &Path,
     into: &Path,
-    path_env: &str,
 ) -> Result<(), CoreError> {
-    let mut tar = process::tool(Path::new("/usr/bin/tar"), path_env);
+    let mut tar = tools.command("/usr/bin/tar");
     tar.arg("-xf").arg(archive).arg("-C").arg(into);
-    match run(processes, None, tar).await? {
+    match run(tools, tar).await? {
         (0, _) => Ok(()),
         (_, out) => Err(CoreError::internal(messages::unpack_failed(
             program,
@@ -118,50 +116,34 @@ fn of_download(program: &str, ended: Result<u16, Unanswered>) -> Result<(), Core
     })
 }
 
-async fn fetch(
-    processes: &Processes,
-    program: &str,
-    url: &str,
-    to: &Path,
-    path_env: &str,
-) -> Result<(), CoreError> {
-    let curl = curl(url, &HTTPS, path_env);
-    of_download(
-        program,
-        curl::status(processes, None, curl, to, None).await?,
-    )
+async fn fetch(tools: &Tools, program: &str, url: &str, to: &Path) -> Result<(), CoreError> {
+    let curl = curl(tools, url, &HTTPS);
+    of_download(program, curl::status(tools, curl, to, None).await?)
 }
 
 /// The status and body of what GitHub's API answers at `latest`, the URL of a repository's latest release, or how
 /// curl ended without an answer. With `stand_in`, a test's server at that port of the loopback is asked in GitHub's
 /// place.
 pub(crate) async fn described(
-    processes: &Processes,
+    tools: &Tools,
     latest: &str,
     stand_in: Option<u16>,
-    path_env: &str,
 ) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
     let mut curl = match stand_in {
-        None => curl(latest, &HTTPS, path_env),
+        None => curl(tools, latest, &HTTPS),
         Some(port) => {
             let path = latest.strip_prefix(GITHUB_API).unwrap_or_default();
             let url = format!("http://127.0.0.1:{port}{path}");
-            curl(&url, &LOOPBACK, path_env)
+            curl(tools, &url, &LOOPBACK)
         }
     };
     // No more than is kept of what a program writes.
     curl.args(["--max-filesize", &process::MAX_OUTPUT.to_string()]);
-    let body = tempfile::NamedTempFile::new()?;
-    Ok(
-        match curl::status(processes, None, curl, body.path(), None).await? {
-            Ok(status) => Ok((status, std::fs::read(body.path())?)),
-            Err(unanswered) => Err(unanswered),
-        },
-    )
+    curl::answer(tools, curl, None).await
 }
 
-fn curl(url: &str, protocols: &[&str], path_env: &str) -> Command {
-    let mut command = curl::curl(path_env);
+fn curl(tools: &Tools, url: &str, protocols: &[&str]) -> Command {
+    let mut command = curl::curl(tools);
     command
         .arg("--location")
         .args(protocols)

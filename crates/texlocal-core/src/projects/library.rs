@@ -17,11 +17,11 @@ use super::opened::{self, is_opened};
 use super::skip_unreadable;
 use super::tree::{listed, shown, walk};
 use crate::error::CoreError;
-use crate::messages;
 use crate::paths::{Project, fold_case, safe_rel_file, same_folded, sanitize_name, ui_file};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, read_settings, write_settings};
 use crate::{SETTINGS_FILE, atomic, sys};
+use crate::{if_there, messages};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -190,13 +190,10 @@ pub(crate) fn name_project(
 }
 
 pub fn free_project_name(data_dir: &Path) -> Result<String, CoreError> {
-    let taken: HashSet<String> = match fs::read_dir(data_dir) {
-        Ok(entries) => entries
-            .map(|entry| entry.map(|e| fold_case(&e.file_name().to_string_lossy())))
-            .collect::<Result<_, _>>()?,
-        Err(err) if err.kind() == ErrorKind::NotFound => HashSet::new(),
-        Err(err) => return Err(err.into()),
-    };
+    let entries = if_there(fs::read_dir(data_dir))?.into_iter().flatten();
+    let taken: HashSet<String> = entries
+        .map(|entry| entry.map(|e| fold_case(&e.file_name().to_string_lossy())))
+        .collect::<Result<_, _>>()?;
     Ok(project_names("Untitled")
         .find(|name| !taken.contains(&fold_case(name)))
         .expect("a free name"))

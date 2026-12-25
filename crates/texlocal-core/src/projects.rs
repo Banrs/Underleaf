@@ -16,7 +16,7 @@ use texlocal_latex::diff::{DiffLine, compare};
 use crate::error::CoreError;
 use crate::paths::fold_case;
 use crate::process::MAX_OUTPUT;
-use crate::{file_text, messages};
+use crate::{file_text, if_there, messages};
 
 pub(crate) const MAX_FILES: usize = 20_000;
 
@@ -61,9 +61,8 @@ pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, Core
 
 /// Keep only as much as the Git and zip diff readers need to tell a file is too large.
 pub(crate) fn read_for_diff(path: &Path) -> Result<Option<Vec<u8>>, CoreError> {
-    let file = match File::open(path) {
-        Err(err) if err.kind() == NotFound => return Ok(None),
-        file => file.map_err(CoreError::at(path))?,
+    let Some(file) = if_there(File::open(path)).map_err(CoreError::at(path))? else {
+        return Ok(None);
     };
     let mut bytes = Vec::new();
     file.take(MAX_OUTPUT)

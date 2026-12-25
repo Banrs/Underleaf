@@ -138,9 +138,8 @@ impl Actor {
             Fix::Install(file) => {
                 let (service, children) = (Arc::clone(&self.core.service), self.core.children);
                 tokio::spawn(async move {
-                    let path = service.tool_paths().0;
-                    let installed =
-                        packages::install_package(&service.processes, children, &file, &path).await;
+                    let tools = service.tools(Some(children));
+                    let installed = packages::install_package(&tools, &file).await;
                     reply.send(match installed {
                         // The person closed the password prompt, which needs no message.
                         Err(err) if !agent && err.kind == crate::ErrorKind::Denied => {
@@ -281,10 +280,9 @@ impl Actor {
         };
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
         tokio::spawn(async move {
-            let path = service.tool_paths().0;
             let found = match zotero {
                 true => citations::in_zotero(&service, children, &query).await,
-                false => citations::search(&service.processes, children, &query, &path).await,
+                false => citations::search(&service.tools(Some(children)), &query).await,
             };
             let marked = |reference: Candidate| FoundReference {
                 in_bibliography: bibs

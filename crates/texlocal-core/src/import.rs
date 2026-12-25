@@ -20,7 +20,7 @@ use crate::projects::{self, ProjectInfo, is_litter, walk};
 use crate::service::Service;
 use crate::settings::{Engine, SettingsPatch, copy_ui, read_settings, write_settings};
 use crate::zipexport::{left_out, private};
-use crate::{BUILD_DIR, CoreError, SETTINGS_FILE, atomic, sys};
+use crate::{BUILD_DIR, CoreError, SETTINGS_FILE, atomic, if_there, sys};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -454,10 +454,8 @@ pub(crate) fn duplicate_project(
     }
     let copy = projects::new_project(service, name, |copy| {
         write_files(copy, &files, None)?;
-        match fs::copy(root.join(SETTINGS_FILE), copy.join(SETTINGS_FILE)) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            copied => Ok(copied.map(drop)?),
-        }
+        let copied = fs::copy(root.join(SETTINGS_FILE), copy.join(SETTINGS_FILE));
+        Ok(if_there(copied).map(drop)?)
     })?;
     copy_ui(&source, &ui_file(&service.state_dir, &copy.id));
     Ok(copy)

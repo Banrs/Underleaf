@@ -14,9 +14,8 @@ use crate::paths::{Project, safe_path, safe_rel_file};
 use crate::projects::walk;
 use crate::service::Service;
 use crate::settings::{granted, read_settings};
-use crate::tex::find_tool;
 use crate::zipexport::{left_out, persist};
-use crate::{atomic, compile, messages, process};
+use crate::{atomic, compile, messages};
 
 const LATEXDIFF_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -38,8 +37,8 @@ pub(crate) async fn pdf(
     to: &Path,
     replace: bool,
 ) -> Result<ChangesMade, CoreError> {
-    let path_env = service.tool_paths().0;
-    let Some(latexdiff) = find_tool("latexdiff", &path_env) else {
+    let tools = service.tools(Some(owner));
+    let Some(latexdiff) = tools.find("latexdiff") else {
         return Ok(not_written(vec![no_latexdiff()]));
     };
     let mut settings = read_settings(&project.settings);
@@ -52,17 +51,14 @@ pub(crate) async fn pdf(
         let (project, before, now) = (project.clone(), before.clone(), now.clone());
         tokio::task::spawn_blocking(move || set_out(&project, &main, old, &before, &now))
     };
-    let marked = set_out
-        .await
-        .map_err(|err| CoreError::internal(messages::unexpected(err)))??;
+    let marked = set_out.await.map_err(CoreError::unexpected)??;
     let difference = work.path().join("difference.tex");
-    let mut command = process::tool(&latexdiff, &path_env);
+    let mut command = tools.command(&latexdiff);
     command
         .arg("--flatten")
         .args([before.join(&marked), now.join(&marked)]);
     command.stdout(fs::File::create(&difference)?);
-    let processes = &service.processes;
-    match process::run(processes, Some(owner), command, Some(LATEXDIFF_TIMEOUT)).await? {
+    match tools.run(command, LATEXDIFF_TIMEOUT).await? {
         (.., true) => return Err(CoreError::unavailable(messages::latexdiff_timed_out())),
         (0, ..) => {}
         (_, output, _) => {
@@ -72,11 +68,9 @@ pub(crate) async fn pdf(
     }
     fs::rename(difference, now.join(&marked))?;
     settings.main_file = marked;
-    let (build, trusted, owner) = (work.path().join("build"), granted(project), Some(owner));
-    let started = compile::start_in(
-        processes, owner, &now, &build, &settings, trusted, &path_env,
-    )?;
-    let built = compile::wait(processes, started, false).await?;
+    let (build, trusted) = (work.path().join("build"), granted(project));
+    let started = compile::start_in(&tools, &now, &build, &settings, trusted)?;
+    let built = compile::wait(&tools, started, false).await?;
     let Some(pdf) = built.pdf.filter(|_| built.ok) else {
         let mut issues = vec![LogItem::error(messages::changes_not_compiled())];
         for mut error in built.errors {

@@ -21,7 +21,7 @@ use crate::messages;
 use crate::paths::{Project, fold_case, rel_key, relative, safe_rel_file, same_folded};
 use crate::projects::{is_litter, real_path, walk};
 use crate::settings::{Engine, StoredSettings, granted, read_settings};
-use crate::{SETTINGS_FILE, atomic, sys};
+use crate::{SETTINGS_FILE, atomic, if_there, sys};
 
 pub(crate) fn export_zip(
     project: &Project,
@@ -264,11 +264,7 @@ fn build_file(
     if output.is_symlink() || project.build.is_symlink() {
         return Err(CoreError::bad_request(messages::not_in_project(name)));
     }
-    match fs::read(&output) {
-        Ok(bytes) => Ok(Some((name.into_owned(), bytes))),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
-    }
+    Ok(if_there(fs::read(&output))?.map(|bytes| (name.into_owned(), bytes)))
 }
 
 pub(crate) fn left_out(project: &Project, rel: &str) -> bool {

@@ -36,10 +36,10 @@ pub trait Compiler: Send + Sync {
 
 impl Compiler for Arc<Service> {
     fn compile(&self, project: Project, auto: bool) -> Compiling {
-        let started = compile::start(&self.processes, &project, &self.tool_paths().0);
+        let tools = self.tools(None);
+        let started = compile::start(&tools, &project);
         let tree = started.as_ref().map(Started::tree).unwrap_or_default();
-        let service = Self::clone(self);
-        let build = async move { compile::wait(&service.processes, started?, auto).await };
+        let build = async move { compile::wait(&tools, started?, auto).await };
         (tree, Box::pin(build))
     }
 
@@ -47,7 +47,7 @@ impl Compiler for Arc<Service> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || compile::clean(&build))
                 .await
-                .map_err(|err| CoreError::internal(messages::unexpected(err)))?
+                .map_err(CoreError::unexpected)?
         })
     }
 }

@@ -187,7 +187,7 @@ impl Actor {
             Arc::clone(&self.core.service),
             self.core.project.root.clone(),
         );
-        let owner = Some(self.core.children);
+        let owner = self.core.children;
         tokio::spawn(async move {
             let exported =
                 convert::export(&service, owner, &root, &main, &bibliographies, &to, !agent);

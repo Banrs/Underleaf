@@ -119,12 +119,9 @@ pub(crate) async fn render(
     if page < 1 {
         return Err(CoreError::bad_request(messages::no_page(page)));
     }
-    let path = service.tool_paths().0;
-    let rendered = sys::render_page(&service.processes, owner, &path, &pdf, page, move |size| {
-        fit(size, region, scale)
-    })
-    .await?;
-    let (png, (page_width, page_height), fit) = rendered;
+    let tools = service.tools(Some(owner));
+    let rendered = sys::render_page(&tools, &pdf, page, move |size| fit(size, region, scale));
+    let (png, (page_width, page_height), fit) = rendered.await?;
     Ok(RenderedPage {
         page,
         png: STANDARD.encode(png),

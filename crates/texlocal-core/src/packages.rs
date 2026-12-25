@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -7,8 +6,7 @@ use tokio::process::Command;
 
 use crate::error::CoreError;
 use crate::messages;
-use crate::process::{self, Processes};
-use crate::tex::find_tool;
+use crate::process::Tools;
 
 const TIMEOUT: Duration = Duration::from_secs(600);
 static NAME: LazyLock<Regex> =
@@ -25,20 +23,15 @@ end run"#;
 const ADMIN_CANCELLED: &str = "(-128)";
 const SAID: usize = 2000;
 
-pub(crate) async fn install_package(
-    processes: &Processes,
-    owner: u64,
-    file: &str,
-    path_env: &str,
-) -> Result<String, CoreError> {
+pub(crate) async fn install_package(tools: &Tools, file: &str) -> Result<String, CoreError> {
     if !NAME.is_match(file) {
         return Err(CoreError::bad_request(messages::not_a_file_name(file)));
     }
-    let tlmgr = find_tool("tlmgr", path_env).ok_or_else(|| no_tlmgr(path_env))?;
+    let tlmgr = tools.find("tlmgr").ok_or_else(|| no_tlmgr(tools))?;
     let run_tlmgr = |args: &[&str]| {
-        let mut command = process::tool(&tlmgr, path_env);
+        let mut command = tools.command(&tlmgr);
         command.args(args);
-        run(processes, Some(owner), command)
+        run(tools, command)
     };
     let pattern = format!("/{file}");
     let found = checked(run_tlmgr(&["search", "--global", "--file", &pattern]).await?)?;
@@ -46,8 +39,12 @@ pub(crate) async fn install_package(
         .ok_or_else(|| CoreError::not_found(messages::no_package_has(file)))?;
     let mut installed = run_tlmgr(&["install", &package]).await?;
     if installed.0 != 0 && installed.1.contains(NOT_WRITABLE) {
-        let as_administrator = install_as_administrator(&tlmgr, &package, path_env);
-        installed = run(processes, Some(owner), as_administrator).await?;
+        let mut as_administrator = tools.command("/usr/bin/osascript");
+        as_administrator
+            .args(["-e", AS_ADMINISTRATOR])
+            .arg(&tlmgr)
+            .arg(&package);
+        installed = run(tools, as_administrator).await?;
         if installed.1.contains(ADMIN_CANCELLED) {
             let message = messages::install_cancelled(&package);
             return Err(CoreError::new(crate::ErrorKind::Denied, message));
@@ -55,15 +52,6 @@ pub(crate) async fn install_package(
     }
     checked(installed)?;
     Ok(package)
-}
-
-fn install_as_administrator(tlmgr: &Path, package: &str, path_env: &str) -> Command {
-    let mut command = process::tool(Path::new("/usr/bin/osascript"), path_env);
-    command
-        .args(["-e", AS_ADMINISTRATOR])
-        .arg(tlmgr)
-        .arg(package);
-    command
 }
 
 fn holder(found: &str, slashed: &str) -> Option<String> {
@@ -82,12 +70,8 @@ fn holder(found: &str, slashed: &str) -> Option<String> {
         .map(|(_, package)| package.to_owned())
 }
 
-pub(crate) async fn run(
-    processes: &Processes,
-    owner: Option<u64>,
-    command: Command,
-) -> Result<(i32, String), CoreError> {
-    match process::run(processes, owner, command, Some(TIMEOUT)).await? {
+pub(crate) async fn run(tools: &Tools, command: Command) -> Result<(i32, String), CoreError> {
+    match tools.run(command, TIMEOUT).await? {
         (.., true) => Err(CoreError::unavailable(messages::install_timed_out())),
         (code, out, false) => Ok((code, out)),
     }
@@ -110,8 +94,8 @@ pub(crate) fn said(out: &str) -> &str {
     crate::tail(out.trim(), SAID)
 }
 
-fn no_tlmgr(path_env: &str) -> CoreError {
-    CoreError::unavailable(if find_tool("mpm", path_env).is_some() {
+fn no_tlmgr(tools: &Tools) -> CoreError {
+    CoreError::unavailable(if tools.find("mpm").is_some() {
         messages::miktex_installs()
     } else {
         messages::no_tlmgr()

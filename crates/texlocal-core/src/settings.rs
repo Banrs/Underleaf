@@ -13,9 +13,9 @@ pub use texlocal_latex::rich::write::Engine;
 use crate::agents::{AgentAccess, AgentGrant};
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
-use crate::messages;
 use crate::paths::{Project, identity, safe_rel_file};
 use crate::update::UpdateChecks;
+use crate::{if_there, messages};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -90,13 +90,12 @@ const MAX_FILE: u64 = 1 << 20;
 fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CoreError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let unreadable = |why: Message| CoreError::conflict(messages::unreadable(&name, why));
-    let mut bytes = Vec::new();
-    match fs::File::open(path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(T::default()),
-        opened => opened
-            .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
-            .map_err(|err| unreadable(CoreError::from(err).message))?,
+    let failed = |err| unreadable(CoreError::from(err).message);
+    let Some(file) = if_there(fs::File::open(path)).map_err(failed)? else {
+        return Ok(T::default());
     };
+    let mut bytes = Vec::new();
+    (file.take(MAX_FILE + 1).read_to_end(&mut bytes)).map_err(failed)?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(unreadable(messages::over_one_mb()));
     }
@@ -109,8 +108,7 @@ fn update<T: DeserializeOwned + Default + Serialize>(
 ) -> Result<(), CoreError> {
     let mut value = load(path)?;
     change(&mut value)?;
-    let bytes = serde_json::to_vec_pretty(&value)
-        .map_err(|e| CoreError::internal(messages::unexpected(e)))?;
+    let bytes = serde_json::to_vec_pretty(&value).map_err(CoreError::unexpected)?;
     if bytes.len() as u64 > MAX_FILE {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         return Err(CoreError::bad_request(messages::not_saved(

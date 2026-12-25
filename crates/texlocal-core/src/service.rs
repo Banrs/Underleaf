@@ -16,7 +16,7 @@ use crate::events::{Log, LogLevel, Said, Sent};
 use crate::messages;
 use crate::pandoc::{self, PandocStatus};
 use crate::paths::Project;
-use crate::process::Processes;
+use crate::process::{Processes, Tools};
 use crate::projects::{self, History, Job, Opening, ProjectInfo, RestorationProject};
 use crate::protocol::requests;
 use crate::settings::{AppSettings, Engine};
@@ -77,7 +77,7 @@ requests! {
         SetTexDir { dir: Option<PathBuf> } -> TexStatus
             = service.set_bin_dir(dir, "latexmk", messages::no_latexmk, |app, bin| app.tex_dir = bin).await,
         InstallTex {} -> TexStatus = {
-            let installed = tinytex::install(&service.processes, &service.tool_paths().0).await;
+            let installed = tinytex::install(&service.tools(None)).await;
             let _turn = service.tex_turn().await;
             let status = service.status().await;
             installed.map(|()| status)
@@ -297,10 +297,9 @@ impl Service {
 
     async fn status(&self) -> TexStatus {
         let app = AppSettings::read(&self.state_dir);
-        let (tex_path, texpresso_path) = tex::tool_paths(&app, self.helpers.as_ref());
         let shown = |dir: Option<PathBuf>| dir.map(|d| d.to_string_lossy().into_owned());
-        let mut found = tex::tex_available(&self.processes, &tex_path).await;
-        found.texpresso = shown(texpresso::discover(&texpresso_path));
+        let mut found = tex::tex_available(&self.tools(None)).await;
+        found.texpresso = shown(texpresso::discover(&self.tool_paths().1));
         found.tex_dir = shown(app.tex_dir);
         found.texpresso_dir = shown(app.texpresso_dir);
         self.tex_found.send_replace(found.available);
@@ -320,6 +319,15 @@ impl Service {
         let bin = bin.transpose()?;
         AppSettings::update(&self.state_dir, |app| set(app, bin))?;
         Ok(self.status().await)
+    }
+
+    /// What runs a tool with the PATH compiles run with, ending with the session `owner` if one is given.
+    pub(crate) fn tools(&self, owner: Option<u64>) -> Tools {
+        Tools {
+            processes: Arc::clone(&self.processes),
+            owner,
+            path: self.tool_paths().0,
+        }
     }
 
     pub(crate) fn tool_paths(&self) -> (String, String) {

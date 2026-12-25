@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use crate::changes::{self, ChangesMade};
 use crate::messages;
 use crate::paths::{Project, RelPath};
 use crate::projects::{self, History, Reason, Snapshot, Taken, Written};
-use crate::{CoreError, file_text};
+use crate::{CoreError, file_text, if_there};
 
 pub(super) type Then<T> =
     Box<dyn FnOnce(&mut Actor, Option<String>) -> Result<T, CoreError> + Send>;
@@ -139,15 +138,10 @@ impl Actor {
             let old = history.files(&id, |p| p == path)?.pop();
             let new = match edited {
                 Some(text) => text,
-                None => match fs::read(abs) {
-                    Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
-                    read => file_text(read?),
-                },
+                None => file_text(if_there(fs::read(abs))?.unwrap_or_default()),
             };
-            Ok(compare(
-                &old.map_or(String::new(), |(_, bytes)| file_text(bytes)),
-                &new,
-            ))
+            let old = old.map(|(_, bytes)| file_text(bytes));
+            Ok(compare(&old.unwrap_or_default(), &new))
         };
         self.beside(compared, reply);
     }

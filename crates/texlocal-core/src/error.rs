@@ -48,6 +48,11 @@ impl CoreError {
         Self::new(ErrorKind::Internal, message)
     }
 
+    /// An error no message of ours is for, in its own words.
+    pub(crate) fn unexpected(err: impl fmt::Display) -> Self {
+        Self::internal(messages::unexpected(err))
+    }
+
     pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
         move |err| {
             let Self { kind, message } = Self::from(err);

@@ -76,16 +76,16 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
         return Err(CoreError::bad_request(messages::document_too_large(name)));
     }
     let pandoc = pandoc::found(service).await?;
-    let (processes, path_env) = (&service.processes, service.tool_paths().0);
+    let tools = service.tools(None);
     let temp = tempfile::tempdir()?;
     let mut input = path.to_path_buf();
     if extension(path) == "doc" {
         input = temp.path().join("converted.docx");
-        sys::docx_from_doc(processes, path, &input, &path_env).await?;
+        sys::docx_from_doc(&tools, path, &input).await?;
     }
     // A document read in a sandbox reads no other file, such as one an image names.
     let read = |to: &str, output: &Path| {
-        let mut command = pandoc::command(&pandoc, &path_env);
+        let mut command = tools.command(&pandoc.path);
         command.arg("--sandbox").arg(&input);
         if extension(&input) == "docx" {
             // Recovers citations that Zotero, Mendeley and EndNote left in their fields.
@@ -102,8 +102,8 @@ pub(crate) async fn import(service: &Service, path: &Path) -> Result<ImportedDoc
     let mut reading = read("json", &json);
     reading.arg("--extract-media").arg(&media);
     let (read, referenced) = tokio::try_join!(
-        pandoc::run(processes, None, reading),
-        pandoc::run(processes, None, read("bibtex", &bib)),
+        pandoc::run(&tools, reading),
+        pandoc::run(&tools, read("bibtex", &bib)),
     )?;
     match read {
         (0, said) if !said.contains("Could not deduce format") => {}
@@ -211,12 +211,12 @@ pub(crate) async fn library(
         "bibtex" => crate::lf(crate::lossy_string(fs::read(path)?)),
         _ => {
             let pandoc = pandoc::found(service).await?;
-            let (temp, path_env) = (tempfile::tempdir()?, service.tool_paths().0);
+            let (temp, tools) = (tempfile::tempdir()?, service.tools(Some(owner)));
             let write = |to: &str| {
-                let mut command = pandoc::command(&pandoc, &path_env);
+                let mut command = tools.command(&pandoc.path);
                 command.arg("--sandbox").args(["--from", from, "--to", to]);
                 command.arg("--output").arg(temp.path().join(to)).arg(path);
-                pandoc::run(&service.processes, Some(owner), command)
+                pandoc::run(&tools, command)
             };
             let (bibtex, biblatex) = tokio::try_join!(write("bibtex"), write("biblatex"))?;
             if let Some((_, said)) = [bibtex, biblatex].iter().find(|(code, _)| *code != 0) {
@@ -246,7 +246,7 @@ pub struct ExportedDocument {
 /// it to `to`, over a file there only if `replace`.
 pub(crate) async fn export(
     service: &Service,
-    owner: Option<u64>,
+    owner: u64,
     root: &Path,
     main: &str,
     bibliographies: &[String],
@@ -258,7 +258,8 @@ pub(crate) async fn export(
     let (_, temp) = atomic::create_temp(folder).map_err(CoreError::at(to))?;
     // Not sandboxed: the main file's inputs, images and bibliographies are other files, and the Word writer reads
     // Pandoc's own data files.
-    let mut command = pandoc::command(&pandoc, &service.tool_paths().0);
+    let tools = service.tools(Some(owner));
+    let mut command = tools.command(&pandoc.path);
     command.current_dir(root);
     command.args(["--from", "latex", "--to", "docx", "--citeproc", "--verbose"]);
     command.arg("--resource-path").arg(root);
@@ -267,7 +268,7 @@ pub(crate) async fn export(
         command.arg("--bibliography").arg(root.join(bibliography));
     }
     command.arg("--").arg(main);
-    match pandoc::run(&service.processes, owner, command).await? {
+    match pandoc::run(&tools, command).await? {
         (0, said) => {
             zipexport::persist(temp, to, replace)?;
             Ok(ExportedDocument {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -19,7 +19,7 @@ use crate::projects::{
 };
 use crate::settings::read_settings;
 use crate::zipexport::left_out;
-use crate::{CoreError, lf, messages, newline, sys};
+use crate::{CoreError, if_there, lf, messages, newline, sys};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -255,9 +255,8 @@ impl Beside {
         if let Some(text) = edited.get(path) {
             return Ok(Some(Sum::of(text.as_bytes())));
         }
-        let mut file = match File::open(abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            file => file.map_err(CoreError::at(abs))?,
+        let Some(mut file) = if_there(File::open(abs)).map_err(CoreError::at(abs))? else {
+            return Ok(None);
         };
         let mut sum = Sum::default();
         io::copy(&mut file, &mut sum).map_err(CoreError::at(abs))?;
@@ -428,10 +427,7 @@ pub(crate) fn write(
         if fs::metadata(&abs).is_ok_and(|meta| meta.len() > MAX_KEPT) {
             return Err(CoreError::bad_request(messages::too_large_to_keep(&rel)));
         }
-        let was = match fs::read(&abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            read => Some(read?),
-        };
+        let was = if_there(fs::read(&abs))?;
         let bytes = match &was {
             Some(was) => with_endings(bytes, was),
             None => bytes,
@@ -439,13 +435,7 @@ pub(crate) fn write(
         if was.is_some() && bytes.len() as u64 > MAX_KEPT {
             return Err(CoreError::bad_request(messages::too_large_to_keep(&rel)));
         }
-        let changed = was.as_ref() != Some(&bytes);
-        Ok(changed.then_some(Planned {
-            abs,
-            bytes,
-            was,
-            done: rel,
-        }))
+        Ok(Planned::if_changed(abs, bytes, was, rel))
     })
 }
 

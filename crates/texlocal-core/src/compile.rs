@@ -13,7 +13,7 @@ use tokio::process::Child;
 use crate::error::CoreError;
 use crate::messages;
 use crate::paths::{Project, safe_rel_file};
-use crate::process::{self, Processes, Tree, drive};
+use crate::process::{self, Tools, Tree, drive};
 use crate::projects::remove_links;
 use crate::settings::{Engine, StoredSettings, granted, read_settings};
 use crate::stamp::Stamp;
@@ -138,33 +138,24 @@ impl Started {
 }
 
 pub fn clean(build: &Path) -> Result<(), CoreError> {
-    match std::fs::remove_dir_all(build) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    Ok(crate::if_there(std::fs::remove_dir_all(build)).map(drop)?)
 }
 
-pub fn start(
-    processes: &Processes,
-    project: &Project,
-    path_env: &str,
-) -> Result<Started, CoreError> {
+pub fn start(tools: &Tools, project: &Project) -> Result<Started, CoreError> {
     let (settings, trusted) = (read_settings(&project.settings), granted(project));
     let (root, build) = (&project.root, &project.build);
     remove_links(build)?;
-    start_in(processes, None, root, build, &settings, trusted, path_env)
+    start_in(tools, root, build, &settings, trusted)
 }
 
 /// Starts latexmk on the main file `settings` name in `root`, building into `build`, with shell escape only if
 /// `trusted`.
 pub(crate) fn start_in(
-    processes: &Processes,
-    owner: Option<u64>,
+    tools: &Tools,
     root: &Path,
     build: &Path,
     settings: &StoredSettings,
     trusted: bool,
-    path_env: &str,
 ) -> Result<Started, CoreError> {
     let request_started = Instant::now();
     let main_rel = safe_rel_file(&settings.main_file)?;
@@ -188,7 +179,7 @@ pub(crate) fn start_in(
         pdf,
         request_started,
     };
-    let command = process::command("latexmk", Some(root), path_env).map(|mut command| {
+    let command = process::command("latexmk", Some(root), &tools.path).map(|mut command| {
         if trusted {
             command.arg("-shell-escape");
         } else {
@@ -221,15 +212,11 @@ pub(crate) fn start_in(
         command.arg(format!("./{}", run.main_rel));
         command
     });
-    let spawned = command.and_then(|mut command| processes.spawn(owner, &mut command));
+    let spawned = command.and_then(|mut command| tools.processes.spawn(tools.owner, &mut command));
     Ok(Started { run, spawned })
 }
 
-pub async fn wait(
-    processes: &Processes,
-    started: Started,
-    auto: bool,
-) -> Result<CompileResult, CoreError> {
+pub async fn wait(tools: &Tools, started: Started, auto: bool) -> Result<CompileResult, CoreError> {
     let Started { run, spawned } = started;
     let (end, output) = match spawned {
         Err(err) => (End::Unstarted, err.to_string()),
@@ -246,14 +233,18 @@ pub async fn wait(
             (end, output)
         }
     };
-    let end = if processes.quit() { End::Stopped } else { end };
+    let end = if tools.processes.quit() {
+        End::Stopped
+    } else {
+        end
+    };
     let ok = end == End::Exited(0) && run.pdf.exists();
     if !ok {
         let _ = std::fs::remove_file(run.output("fdb_latexmk"));
     }
     tokio::task::spawn_blocking(move || finish(&run, &end, ok, output))
         .await
-        .map_err(|err| CoreError::internal(messages::unexpected(err)))
+        .map_err(CoreError::unexpected)
 }
 
 fn finish(run: &CompileRun, end: &End, ok: bool, output: String) -> CompileResult {

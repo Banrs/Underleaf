@@ -11,7 +11,7 @@ use tokio::process::Command;
 use crate::error::CoreError;
 use crate::messages;
 use crate::packages::said;
-use crate::process::{self, Processes};
+use crate::process::Tools;
 use crate::release;
 use crate::service::Service;
 use crate::tex::executable;
@@ -37,14 +37,13 @@ fn own(state_dir: &Path) -> PathBuf {
 /// The Pandoc that runs: the first from Pandoc 3.1.6 on in the TeX tools' path, which has the usual places, else
 /// TeXLocal's own.
 pub(crate) async fn found(service: &Service) -> Result<PandocStatus, CoreError> {
-    let path_env = service.tool_paths().0;
-    let dirs = std::env::split_paths(&path_env).chain([own(&service.state_dir).join("bin")]);
+    let tools = service.tools(None);
+    let dirs = std::env::split_paths(&tools.path).chain([own(&service.state_dir).join("bin")]);
     let mut older = None;
     for pandoc in dirs.filter_map(|dir| executable(&dir, "pandoc")) {
-        let mut probe = process::tool(&pandoc, &path_env);
+        let mut probe = tools.command(&pandoc);
         probe.arg("--version");
-        let Ok((0, said, _)) = process::run(&service.processes, None, probe, Some(PROBE)).await
-        else {
+        let Ok((0, said, _)) = tools.run(probe, PROBE).await else {
             continue;
         };
         // Its first line is `pandoc 3.1.3`.
@@ -71,17 +70,9 @@ fn new_enough(version: &str) -> bool {
     parts.is_ok_and(|parts| parts.as_slice() >= OLDEST.as_slice())
 }
 
-pub(crate) fn command(pandoc: &PandocStatus, path_env: &str) -> Command {
-    process::tool(Path::new(&pandoc.path), path_env)
-}
-
 /// Runs Pandoc for at most two minutes, giving its exit code and what it said.
-pub(crate) async fn run(
-    processes: &Processes,
-    owner: Option<u64>,
-    command: Command,
-) -> Result<(i32, String), CoreError> {
-    match process::run(processes, owner, command, Some(TIMEOUT)).await? {
+pub(crate) async fn run(tools: &Tools, command: Command) -> Result<(i32, String), CoreError> {
+    match tools.run(command, TIMEOUT).await? {
         (.., true) => Err(CoreError::unavailable(messages::pandoc_timed_out())),
         (code, said, false) => Ok((code, said)),
     }
@@ -100,8 +91,8 @@ pub(crate) async fn install(service: &Service) -> Result<PandocStatus, CoreError
     let temp = release::beside(&target, UNFINISHED)?;
     let named = named(std::env::consts::OS, std::env::consts::ARCH)
         .ok_or_else(|| CoreError::internal(messages::no_download("Pandoc")))?;
-    let (processes, path_env) = (&service.processes, service.tool_paths().0);
-    release::unpack(processes, "Pandoc", RELEASE, named, temp.path(), &path_env).await?;
+    let tools = service.tools(None);
+    release::unpack(&tools, "Pandoc", RELEASE, named, temp.path()).await?;
     place(temp.path(), &target)?;
     found(service).await
 }
@@ -125,12 +116,8 @@ fn place(unpacked: &Path, target: &Path) -> Result<(), CoreError> {
     let folder = folders.find(|folder| executable(&folder.join("bin"), "pandoc").is_some());
     let missing = || CoreError::internal(messages::unpack_failed("Pandoc", "it has no bin/pandoc"));
     let folder = folder.ok_or_else(missing)?;
-    match std::fs::remove_dir_all(target) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-        _ => {}
-    }
-    std::fs::rename(folder, target)?;
-    Ok(())
+    crate::if_there(std::fs::remove_dir_all(target))?;
+    Ok(std::fs::rename(folder, target)?)
 }
 
 #[cfg(test)]
@@ -245,9 +232,12 @@ mod tests {
         std::fs::create_dir_all(target.join("bin")).unwrap();
         std::fs::write(target.join("bin/pandoc"), "old").unwrap();
 
-        let processes = Processes::default();
+        let tools = Tools {
+            path: "/usr/bin:/bin".into(),
+            ..Tools::default()
+        };
         let temp = release::beside(&target, UNFINISHED).unwrap();
-        release::extract(&processes, "Pandoc", &archive, temp.path(), "/usr/bin:/bin")
+        release::extract(&tools, "Pandoc", &archive, temp.path())
             .await
             .unwrap();
         let empty = tempfile::tempdir().unwrap();

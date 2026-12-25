@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use texlocal_latex::syntax::Installed;
 
-use crate::process::{self, Processes};
+use crate::process::{self, Tools};
 use crate::settings::AppSettings;
 use crate::stamp::Kept;
 use crate::{sys, tinytex};
@@ -101,13 +101,12 @@ pub struct TexStatus {
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) async fn tex_available(processes: &Processes, path_env: &str) -> TexStatus {
-    let Ok(mut latexmk) = process::command("latexmk", None, path_env) else {
+pub(crate) async fn tex_available(tools: &Tools) -> TexStatus {
+    let Ok(mut latexmk) = process::command("latexmk", None, &tools.path) else {
         return TexStatus::default();
     };
     latexmk.arg("-version");
-    let probe = process::run(processes, None, latexmk, Some(PROBE_TIMEOUT));
-    let Ok((0, stdout, _)) = probe.await else {
+    let Ok((0, stdout, _)) = tools.run(latexmk, PROBE_TIMEOUT).await else {
         return TexStatus::default();
     };
     TexStatus {
@@ -115,7 +114,7 @@ pub(crate) async fn tex_available(processes: &Processes, path_env: &str) -> TexS
         latexmk_version: LATEXMK_VERSION
             .captures(&stdout)
             .map(|found| found[1].to_owned()),
-        found: find_tool("latexmk", path_env)
+        found: (tools.find("latexmk"))
             .and_then(|latexmk| Some(latexmk.parent()?.to_string_lossy().into_owned())),
         ..TexStatus::default()
     }

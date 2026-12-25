@@ -7,11 +7,11 @@ use serde::Serialize;
 
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
-use crate::messages;
 use crate::paths::{Project, after_entry, rel_key, safe_path, safe_write_path, same_entry};
 use crate::settings::{SettingsPatch, move_ui, read_settings, write_settings};
 use crate::stamp::Stamp;
 use crate::sys;
+use crate::{if_there, messages};
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +61,18 @@ pub(crate) struct Planned<D> {
     pub done: D,
 }
 
+impl<D> Planned<D> {
+    /// The write of `bytes` over what was there, if it changes that.
+    pub fn if_changed(abs: PathBuf, bytes: Vec<u8>, was: Option<Vec<u8>>, done: D) -> Option<Self> {
+        (was.as_ref() != Some(&bytes)).then_some(Self {
+            abs,
+            bytes,
+            was,
+            done,
+        })
+    }
+}
+
 pub(crate) fn inside(root: &Path, abs: &Path) -> bool {
     for path in abs.ancestors() {
         match fs::symlink_metadata(path) {
@@ -78,11 +90,7 @@ pub(crate) fn remove_links(folder: &Path) -> std::io::Result<()> {
     if folder.is_symlink() {
         return fs::remove_file(folder);
     }
-    let entries = match fs::read_dir(folder) {
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    for entry in entries {
+    for entry in if_there(fs::read_dir(folder))?.into_iter().flatten() {
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() || kind.is_symlink() {

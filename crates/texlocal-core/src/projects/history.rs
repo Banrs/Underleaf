@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
-use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, mpsc};
@@ -16,9 +15,9 @@ use super::tree::{listed, shown, walk};
 use super::{MAX_FILES, read_capped, skip_unreadable};
 use crate::atomic::{self, Flush};
 use crate::error::CoreError;
-use crate::messages;
 use crate::paths::{Project, safe_write_path, within};
 use crate::stamp::Kept;
+use crate::{if_there, messages};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -188,14 +187,13 @@ impl History {
     fn read(&self, id: i64) -> Result<Version, CoreError> {
         let gone = || CoreError::not_found(messages::version_gone());
         let bytes = skip_unreadable(fs::read(self.record(id)))?.ok_or_else(gone)?;
-        serde_json::from_slice(&bytes).map_err(|err| CoreError::internal(messages::unexpected(err)))
+        serde_json::from_slice(&bytes).map_err(CoreError::unexpected)
     }
 
     fn write(&self, id: i64, snapshot: &Version) -> Result<(), CoreError> {
         let record = self.record(id);
         fs::create_dir_all(record.parent().expect("in the snapshots folder"))?;
-        let bytes = serde_json::to_vec(snapshot);
-        let bytes = bytes.map_err(|err| CoreError::internal(messages::unexpected(err)))?;
+        let bytes = serde_json::to_vec(snapshot).map_err(CoreError::unexpected)?;
         atomic::write(&record, &bytes, Flush::Full)?;
         Ok(())
     }
@@ -290,8 +288,7 @@ impl History {
 
     fn set_working(&self, files: &Files) -> Result<(), CoreError> {
         fs::create_dir_all(&self.dir)?;
-        let bytes = serde_json::to_vec(files);
-        let bytes = bytes.map_err(|err| CoreError::internal(messages::unexpected(err)))?;
+        let bytes = serde_json::to_vec(files).map_err(CoreError::unexpected)?;
         // Losing it costs at most a version of a change that wasn't from outside.
         atomic::write(&self.working_path(), &bytes, Flush::Ordered)?;
         Ok(())
@@ -493,17 +490,8 @@ pub(crate) fn put_back(
         {
             return Ok(None);
         }
-        let was = match fs::read(&abs) {
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            read => Some(read?),
-        };
-        let changed = was.as_ref() != Some(&bytes);
-        Ok(changed.then_some(Planned {
-            abs,
-            bytes,
-            was,
-            done: rel,
-        }))
+        let was = if_there(fs::read(&abs))?;
+        Ok(Planned::if_changed(abs, bytes, was, rel))
     })
 }
 

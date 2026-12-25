@@ -155,8 +155,7 @@ fn due(asked: Option<u64>, now: u64) -> bool {
 /// counts as one too.
 async fn ask(service: &Service, now: u64) -> Result<Result<(u16, Vec<u8>), Unanswered>, CoreError> {
     AppSettings::update(&service.state_dir, |app| app.last_update_check = Some(now))?;
-    let (processes, path_env) = (&service.processes, service.tool_paths().0);
-    release::described(processes, RELEASE, service.update_stand_in(), &path_env).await
+    release::described(&service.tools(None), RELEASE, service.update_stand_in()).await
 }
 
 fn answered(answer: &[u8]) -> Result<UpdateCheck, CoreError> {
