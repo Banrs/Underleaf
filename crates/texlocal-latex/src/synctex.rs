@@ -1,3 +1,4 @@
+use std::cmp::{Reverse, min_by_key};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::num::NonZeroU32;
@@ -86,16 +87,11 @@ struct Sheet {
     hboxes: Vec<Id>,
 }
 
-struct Input {
-    tag: i32,
-    name: String,
-}
-
 pub struct SyncTex {
     nodes: Vec<Node>,
     hboxes: Vec<HBox>,
     sheets: Vec<Sheet>,
-    inputs: BTreeMap<i32, Input>,
+    inputs: BTreeMap<i32, String>,
     friends: Vec<Vec<Id>>,
     magnification: i32,
     unit: f32,
@@ -117,8 +113,8 @@ impl SyncTex {
     }
 
     pub fn inputs(&self) -> impl Iterator<Item = (i32, &str)> {
-        let inputs = self.inputs.values().rev();
-        inputs.map(|input| (input.tag, input.name.as_str()))
+        let inputs = self.inputs.iter().rev();
+        inputs.map(|(&tag, name)| (tag, name.as_str()))
     }
 
     fn node(&self, id: Id) -> &Node {
@@ -222,7 +218,8 @@ fn friends_of(tag: i32, line: i32) -> Option<usize> {
 struct Reader {
     s: SyncTex,
     last_v: i32,
-    sheet: Option<usize>,
+    /// The page being read.
+    sheet: Option<Id>,
     parent: Option<Id>,
     child: Option<Id>,
     pending: Vec<Vec<Id>>,
@@ -237,8 +234,7 @@ impl SyncTex {
         lines.find(|line| line.starts_with(b"SyncTeX Version:"))?;
         let inputs = (lines.by_ref())
             .take_while(|line| !line.starts_with(b"Output:"))
-            .filter_map(Input::parse)
-            .map(|input| (input.tag, input))
+            .filter_map(input)
             .collect();
         let mut setting = |name: &[u8]| {
             let value = lines.find_map(|line| line.strip_prefix(name))?;
@@ -311,16 +307,11 @@ impl SyncTex {
     }
 }
 
-impl Input {
-    fn parse(line: &[u8]) -> Option<Self> {
-        let rest = line.strip_prefix(b"Input:")?;
-        let (tag, rest) = number(rest)?;
-        let name = String::from_utf8_lossy(rest.get(1..)?);
-        Some(Self {
-            tag,
-            name: name.trim_end_matches(['\r', ' ']).to_owned(),
-        })
-    }
+/// The tag and the name an `Input:` line gives a file.
+fn input(line: &[u8]) -> Option<(i32, String)> {
+    let (tag, rest) = number(line.strip_prefix(b"Input:")?)?;
+    let name = String::from_utf8_lossy(rest.get(1..)?);
+    Some((tag, name.trim_end_matches(['\r', ' ']).to_owned()))
 }
 
 impl Reader {
@@ -357,7 +348,7 @@ impl Reader {
             b'$' => drop(self.leaf(line, Kind::Math)),
             b'x' => drop(self.leaf(line, Kind::Boundary)),
             b'f' => self.form_ref(line),
-            b'}' if self.parent == self.sheet.map(|i| self.s.sheets[i].node) => {
+            b'}' if self.parent == self.sheet => {
                 (self.sheet, self.parent) = (None, None);
             }
             _ => {}
@@ -367,8 +358,8 @@ impl Reader {
 
     fn outside(&mut self, line: &[u8]) -> bool {
         (self.parent, self.child) = (None, None);
-        if let Some(input) = Input::parse(line) {
-            self.s.inputs.insert(input.tag, input);
+        if let Some((tag, name)) = input(line) {
+            self.s.inputs.insert(tag, name);
         } else if let Some(page) = line.strip_prefix(b"{").and_then(number) {
             let node = self.add(Node::new(Kind::Sheet));
             self.s.sheets.push(Sheet {
@@ -376,8 +367,7 @@ impl Reader {
                 node,
                 hboxes: Vec::new(),
             });
-            self.sheet = Some(self.s.sheets.len() - 1);
-            self.parent = Some(node);
+            (self.sheet, self.parent) = (Some(node), Some(node));
         } else if line.starts_with(b"Postamble:") {
             return false;
         }
@@ -392,10 +382,10 @@ impl Reader {
     fn append(&mut self, mut node: Node) -> Id {
         node.parent = self.parent;
         let id = self.add(node);
-        match (self.child, self.parent) {
-            (Some(child), _) => self.s.node_mut(child).sibling = Some(id),
-            (None, Some(parent)) => self.s.node_mut(parent).child = Some(id),
-            (None, None) => {}
+        if let Some(child) = self.child {
+            self.s.node_mut(child).sibling = Some(id);
+        } else if let Some(parent) = self.parent {
+            self.s.node_mut(parent).child = Some(id);
         }
         self.child = Some(id);
         id
@@ -466,19 +456,15 @@ impl Reader {
         }
     }
 
-    fn close(&mut self) -> Id {
+    fn close(&mut self) {
         let closed = self.parent.expect("a box is open");
         self.child = Some(closed);
         self.parent = self.s.node(closed).parent;
-        let pending = self.pending.pop().unwrap_or_default();
-        if self.pending.is_empty() {
-            self.pending.push(Vec::new());
-        }
+        let pending = self.pending.pop().expect("each box has a level");
         for id in pending.into_iter().rev() {
             self.make_friend(id);
         }
         self.settle_pending(closed);
-        closed
     }
 
     fn end_vbox(&mut self) {
@@ -494,9 +480,8 @@ impl Reader {
         let Kind::HBox(at) = self.s.node(hbox).kind else {
             unreachable!("the open box is an hbox")
         };
-        if let Some(sheet) = self.sheet {
-            self.s.sheets[sheet].hboxes.push(hbox);
-        }
+        let sheet = self.s.sheets.last_mut().expect("a box is on a page");
+        sheet.hboxes.push(hbox);
         let first = (self.s.node(hbox).child).expect("an hbox starts with its boundary");
         let (mut weight, mut lines, mut source) = (0u32, 0u32, first);
         for id in self.s.children(hbox).skip(1) {
@@ -575,22 +560,14 @@ impl Reader {
 
     fn form_ref(&mut self, line: &[u8]) {
         let mut fields = Fields(&line[1..]);
-        let mut decode = || Some((fields.int()?, fields.int()?, fields.v(&mut self.last_v)?));
-        let Some((tag, h, v)) = decode() else {
-            return;
-        };
-        let at = Extent {
-            h,
-            v,
-            ..Extent::default()
-        };
-        self.append(Node {
-            tag,
-            line: 0,
-            column: 0,
-            at,
-            ..Node::new(Kind::Ref)
-        });
+        let mut place = || Some((fields.int()?, fields.int()?, fields.v(&mut self.last_v)?));
+        if let Some((tag, ..)) = place() {
+            self.append(Node {
+                tag,
+                column: 0,
+                ..Node::new(Kind::Ref)
+            });
+        }
     }
 
     /// Widens the hbox being read to show what it holds.
@@ -945,8 +922,7 @@ impl SyncTex {
             let children: Vec<Id> = self.children(id).collect();
             stack.extend(children.into_iter().rev());
         }
-        let named =
-            |(tag, first, last): (i32, i32, i32)| (self.inputs[&tag].name.as_str(), first, last);
+        let named = |(tag, first, last): (i32, i32, i32)| (self.inputs[&tag].as_str(), first, last);
         Some(spans.into_iter().map(named).collect())
     }
 
@@ -989,7 +965,7 @@ impl SyncTex {
         }
         let node = self.node(left.node?);
         let input = self.inputs.get(&node.tag)?;
-        Some((&input.name, node.line))
+        Some((input, node.line))
     }
 
     fn contains(&self, hit: Point, id: Id) -> bool {
@@ -1001,21 +977,10 @@ impl SyncTex {
             let seen = self.seen(id);
             let height =
                 u64::from(seen.depth.unsigned_abs()) + u64::from(seen.height.unsigned_abs());
-            (
-                height * u64::from(seen.width.unsigned_abs()),
-                self.node(id).at.width.unsigned_abs(),
-                height,
-            )
+            let area = height * u64::from(seen.width.unsigned_abs());
+            (area, Reverse(self.node(id).at.width.unsigned_abs()), height)
         };
-        let ((area, width, height), (other_area, other_width, other_height)) =
-            (measure(node), measure(other));
-        if area != other_area {
-            return if area < other_area { node } else { other };
-        }
-        if width != other_width {
-            return if width > other_width { node } else { other };
-        }
-        if height > other_height { other } else { node }
+        min_by_key(node, other, |&id| measure(id))
     }
 
     fn h_ordered(&self, hit: Point, id: Id) -> i64 {
