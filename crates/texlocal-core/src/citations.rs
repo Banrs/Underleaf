@@ -12,6 +12,7 @@ use texlocal_latex::lookup::{self, BETTER_BIBTEX, Candidate};
 use texlocal_latex::message::Message;
 use tokio::process::Command;
 
+use crate::convert::source;
 use crate::curl::{self, HTTPS, LOOPBACK, Unanswered};
 use crate::error::{CoreError, ErrorKind};
 use crate::process::Processes;
@@ -127,15 +128,9 @@ pub(crate) async fn in_pdf(
     owner: u64,
     path: &Path,
 ) -> Result<PdfReference, CoreError> {
-    if !path.is_absolute() {
-        return Err(CoreError::bad_request(messages::not_absolute(
-            path.display(),
-        )));
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let meta = fs::metadata(path).map_err(CoreError::at(path))?;
+    let (name, meta) = source(path)?;
     if meta.len() > MAX_PDF {
-        return Err(CoreError::bad_request(messages::pdf_too_large(&name)));
+        return Err(CoreError::bad_request(messages::pdf_too_large(name)));
     }
     // A PDF's header may come after up to 1024 bytes of something else.
     let mut start = Vec::new();
@@ -144,11 +139,11 @@ pub(crate) async fn in_pdf(
         file.take(1024).read_to_end(&mut start)?;
     }
     if !start.windows(5).any(|header| header == b"%PDF-") {
-        return Err(CoreError::bad_request(messages::not_a_pdf(&name)));
+        return Err(CoreError::bad_request(messages::not_a_pdf(name)));
     }
     let path_env = service.tool_paths().0;
     let (text, title) = sys::pdf_text(&service.processes, owner, &path_env, path, PAGES).await?;
-    Ok(cite::pdf_reference(&text, title.as_deref(), &name))
+    Ok(cite::pdf_reference(&text, title.as_deref(), name))
 }
 
 /// What a service answered `url`, read as JSON by `read`.

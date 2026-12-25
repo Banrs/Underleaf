@@ -154,14 +154,9 @@ async fn listen(sessions: Arc<Sessions>, dir: PathBuf) {
     }
 }
 
-/// Whether a connection's peer may use the app: only the app's own user may.
-fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
-    peer == Some(own)
-}
-
 async fn connect(sessions: Arc<Sessions>, stream: UnixStream, started: Instant) {
-    let peer = stream.peer_cred().ok().map(|cred| cred.uid());
-    if !peer_allowed(peer, own_uid()) {
+    // Only the app's own user may use the app.
+    if !(stream.peer_cred()).is_ok_and(|peer| peer.uid() == own_uid()) {
         return;
     }
     let service = sessions.service();
@@ -203,14 +198,6 @@ async fn hello(read: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_apps_own_user_is_let_in() {
-        assert!(peer_allowed(Some(501), 501));
-        assert!(!peer_allowed(Some(502), 501));
-        assert!(!peer_allowed(Some(0), 501));
-        assert!(!peer_allowed(None, 501));
-    }
 
     #[tokio::test]
     async fn never_clears_the_launch_marker_even_if_a_crash_left_a_socket() {

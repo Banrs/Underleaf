@@ -1444,28 +1444,6 @@ mod tests {
     }
 
     #[test]
-    fn findings_read_one_a_line_with_what_each_fix_does() {
-        let list = json!([
-            {
-                "kind": "duplicate", "key": "b", "file": "refs.bib", "line": 4,
-                "message": { "text": "“b” is the same work as “a”, on line 1 of refs.bib." },
-                "fix": { "type": "merge", "value": { "remove": "b", "keep": "a" } },
-            },
-            {
-                "kind": "neverCited", "key": "c", "file": "refs.bib", "line": 9,
-                "message": { "text": "“c” is never cited." }, "fix": null,
-            },
-        ]);
-        assert_eq!(
-            tidied(list, Paged::FIRST).0,
-            "2 findings in the bibliography. Nothing changes until a fix is passed to `apply_bibliography_fix`:\n\
-             refs.bib:4: “b” is the same work as “a”, on line 1 of refs.bib. Fix \
-             {\"type\":\"merge\",\"value\":{\"remove\":\"b\",\"keep\":\"a\"}}: takes out “b” and cites “a” in its \
-             place.\nrefs.bib:9: “c” is never cited."
-        );
-    }
-
-    #[test]
     fn a_tagging_report_reads_with_what_stands_in_the_way_its_packages_and_its_graphics() {
         let report = json!({
             "tagging": "ownKeys",

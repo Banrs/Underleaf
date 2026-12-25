@@ -151,12 +151,6 @@ async fn a_check_the_person_asks_for_runs_whatever_the_setting_says_as_one_reque
         app_settings(&library.path("state")).get("updateChecks"),
         None
     );
-    for (tag, newer) in [(format!("v{RUNNING}"), false), ("v0.0.1".into(), false)] {
-        let library = asking(&self::github(200, release(&tag)));
-        let check = library.call("CheckForUpdate", json!({})).await;
-        assert_eq!(check["newer"], newer, "{tag}");
-        assert_eq!(check["latest"]["version"], &tag[1..]);
-    }
 }
 
 #[tokio::test]

@@ -49,7 +49,8 @@ pub struct LeftOut {
     pub count: usize,
 }
 
-fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
+/// A file the person or an agent named by its full path: its name, and what it is.
+pub(crate) fn source(path: &Path) -> Result<(&str, fs::Metadata), CoreError> {
     if !path.is_absolute() {
         return Err(CoreError::bad_request(messages::not_absolute(
             path.display(),
