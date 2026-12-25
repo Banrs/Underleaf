@@ -3,14 +3,14 @@ import UniformTypeIdentifiers
 
 struct PandocSheet: View {
     @Environment(WindowModel.self) private var window
-    let offer: PandocOffer
 
     var body: some View {
         DialogSheet(title: "Install Pandoc?",
                     message: "TeXLocal converts Word and other documents with Pandoc 3.1.6 or later, which it didn’t find on this Mac. It can download the official release from GitHub, about 36 MB, for its own use.",
                     action: "Install", enabled: true, working: "Downloading Pandoc…") {
             try await window.app.core.call(InstallPandoc())
-            window.afterPandoc = offer.resume
+            // Read now, as another document can have joined the offer while Pandoc downloaded.
+            if case .pandoc(let offer) = window.sheet { window.afterPandoc = offer.resume }
         } fields: {}
     }
 }

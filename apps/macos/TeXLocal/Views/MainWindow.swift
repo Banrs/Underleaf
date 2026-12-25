@@ -189,7 +189,7 @@ struct WindowModals: View {
             switch sheet {
             case .newProject(let draft): NewProjectSheet(draft: draft)
             case .clone: CloneSheet()
-            case .pandoc(let offer): PandocSheet(offer: offer)
+            case .pandoc: PandocSheet()
             }
         }
         .alert(window.alert?.title ?? "", item: $window.alert) { _ in } message: { Text($0.message) }
