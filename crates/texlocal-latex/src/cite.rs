@@ -4,11 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Regex, bytes};
 use schemars::JsonSchema;
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
-use crate::bib::{self, Record, field, references, surnames, year};
+use crate::bib::{self, Record, field, last_names, references, year};
 use crate::lookup::Candidate;
 use crate::percent_encoded;
 use crate::tidy::KeyRename;
@@ -30,11 +31,11 @@ pub struct PdfReference {
 }
 
 static DOI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\b(10\.\d{4,9}/[^\s"<>]+)"#).unwrap());
-static ESCAPED_TWICE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"%25([0-9a-fA-F]{2})").unwrap());
+    LazyLock::new(|| Regex::new(r#"(?i)\b10\.\d{4,9}(?:/|%2f)[^\s"<>]+"#).unwrap());
+static ESCAPED: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new("%([0-9a-fA-F]{2})").unwrap());
 static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:arxiv:\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/)?(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?(?:\.pdf)?/?$").unwrap()
+    Regex::new(r"(?i)^(?:arxiv:\s*|(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|html|pdf)/)?(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?(?:\.pdf)?/?$").unwrap()
 });
 /// An identifier a paper gives for itself: arXiv's stamp, or a DOI marked as one.
 static OWN_ID: LazyLock<Regex> = LazyLock::new(|| {
@@ -60,20 +61,16 @@ pub fn citation_source(text: &str) -> Option<CitationSource> {
             accept: "text/plain".into(),
         });
     }
-    let (doi, in_url) = doi_in(text)?;
-    let mut encoded = percent_encoded(doi.as_bytes());
-    if in_url {
-        encoded = ESCAPED_TWICE.replace_all(&encoded, "%$1").into_owned();
-    }
+    let id = doi_in(text)?;
     Some(CitationSource {
-        id: doi.to_owned(),
-        url: format!("https://doi.org/{encoded}"),
+        url: format!("https://doi.org/{}", percent_encoded(id.as_bytes())),
+        id,
         accept: "application/x-bibtex; charset=utf-8".into(),
     })
 }
 
-/// The DOI in `text`, without a link's query or the punctuation prose puts after it, and whether it is in a link.
-fn doi_in(text: &str) -> Option<(&str, bool)> {
+/// The DOI in `text`, without the punctuation prose puts after it, and from a link without its query and escapes.
+fn doi_in(text: &str) -> Option<String> {
     let found = DOI.find(text)?;
     let mut doi = found.as_str();
     let in_url = text[..found.start()]
@@ -83,18 +80,26 @@ fn doi_in(text: &str) -> Option<(&str, bool)> {
     if in_url {
         doi = doi.split(['?', '#']).next().unwrap();
     }
+    let mut doi = doi.to_owned();
+    if in_url || !doi.contains('/') {
+        let byte = |found: &bytes::Captures| {
+            let hex = str::from_utf8(&found[1]).expect("two hex digits");
+            [u8::from_str_radix(hex, 16).expect("two hex digits")]
+        };
+        let plain = ESCAPED.replace_all(doi.as_bytes(), byte);
+        doi = String::from_utf8_lossy(&plain).into_owned();
+    }
     // Punctuation after a DOI in prose, but not a bracket the DOI opened, as in `10.1002/(SICI)1097-4636(199907)`.
     loop {
         let unopened = |close: char, open: char| {
             doi.ends_with(close) && doi.matches(close).count() > doi.matches(open).count()
         };
         if doi.ends_with(['.', ',', ';']) || unopened(')', '(') || unopened(']', '[') {
-            doi = &doi[..doi.len() - 1];
+            doi.pop();
         } else {
-            break;
+            return Some(doi);
         }
     }
-    Some((doi, in_url))
 }
 
 /// What a PDF gives to look the paper up by: an identifier marked as one on its first page, else on its second, else
@@ -194,11 +199,9 @@ fn formatted(mut record: Record<'_>, key: &str) -> String {
 /// in lower-case ASCII.
 pub(crate) fn key_parts(fields: &[(String, String)]) -> [Option<String>; 3] {
     let field = |name: &str| field(fields, name).map(str::trim);
-    let surname = surnames(fields).first().map(|surname| ascii_word(surname));
-    let year = field("year").or_else(|| field("date")).and_then(|year| {
-        year.get(..4)
-            .filter(|year| year.bytes().all(|b| b.is_ascii_digit()))
-            .map(str::to_owned)
+    let year = year(fields).and_then(|year| {
+        let year = year.get(..4)?;
+        (year.bytes().all(|b| b.is_ascii_digit())).then(|| year.to_owned())
     });
     let word = field("title").and_then(|title| {
         let words = title
@@ -208,7 +211,13 @@ pub(crate) fn key_parts(fields: &[(String, String)]) -> [Option<String>; 3] {
             .filter(|word| !word.is_empty())
             .find(|word| !STOP_WORDS.contains(&word.as_str()))
     });
-    [surname.filter(|surname| !surname.is_empty()), year, word]
+    [surname(fields), year, word]
+}
+
+/// The first author's surname in lower-case ASCII, unless it has no letters there.
+fn surname(fields: &[(String, String)]) -> Option<String> {
+    let surname = ascii_word(last_names(fields).first()?);
+    (!surname.is_empty()).then_some(surname)
 }
 
 /// `base`, else `base` with a letter added, else with a number, whichever `taken` says is free first.
@@ -220,11 +229,13 @@ pub(crate) fn free(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("a free key")
 }
 
-/// An entry's DOI, from its `doi` field, bare or written as a link, or from a link to it.
+/// An entry's DOI, from its `doi` field, bare or written as a link, or from a link to it, without what some programs
+/// escape in it for TeX: `10.1000/a{\_}b`.
 fn doi(fields: &[(String, String)]) -> Option<String> {
-    let found = |name: &str| Some(doi_in(field(fields, name)?)?.0.to_owned());
-    let written = || field(fields, "doi").map(|doi| doi.trim().to_owned());
-    (found("doi").or_else(written).filter(|doi| !doi.is_empty())).or_else(|| found("url"))
+    let unescaped = |name: &str| Some(field(fields, name)?.replace(['\\', '{', '}'], ""));
+    let written = unescaped("doi").filter(|doi| !doi.trim().is_empty());
+    let doi = written.map(|doi| doi_in(&doi).unwrap_or_else(|| doi.trim().to_owned()));
+    doi.or_else(|| doi_in(&unescaped("url")?))
 }
 
 /// What tells one work from another: its DOI, its title made plain with its year and its first author's surname, and
@@ -244,9 +255,6 @@ impl Work {
         let titled = title
             .filter(|title| !title.is_empty())
             .map(|title| (title, year));
-        let surname = bib::surnames(fields)
-            .first()
-            .map(|surname| ascii_word(surname));
         let written = (doi.is_none() && titled.is_none() && !fields.is_empty()).then(|| {
             let spaced = |(name, value): &(String, String)| {
                 let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -259,7 +267,7 @@ impl Work {
         Self {
             doi,
             titled,
-            surname,
+            surname: surname(fields),
             written,
         }
     }
@@ -289,12 +297,11 @@ pub fn find_entry(source: &str, doi: Option<&str>, eprint: Option<&str>) -> Opti
             .map_or(id, |m| m.as_str())
     }
     let eprint = eprint.map(bare).filter(|id| !id.is_empty());
-    let doi = doi.map(|doi| doi_in(doi).map_or(doi.trim(), |(doi, _)| doi));
+    let doi = doi.map(|doi| doi_in(doi).unwrap_or_else(|| doi.trim().to_owned()));
     references(source).find_map(|(key, record)| {
         let fields = record.fields();
-        let same_doi = doi
-            .zip(self::doi(&fields))
-            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
+        let same_doi =
+            (doi.as_ref().zip(self::doi(&fields))).is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
         let same_eprint = eprint
             .zip(field(&fields, "eprint"))
             .is_some_and(|(a, b)| a.eq_ignore_ascii_case(bare(b)));
@@ -317,7 +324,7 @@ pub fn find_work(source: &str, fetched: &str) -> Option<String> {
 /// The key of an entry in `source` for a reference found by words: one with its DOI, else one with the same title
 /// and year.
 pub fn entry_for(source: &str, found: &Candidate) -> Option<String> {
-    let doi = doi_in(&found.id).map(|(id, _)| id.to_ascii_lowercase());
+    let doi = doi_in(&found.id).map(|id| id.to_ascii_lowercase());
     let title = work_title(&found.title);
     let mut by_title = None;
     for (key, record) in references(source) {
@@ -578,6 +585,9 @@ fn word(text: &str, any_script: bool) -> String {
                 "o" | "O" => "o",
                 "ss" => "ss",
                 "l" | "L" => "l",
+                "i" => "i",
+                "j" => "j",
+                "dj" | "DJ" => "d",
                 "aa" | "AA" => "a",
                 "ae" | "AE" => "ae",
                 "oe" | "OE" => "oe",
@@ -585,13 +595,10 @@ fn word(text: &str, any_script: bool) -> String {
             });
         } else if c.is_ascii_alphanumeric() {
             word.push(c.to_ascii_lowercase());
-        } else if !c.is_ascii() {
-            let folded = fold(c);
-            if any_script && folded.is_empty() && c.is_alphanumeric() {
-                word.extend(c.to_lowercase());
-            } else {
-                word.push_str(folded);
-            }
+        } else if let Some(folded) = fold(c) {
+            word.push_str(&folded);
+        } else if any_script && c.is_alphanumeric() {
+            word.extend(c.to_lowercase());
         }
     }
     word
@@ -603,28 +610,22 @@ fn ascii_key(key: &str) -> String {
         .collect()
 }
 
-fn fold(c: char) -> &'static str {
-    match c.to_lowercase().next().unwrap_or(c) {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
-        'ç' | 'ć' | 'č' => "c",
-        'ď' | 'đ' => "d",
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
-        'ğ' => "g",
-        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' => "i",
-        'ł' => "l",
-        'ñ' | 'ń' | 'ň' => "n",
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => "o",
-        'ŕ' | 'ř' => "r",
-        'ś' | 'š' | 'ş' | 'ș' => "s",
-        'ť' | 'ţ' | 'ț' => "t",
-        'ù' | 'ú' | 'û' | 'ü' | 'ů' | 'ū' | 'ű' => "u",
-        'ý' | 'ÿ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
-        'ß' => "ss",
-        'æ' => "ae",
-        'œ' => "oe",
-        _ => "",
-    }
+/// The ASCII letters a letter outside ASCII is written with, without its accent.
+fn fold(c: char) -> Option<String> {
+    let letters = match c {
+        'Æ' | 'æ' => "ae",
+        'Œ' | 'œ' => "oe",
+        'ß' | 'ẞ' => "ss",
+        'Đ' | 'đ' => "d",
+        'ı' => "i",
+        'Ł' | 'ł' => "l",
+        'Ø' | 'ø' => "o",
+        _ => {
+            let bare = std::iter::once(c).nfd().next()?;
+            return (bare.is_ascii_alphabetic()).then(|| bare.to_ascii_lowercase().into());
+        }
+    };
+    Some(letters.to_owned())
 }
 
 #[cfg(test)]
@@ -659,6 +660,7 @@ mod tests {
                 "10.1103/PhysRevLett.116.061102",
             ),
             ("https://doi.org/10.1000/a#section", "10.1000/a"),
+            ("https://doi.org/10.1038%2F171737a0", "10.1038/171737a0"),
             (
                 "https://doi.org/10.1000/a%3Fb%23c?query#fragment",
                 "10.1000/a%3Fb%23c",
@@ -674,6 +676,8 @@ mod tests {
             "arXiv:1706.03762v5",
             "https://arxiv.org/abs/1706.03762",
             "https://arxiv.org/pdf/1706.03762v2.pdf",
+            "https://arxiv.org/html/1706.03762v7",
+            "arxiv.org/abs/1706.03762",
         ] {
             assert_eq!(
                 arxiv(id).as_deref(),
@@ -753,6 +757,24 @@ mod tests {
     }
 
     #[test]
+    fn a_key_keeps_the_letter_under_an_accent_however_it_is_written() {
+        for (author, year, key) in [
+            (r"Garc{\'\i}a, Ana", "2005", "garcia2005notes"),
+            (r"Garc{\'{\i}}a, Ana", "{2005}", "garcia2005notes"),
+            (r"{\DJ}oko Bari\c{s}", "2005", "baris2005notes"),
+            ("Nguyễn, Văn", "2005", "nguyen2005notes"),
+            ("Ľupták, A.", "2005", "luptak2005notes"),
+            ("İnan, A.", "2005", "inan2005notes"),
+            ("Strauße, Łukasz", "2005", "strausse2005notes"),
+        ] {
+            let entry =
+                format!("@book{{k, author={{{author}}}, title={{Notes}}, year={{{year}}}}}");
+            let tidied = tidy(&entry, false, |_| false).unwrap();
+            assert_eq!(tidied.key, key, "{author}");
+        }
+    }
+
+    #[test]
     fn an_entry_already_cited_is_found_by_doi_or_arxiv_identifier() {
         let bib = "@article{mine, doi = {10.1103/PhysRevLett.116.061102}}\n@misc{other, eprint = {1706.03762v2}}\n\
                    @misc{old, eprint = {solv-int/9901001}}";
@@ -792,6 +814,16 @@ mod tests {
             Some("marked")
         );
         assert_eq!(found("10.1000/z").as_deref(), Some("empty"));
+        // As Mendeley escapes one, and as a link does.
+        let escaped = r"@misc{escaped, doi = {10.1000/(a){\_}b\_c}}";
+        for doi in ["10.1000/(a)_b_c", "https://doi.org/10.1000%2F%28a%29_b_c"] {
+            let id = citation_source(doi).unwrap().id;
+            assert_eq!(
+                find_entry(escaped, Some(&id), None).as_deref(),
+                Some("escaped"),
+                "{doi}"
+            );
+        }
         assert_eq!(found(""), None);
         let library = "@misc{a, doi = {10.1000/x}}\n@misc{b, doi = {}, title = {B}}\n@misc{c, doi = { }, title = {C}}\n";
         let kept = super::library(library, true, &[bib], |_| false).unwrap();
