@@ -98,6 +98,11 @@ fn entries(bibs: &[(String, String)]) -> Vec<Entry<'_>> {
 pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Finding> {
     let entries = entries(bibs);
     let cited = |entry: &Entry| cited.contains("*") || cited.contains(entry.key);
+    let parents = |entry| ["crossref", "xdata"].map(|name| field(entry, name).unwrap_or_default());
+    let parents: HashSet<&str> = (entries.iter())
+        .flat_map(|entry| parents(&entry.fields))
+        .flat_map(|keys| keys.split(',').map(str::trim))
+        .collect();
     let finding = |entry: &Entry, kind, message, fix| Finding {
         kind,
         key: entry.key.to_owned(),
@@ -125,7 +130,7 @@ pub fn findings(bibs: &[(String, String)], cited: &HashSet<String>) -> Vec<Findi
             };
             found.push(finding(entry, FindingKind::MissingFields, message, None));
         }
-        if !cited(entry) {
+        if !cited(entry) && !parents.contains(entry.key) {
             let message = messages::never_cited(entry.key);
             found.push(finding(entry, FindingKind::NeverCited, message, None));
         }
@@ -474,6 +479,15 @@ mod tests {
         let bib = "@inproceedings{paper, author={X}, title={T}, crossref={proc}}\n\
                    @proceedings{proc, title={Proc}, year={2020}}\n";
         assert_eq!(tidied(bib, &["*"]), []);
+    }
+
+    #[test]
+    fn an_entry_that_others_take_fields_from_isnt_one_never_cited() {
+        let bib = "@inbook{a, crossref = {book}}\n@misc{b, xdata={one, two}}\n@book{book, title={T}}\n\
+                   @xdata{one,}\n@xdata{two,}\n@xdata{three,}";
+        let found = tidied(bib, &["a", "b"]).into_iter();
+        let never = found.filter(|(kind, ..)| *kind == FindingKind::NeverCited);
+        assert_eq!(never.map(|(_, key, ..)| key).collect::<Vec<_>>(), ["three"]);
     }
 
     #[test]
