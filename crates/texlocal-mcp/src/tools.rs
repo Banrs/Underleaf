@@ -1302,7 +1302,7 @@ impl Tools {
                 let v = call
                     .ask(command, json!({ "paths": a.paths }), a.project)
                     .await?;
-                text::git(v, text::Paged::FIRST)
+                text::git_changed(v)
             }
             Invocation::GitCommit(a) => {
                 let v = call.ask("GitCommit", json!(a), a.project).await?;
@@ -1313,11 +1313,11 @@ impl Tools {
             }
             Invocation::GitDiscard(a) => {
                 let v = call.ask("GitDiscard", json!(a), a.project).await?;
-                text::git(v, text::Paged::FIRST)
+                text::git_changed(v)
             }
             Invocation::GitPull(a) => {
                 let v = call.ask("GitPull", json!({}), a.project).await?;
-                text::git(v, text::Paged::FIRST)
+                text::git_changed(v)
             }
             Invocation::GitPush(a) => {
                 call.ask("GitPush", json!({}), a.project).await?;
@@ -1325,11 +1325,11 @@ impl Tools {
             }
             Invocation::GitAbortMerge(a) => {
                 let v = call.ask("GitAbortMerge", json!({}), a.project).await?;
-                text::git(v, text::Paged::FIRST)
+                text::git_changed(v)
             }
             Invocation::GitInit(a) => {
                 let v = call.ask("GitInit", json!({}), a.project).await?;
-                text::git(v, text::Paged::FIRST)
+                text::git_changed(v)
             }
         };
         let text = match call.note {

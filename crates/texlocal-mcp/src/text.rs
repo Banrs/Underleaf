@@ -295,11 +295,15 @@ pub(crate) fn issues(mut list: Value, page: Paged) -> (String, Value) {
     (text, value)
 }
 
-/// What `compile` answers once the build ends. It takes no offset, so `diagnostics` gives the rest of a long list.
-pub(crate) fn built(list: Value) -> (String, Value) {
-    let (text, value) = issues(list, Paged::FIRST);
-    let text = text.replace("; call again with", "; call `diagnostics` with");
+/// The answer of a tool that takes no offset, naming the one that gives the rest of a long list.
+fn rest_from(tool: &str, (text, value): (String, Value)) -> (String, Value) {
+    let text = text.replace("; call again with", &format!("; call `{tool}` with"));
     (text, value)
+}
+
+/// What `compile` answers once the build ends.
+pub(crate) fn built(list: Value) -> (String, Value) {
+    rest_from("diagnostics", issues(list, Paged::FIRST))
 }
 
 pub(crate) fn still_building(wait: Duration, list: Value) -> (String, Value) {
@@ -1250,6 +1254,11 @@ fn difference(same: String, heading: &str, lines: &Value) -> String {
 
 pub(crate) const PUSHED: &str = "Pushed the branch's commits to its remote.";
 
+/// What a tool that changed where the project is in Git answers.
+pub(crate) fn git_changed(state: Value) -> (String, Value) {
+    rest_from("git_status", git(state, Paged::FIRST))
+}
+
 /// Where the project is in Git, then a line for each changed file.
 pub(crate) fn git(mut state: Value, page: Paged) -> (String, Value) {
     if state["repository"] != true {
@@ -1373,14 +1382,14 @@ mod tests {
     }
 
     #[test]
-    fn a_build_with_more_problems_than_a_page_says_which_tool_gives_the_rest() {
-        let issues: Vec<Value> = (0..101).map(|_| json!({ "message": "m" })).collect();
-        let (text, _) = built(json!({ "build": {}, "issues": issues }));
-        let last = text.lines().last().unwrap();
-        assert_eq!(
-            last,
-            "Showing 1–100 of 101; call `diagnostics` with offset 100 for the rest."
-        );
+    fn a_tool_that_takes_no_offset_says_which_gives_the_rest_of_a_long_list() {
+        let list = vec![json!({}); 101];
+        let built = built(json!({ "build": {}, "issues": list }));
+        let staged = git_changed(json!({ "repository": true, "files": list }));
+        for ((text, _), tool) in [(built, "diagnostics"), (staged, "git_status")] {
+            let rest = format!("Showing 1–100 of 101; call `{tool}` with offset 100 for the rest.");
+            assert_eq!(text.lines().last(), Some(rest.as_str()));
+        }
     }
 
     #[test]
