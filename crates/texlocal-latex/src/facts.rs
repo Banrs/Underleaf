@@ -253,6 +253,7 @@ impl Facts {
             prose: Reading::whole(&text),
             structure: Structure::default(),
             title: None,
+            plain_line: None,
             comments: Vec::new(),
         };
         let scanner = Scanner::whole(&text.units, &mut reader);
@@ -304,6 +305,8 @@ struct Reader<'a> {
     prose: Reading<'a>,
     structure: Structure,
     title: Option<(usize, String)>,
+    /// The last line a label was named by, and its text, kept for the other labels of a long line.
+    plain_line: Option<(usize, Option<String>)>,
     comments: Vec<usize>,
 }
 
@@ -464,10 +467,17 @@ impl Reader<'_> {
                     let between = text.units.get(close + 1..start).unwrap_or_default();
                     String::from_utf16_lossy(between).trim().is_empty()
                 };
-                let line = || String::from_utf16_lossy(text.line(text.line_index(start as u32)));
                 let detail = match &self.title {
                     Some((close, title)) if after(*close) => Some(title.clone()),
-                    _ => plain_title(&line()).filter(|line| !line.contains('\\')),
+                    _ => {
+                        let line = text.line_index(start as u32);
+                        let plain = || {
+                            let plain = plain_title(&String::from_utf16_lossy(text.line(line)));
+                            (line, plain.filter(|plain| !plain.contains('\\')))
+                        };
+                        let read = self.plain_line.take().filter(|(read, _)| *read == line);
+                        self.plain_line.insert(read.unwrap_or_else(plain)).1.clone()
+                    }
                 };
                 let labels = listed(&text.units, name_end, false).into_iter();
                 let labels = labels.map(|at| Named {
