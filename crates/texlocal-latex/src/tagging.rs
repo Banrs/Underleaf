@@ -11,10 +11,10 @@ use serde::Serialize;
 
 use crate::facts::Place;
 use crate::message::Message;
-use crate::messages;
 use crate::project::{self, Scan};
 use crate::syntax::scan::{self, Scanner, Visit};
-use crate::syntax::{Text, is};
+use crate::syntax::{NEWLINE, Text, is};
+use crate::{messages, utf16};
 
 /// The LaTeX release whose `\DocumentMetadata` first takes the `tagging` key, as LaTeX News 41 says. The usage
 /// guidelines at https://latex3.github.io/tagging-project/documentation/usage-instructions, read on 2026-12-10, give
@@ -139,7 +139,7 @@ pub(crate) fn undescribed(units: &[u16], command: &str, name_end: usize) -> Opti
         "tikz" => (GraphicKind::Tikz, name_end),
         "begin" => {
             let (environment, after) = scan::environment_name(units, name_end)?;
-            match String::from_utf16_lossy(environment).trim() {
+            match utf16::lossy(environment).trim() {
                 "tikzpicture" => (GraphicKind::Tikz, after),
                 "picture" => (GraphicKind::Picture, after),
                 _ => return None,
@@ -175,10 +175,7 @@ pub(crate) struct Entry {
 
 impl Entry {
     fn value(&self, units: &[u16]) -> String {
-        let value = self
-            .value
-            .clone()
-            .map(|at| String::from_utf16_lossy(&units[at]));
+        let value = self.value.clone().map(|at| utf16::lossy(&units[at]));
         let value = value.as_deref().unwrap_or_default().trim();
         let bare = value.strip_prefix('{').and_then(|v| v.strip_suffix('}'));
         bare.unwrap_or(value).trim().to_owned()
@@ -207,7 +204,7 @@ impl Reading {
         let first = read.first?;
         let name = &units[first..read.equals.unwrap_or(read.last)];
         Some(Entry {
-            name: String::from_utf16_lossy(name).trim().to_owned(),
+            name: utf16::lossy(name).trim().to_owned(),
             core: first..read.last,
             value: read.value.map(|value| value..read.last),
             comma,
@@ -219,10 +216,6 @@ fn character(units: &[u16], at: usize) -> char {
     char::from_u32(units[at].into()).unwrap_or_default()
 }
 
-fn line_end(units: &[u16], from: usize, end: usize) -> usize {
-    (from..end).find(|&i| is(units[i], '\n')).unwrap_or(end)
-}
-
 /// The keys of a `key=value` list, split at the commas outside braces, without its comments.
 pub(crate) fn entries(units: &[u16], list: Range<usize>) -> Vec<Entry> {
     let (mut entries, mut reading) = (Vec::new(), Reading::default());
@@ -230,7 +223,7 @@ pub(crate) fn entries(units: &[u16], list: Range<usize>) -> Vec<Entry> {
     while i < list.end {
         match character(units, i) {
             '%' => {
-                i = line_end(units, i, list.end);
+                i = scan::find(&units[..list.end], i, &[NEWLINE]).unwrap_or(list.end);
                 continue;
             }
             '\\' => {
@@ -310,14 +303,10 @@ fn preamble(text: &Text) -> Result<(Option<Metadata>, Option<usize>), Message> {
     let mut preamble = Preamble::default();
     Scanner::whole(units, &mut preamble);
     let metadata = preamble.metadata.map(|(start, name_end)| {
-        let (_, keys) = scan::braced(units, name_end)
-            .0
-            .filter(|(_, keys)| {
-                units[name_end..keys.start - 1]
-                    .iter()
-                    .all(|&u| scan::tex_space(u) || is(u, '\n'))
-            })
-            .ok_or_else(messages::metadata_unread)?;
+        let keys = scan::braced(units, name_end).0.map(|(_, keys)| keys);
+        let apart = |keys: &Range<usize>| &units[name_end..keys.start - 1];
+        let keys = keys.filter(|keys| apart(keys).iter().all(|&u| scan::tex_blank(u)));
+        let keys = keys.ok_or_else(messages::metadata_unread)?;
         Ok(Metadata {
             command: start..keys.end + 1,
             entries: entries(units, keys.clone()),
@@ -384,7 +373,7 @@ fn added(text: &Text, metadata: &Metadata) -> String {
     let own_lines =
         line.start > keys.start && scan::blank_line(&units[line.start..first.core.start]);
     if own_lines && scan::blank_line(&units[keys.start..text.around(keys.start).end]) {
-        let indent = String::from_utf16_lossy(&units[line.start..first.core.start]);
+        let indent = utf16::lossy(&units[line.start..first.core.start]);
         format!("\n{indent}tagging=on,")
     } else {
         "tagging=on, ".to_owned()
@@ -429,10 +418,7 @@ fn removed(text: &Text, metadata: &Metadata) -> Vec<Range<usize>> {
             cut.start = last.start;
         }
         if entry.comma.is_some() {
-            cut.end += units[cut.end..]
-                .iter()
-                .take_while(|&&u| scan::tex_space(u))
-                .count();
+            cut.end = scan::spaces_end(units, cut.end);
         } else if let Some(at) = units[..cut.start]
             .iter()
             .rposition(|&u| !scan::tex_space(u))

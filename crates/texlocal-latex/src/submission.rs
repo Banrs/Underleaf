@@ -22,6 +22,10 @@ const GRAPHICS: &[&str] = &[
     "", ".pdf", ".png", ".jpg", ".mps", ".jpeg", ".jbig2", ".jb2", ".eps",
 ];
 
+/// The commands that say where the authors are or how to reach them.
+const AFFILIATED: &str = "affiliation affil address email institute institution orcid ead authorsaffiliations \
+    authornote";
+
 static ACKNOWLEDGEMENTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(acknowledge?ments?|acks?)\s*$").unwrap());
 static ANONYMOUS: LazyLock<Regex> =
@@ -56,27 +60,28 @@ pub fn flattened(
     read: impl Fn(&str) -> Option<String>,
     found: impl Fn(&str) -> Option<String>,
 ) -> Flattened {
+    let source = read(main).unwrap_or_default();
     let mut flattening = Flattening {
         read,
         found,
-        files: vec![main.to_owned()],
-        left: Vec::new(),
+        done: Flattened {
+            text: String::new(),
+            files: vec![main.to_owned()],
+            left: Vec::new(),
+        },
         only: None,
     };
-    let source = (flattening.read)(main).unwrap_or_default();
     let text = flattening.expand(&source, false, &mut vec![main.to_owned()], &[]);
     Flattened {
         text,
-        files: flattening.files,
-        left: flattening.left,
+        ..flattening.done
     }
 }
 
 struct Flattening<R, F> {
     read: R,
     found: F,
-    files: Vec<String>,
-    left: Vec<String>,
+    done: Flattened,
     only: Option<Vec<String>>,
 }
 
@@ -121,21 +126,11 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
         }
         let named = found.named.into_iter();
         for (at, graphic) in named.filter(|(at, _)| span.contains(&at.start)) {
-            let name = utf16::lossy(&text.units[at.clone()]);
+            let name = text.string(at.clone());
             changes.extend(self.moved(&name, graphic, within).map(|path| (at, path)));
         }
         changes.sort_by_key(|(range, _)| range.start);
-        let (mut expanded, mut at) = (String::new(), span.start);
-        for (range, with) in changes {
-            if range.start < at || range.end > span.end {
-                continue;
-            }
-            expanded.push_str(&utf16::lossy(&text.units[at..range.start]));
-            expanded.push_str(&with);
-            at = range.end;
-        }
-        expanded.push_str(&utf16::lossy(&text.units[at..span.end]));
-        expanded
+        text.changed(span, changes)
     }
 
     /// The text an input command is replaced by, or none to leave it as it is.
@@ -163,11 +158,11 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
             .resolve(within, read)
             .filter(|((rel, _), _)| reading.len() < INPUT_DEPTH && !reading.contains(rel))
         else {
-            self.left.push(name);
+            self.done.left.push(name);
             return None;
         };
-        if !self.files.contains(&rel) {
-            self.files.push(rel.clone());
+        if !self.done.files.contains(&rel) {
+            self.done.files.push(rel.clone());
         }
         reading.push(rel);
         let expanded = self.expand(&source, command == "subfile", reading, &folders);
@@ -280,17 +275,9 @@ pub fn without_comments(source: &str) -> String {
         own: false,
     };
     Scanner::whole(&text.units, &mut comments);
-    let (mut kept, mut at) = (String::new(), 0);
-    for cut in comments.cuts {
-        // A comment can follow a `comment` environment on its last line.
-        if cut.start < at {
-            continue;
-        }
-        kept.push_str(&utf16::lossy(&text.units[at..cut.start]));
-        at = cut.end;
-    }
-    kept.push_str(&utf16::lossy(&text.units[at..]));
-    kept
+    // A comment can follow a `comment` environment on its last line, which is cut with it.
+    let cuts = comments.cuts.into_iter().map(|cut| (cut, String::new()));
+    text.changed(0..text.units.len(), cuts)
 }
 
 struct Comments<'a> {
@@ -421,16 +408,9 @@ impl Visit for Giveaways<'_> {
                 .filter(|author| !author.is_empty() && !ANONYMOUS.is_match(author))
                 .map(|_| messages::authors_named()),
             "thanks" => given().then(messages::thanks_note),
-            "affiliation"
-            | "affil"
-            | "address"
-            | "email"
-            | "institute"
-            | "institution"
-            | "orcid"
-            | "ead"
-            | "authorsaffiliations"
-            | "authornote" => given().then(|| messages::where_authors_are(name)),
+            _ if AFFILIATED.split(' ').any(|command| command == name) => {
+                given().then(|| messages::where_authors_are(name))
+            }
             "acknowledgments" | "acknowledgements" => Some(messages::acknowledgements()),
             "begin" => environment_name(units, name_end)
                 .filter(|(environment, _)| ACKNOWLEDGEMENTS.is_match(&utf16::lossy(environment)))
