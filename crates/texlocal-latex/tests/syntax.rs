@@ -77,10 +77,13 @@ fn a_named_argument_is_marked_after_options_and_the_options_are_not() {
 
 #[test]
 fn a_percent_in_an_address_is_not_a_comment() {
-    let mut doc = SourceDocument::new("\\url{a%20b} \\href{c%d}{e} % note");
+    let text = "\\url{a%20b} \\href{c%d}{e} \\nolinkurl{f%g} \\path{h%i} % note";
+    let mut doc = SourceDocument::new(text);
     let found = [
         ("\\url", "Command"),
         ("\\href", "Command"),
+        ("\\nolinkurl", "Command"),
+        ("\\path", "Command"),
         ("% note", "Comment"),
     ];
     assert_eq!(kinds(&mut doc), pairs(&found));
@@ -185,6 +188,8 @@ fn inline_code_and_text_in_maths_open_and_close_maths_where_the_scanner_does() {
         ("\\lstinline*a$b* c", "\\lstinline"),
         ("\\lstinline[language=sh]{a{$}b} c", "\\lstinline"),
         ("\\mintinline{py}{a$b} c", "\\mintinline"),
+        ("\\Verb|a$b| c", "\\Verb"),
+        ("\\Verb*[fontsize=\\small]|a$b| c", "\\Verb*"),
     ] {
         let found = [(command, "Command")];
         assert_eq!(kinds(&mut SourceDocument::new(text)), pairs(&found));
@@ -209,6 +214,8 @@ fn the_scanner_knows_where_maths_is() {
         ("$a$ \\(", true),
         ("\\begin{align} x", true),
         ("\\url{a%b} $", true),
+        ("\\path{a%b} $", true),
+        ("\\Verb*|$| ", false),
         ("$a\n\n", false),
         ("$a\\\n\nb ", false),
         ("% $", false),

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use texlocal_latex::FileKind;
 use texlocal_latex::facts::{self, Facts, Place};
 use texlocal_latex::project::Scan;
-use texlocal_latex::syntax::Installed;
+use texlocal_latex::syntax::{Installed, SymbolKind, usages};
 use texlocal_latex::tagging::{GraphicKind, TaggingSupport};
 use texlocal_latex::{bib, project, tagging};
 
@@ -154,6 +154,46 @@ fn directives_after_the_document_ends_do_not_affect_project_checks() {
     let facts = &scan.facts["main.tex"];
     assert!(facts.packages.is_empty());
     assert_eq!(facts.new_package, None);
+}
+
+#[test]
+fn a_listings_label_key_defines_a_label_and_hyperref_uses_the_one_in_its_brackets() {
+    let main = "\\begin{document}
+\\begin{lstlisting}[caption={One, two}, label={lst:one}]
+int main() {
+\\end{lstlisting}
+\\lstinputlisting[label=lst:two]{main.c}
+\\ref{lst:one}, \\ref{lst:two}, \\hyperref[lst:one]{here} and \\hyperref[gone]{there}.
+\\end{document}
+";
+    let scan = project(&[("main.tex", main)], &[]);
+    let missing = "No label “gone” is defined.".to_owned();
+    assert_eq!(found(&scan), [("main.tex".to_owned(), 6, missing)]);
+    let places = |name| {
+        let facts = &scan.facts["main.tex"];
+        let places = usages(facts, "main.tex", SymbolKind::Label, name, |_| None).into_iter();
+        places.map(|at| (at.line, at.column, at.length)).collect()
+    };
+    let one: Vec<_> = places("lst:one");
+    assert_eq!(one, [(2, 46, 7), (6, 5, 7), (6, 40, 7)]);
+    let two: Vec<_> = places("lst:two");
+    assert_eq!(two, [(5, 23, 7), (6, 20, 7)]);
+}
+
+#[test]
+fn a_file_written_from_the_document_is_none_of_its_text() {
+    let main = "\\begin{filecontents*}{refs.bib}
+@book{knuth, title={The Art of Computer Programming}}
+\\section{Not a heading}
+\\end{filecontents*}
+\\begin{document}
+Two words.
+\\end{document}
+";
+    let scan = project(&[("main.tex", main)], &[]);
+    let analysis = project::analyze(&scan, Some("main.tex"), None);
+    assert!(analysis.outline.is_empty());
+    assert_eq!(analysis.words(), 2);
 }
 
 #[test]
@@ -315,7 +355,6 @@ fn macro_argument_counts_stay_within_texs_limit() {
 #[test]
 fn the_index_lists_each_label_and_key_with_where_it_is_defined_and_used() {
     use texlocal_latex::project::{FileLine, index};
-    use texlocal_latex::syntax::SymbolKind;
     let ch = "\\section{Chapter}\\label{intro}\nBack to \\ref{intro}.\n";
     let refs = "@article{known, author={Ada Lovelace}, year={1843}, title={Notes}}\n";
     let scan = project(

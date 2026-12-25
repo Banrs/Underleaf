@@ -392,6 +392,15 @@ impl Visit for Reader<'_> {
         self.used(name, start, name_end);
     }
 
+    fn literal(&mut self, open: usize, _: Range<usize>) {
+        let name = scan::environment_name(&self.text.units, open + "\\begin".len());
+        if let Some((name, end)) = name
+            && String::from_utf16_lossy(name).trim() == "lstlisting"
+        {
+            self.listing(end);
+        }
+    }
+
     fn brace(&mut self, at: usize, open: bool) {
         self.structure.brace(self.text, at, open);
     }
@@ -402,6 +411,21 @@ impl Visit for Reader<'_> {
 }
 
 impl Reader<'_> {
+    /// The `label` among a listing's options, which the `listings` package reads as a `\label`.
+    fn listing(&mut self, options: usize) {
+        let (text, units) = (self.text, &self.text.units);
+        scan::arguments(units, options, |piece, braced| {
+            let entries = tagging::entries(units, piece).into_iter();
+            for entry in entries.filter(|entry| !braced && entry.name == "label") {
+                let Some(mut at) = entry.value else { continue };
+                if is(units[at.start], '{') && is(units[at.end - 1], '}') {
+                    at = at.start + 1..at.end - 1;
+                }
+                self.defined.labels.push(named(text, SymbolKind::Label, at));
+            }
+        });
+    }
+
     fn titled(&mut self, depth: Option<usize>, name_end: usize) {
         let (title, _) = braced(&self.text.units, name_end);
         let title = title.map(|(title, at)| (at.end, plain_title(&title)));
@@ -429,6 +453,16 @@ impl Reader<'_> {
             "includegraphics" => SymbolKind::File,
             name if catalog.ref_commands.contains(name) => SymbolKind::Label,
             name if catalog.cite_commands.contains(name) => SymbolKind::Citation,
+            "hyperref" => {
+                scan::arguments(&text.units, name_end, |piece, braced| {
+                    if !braced {
+                        let label = named(text, SymbolKind::Label, piece);
+                        self.facts.uses.push(label);
+                    }
+                });
+                return;
+            }
+            "lstinputlisting" => return self.listing(name_end),
             "label" => {
                 let after = |close: usize| {
                     let between = text.units.get(close + 1..start).unwrap_or_default();

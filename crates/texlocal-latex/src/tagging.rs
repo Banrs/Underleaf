@@ -165,11 +165,11 @@ pub(crate) fn undescribed(units: &[u16], command: &str, name_end: usize) -> Opti
     (!described).then_some(graphic)
 }
 
-struct Entry {
-    name: String,
+pub(crate) struct Entry {
+    pub(crate) name: String,
     /// From the key's first character to its value's last.
     core: Range<usize>,
-    value: Option<Range<usize>>,
+    pub(crate) value: Option<Range<usize>>,
     comma: Option<usize>,
 }
 
@@ -224,7 +224,7 @@ fn line_end(units: &[u16], from: usize, end: usize) -> usize {
 }
 
 /// The keys of a `key=value` list, split at the commas outside braces, without its comments.
-fn entries(units: &[u16], list: Range<usize>) -> Vec<Entry> {
+pub(crate) fn entries(units: &[u16], list: Range<usize>) -> Vec<Entry> {
     let (mut entries, mut reading) = (Vec::new(), Reading::default());
     let (mut depth, mut i) = (0_usize, list.start);
     while i < list.end {

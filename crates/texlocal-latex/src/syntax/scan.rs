@@ -97,6 +97,11 @@ pub(crate) fn braced(units: &[u16], name_end: usize) -> (Option<(String, Range<u
     (found, stop)
 }
 
+/// Whether a command reads its first argument as written, where a `%` starts no comment.
+pub(super) fn takes_address(command: &str) -> bool {
+    matches!(command, "url" | "href" | "nolinkurl" | "path")
+}
+
 const NAME_WINDOW: usize = 64;
 
 pub(crate) fn environment_name(src: &[u16], from: usize) -> Option<(&[u16], usize)> {
@@ -113,7 +118,7 @@ pub(crate) fn environment_name(src: &[u16], from: usize) -> Option<(&[u16], usiz
     is(rest[close], '}').then_some((&rest[1..close], from + leading + close + 1))
 }
 
-/// Where the code after `\verb`, `\lstinline` or `\mintinline` ends on its line: past its options and its closing
+/// Where the code after `\verb`, `\Verb`, `\lstinline` or `\mintinline` ends on its line: past its options and its closing
 /// delimiter, or at the line's end if nothing closes it.
 pub(crate) fn inline_code_end(line: &[u16], mut i: usize, name: &str) -> usize {
     let at = |i: usize, c| line.get(i).is_some_and(|&u| is(u, c));
@@ -279,7 +284,7 @@ impl Scanner {
         let command = self.stack.top().and_then(|group| group.command);
         command.is_some_and(|(start, name_end)| {
             let mut buf = [0; NAME];
-            matches!(ascii(&src[start + 1..name_end], &mut buf), "url" | "href")
+            takes_address(ascii(&src[start + 1..name_end], &mut buf))
         })
     }
 
@@ -366,7 +371,7 @@ impl Scanner {
         let mut buf = [0; NAME];
         let name = ascii(&src[name_start..name_end], &mut buf);
         let (code, read) = match name {
-            "verb" | "lstinline" | "mintinline" => (true, self.verb(src, name)),
+            "verb" | "Verb" | "lstinline" | "mintinline" => (true, self.verb(src, name)),
             "begin" | "end" => self.environment(src, start, name == "end", in_math, visit),
             _ => {
                 self.text_argument = in_math && CATALOG.text_commands.contains(name);
@@ -387,7 +392,8 @@ impl Scanner {
     fn verb(&mut self, src: &[u16], name: &str) -> usize {
         let line_end = find(src, self.i, &[NEWLINE]).unwrap_or(src.len());
         let line = &src[..line_end];
-        let starred = name == "verb" && line.get(self.i).is_some_and(|&u| is(u, '*'));
+        let starred =
+            matches!(name, "verb" | "Verb") && line.get(self.i).is_some_and(|&u| is(u, '*'));
         self.i = inline_code_end(line, self.i + starred as usize, name);
         line_end + 1
     }
