@@ -464,6 +464,15 @@ mod tests {
         (Arc::new(sessions), heard, dir)
     }
 
+    /// As `panicking`, with the project open in session 1.
+    async fn opened() -> (Arc<Sessions>, Heard, tempfile::TempDir) {
+        let (sessions, heard, dir) = panicking().await;
+        let open = json!({ "id": "P", "autoCompile": false });
+        sessions.send_to(0, 1, "OpenProject", open);
+        replied(&heard, 0).unwrap();
+        (sessions, heard, dir)
+    }
+
     fn heard_within(
         heard: &Heard,
         wait: Duration,
@@ -507,11 +516,8 @@ mod tests {
     type Held = (Arc<Sessions>, Heard, tempfile::TempDir, Sender<()>);
 
     async fn replacing_while_the_history_is_held() -> Held {
-        let (sessions, heard, dir) = panicking().await;
+        let (sessions, heard, dir) = opened().await;
         fs::write(dir.path().join("P/ch.tex"), "cat\n").unwrap();
-        let open = json!({ "id": "P", "autoCompile": false });
-        sessions.send_to(0, 1, "OpenProject", open);
-        replied(&heard, 0).unwrap();
         let release = hold_history(&sessions);
         let replace =
             json!({ "query": "cat", "replacement": "dog", "matchCase": false, "wholeWord": false });
@@ -525,17 +531,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_merge_cannot_remove_a_different_work_written_during_the_snapshot() {
-        let (sessions, heard, dir) = panicking().await;
+        let (sessions, _heard, dir) = opened().await;
         let file = dir.path().join("P/refs.bib");
         let bib = "@book{a,title={Notes},doi={10.1/a}}\n@book{b,title={Notes},doi={10.1/a}}\n";
         fs::write(&file, bib).unwrap();
-        sessions.send_to(
-            0,
-            1,
-            "OpenProject",
-            json!({ "id": "P", "autoCompile": false }),
-        );
-        replied(&heard, 0).unwrap();
         let release = hold_history(&sessions);
         let fix = json!({"type":"merge", "value":{"remove":"b","keep":"a"}});
         let merge = sessions.ask(1, "ApplyTidyFix", json!({ "fix": fix }));
@@ -548,64 +547,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn typing_during_an_agents_snapshot_cannot_be_overwritten_by_its_write() {
-        let (sessions, heard, dir) = panicking().await;
-        sessions.send_to(
-            0,
-            1,
-            "OpenProject",
-            json!({ "id": "P", "autoCompile": false }),
-        );
-        replied(&heard, 0).unwrap();
-        let doc = sessions.document(1, "main.tex").unwrap();
-        let release = hold_history(&sessions);
-        let write = sessions.ask(
-            1,
-            "WriteText",
-            json!({ "path": "main.tex", "text": "from agent" }),
-        );
-        // The session has received the write and is waiting for the snapshot.
-        sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
-        doc.edit(0, 0, "% still typing\n", None, false).unwrap();
-        drop(release);
-        assert_eq!(write.await.unwrap_err().kind, crate::ErrorKind::Conflict);
-        sessions.send_to(1, 1, "Save", json!({ "reporting": true }));
-        assert_eq!(replied(&heard, 1), Ok(json!(true)));
-        let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
-        assert!(saved.starts_with("% still typing\n"));
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn typing_during_an_agents_snapshot_cannot_be_overwritten_by_its_restore() {
-        let (sessions, heard, dir) = panicking().await;
-        let open = json!({ "id": "P", "autoCompile": false });
-        sessions.send_to(0, 1, "OpenProject", open);
-        replied(&heard, 0).unwrap();
+    async fn typing_during_an_agents_snapshot_cannot_be_overwritten_by_its_write_or_restore() {
+        let (sessions, heard, dir) = opened().await;
         let doc = sessions.document(1, "main.tex").unwrap();
         sessions.send_to(1, 1, "SaveVersion", json!({ "name": "Draft" }));
         let version = replied(&heard, 1).unwrap()["id"].clone();
-        doc.edit(0, 0, "later\n", None, false).unwrap();
-        sessions.send_to(2, 1, "Save", json!({ "reporting": true }));
-        assert_eq!(replied(&heard, 2), Ok(json!(true)));
-        let release = hold_history(&sessions);
-        let restore = sessions.ask(1, "RestoreVersion", json!({ "id": version }));
-        // The session has received the restore and is waiting for the snapshot.
-        sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
-        doc.edit(0, 0, "% still typing\n", None, false).unwrap();
-        drop(release);
-        assert_eq!(restore.await.unwrap_err().kind, crate::ErrorKind::Conflict);
-        sessions.send_to(3, 1, "Save", json!({ "reporting": true }));
-        assert_eq!(replied(&heard, 3), Ok(json!(true)));
-        let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
-        assert!(saved.starts_with("% still typing\n"));
+        let write = json!({ "path": "main.tex", "text": "from agent" });
+        let changes = [
+            ("RestoreVersion", json!({ "id": version }), "% typed\n"),
+            ("WriteText", write, "% still typing\n"),
+        ];
+        for (id, (command, args, typed)) in (2..).step_by(2).zip(changes) {
+            doc.edit(0, 0, "later\n", None, false).unwrap();
+            sessions.send_to(id, 1, "Save", json!({ "reporting": true }));
+            assert_eq!(replied(&heard, id), Ok(json!(true)));
+            let release = hold_history(&sessions);
+            let change = sessions.ask(1, command, args);
+            // The session has received the change and is waiting for the snapshot.
+            sessions.ask(1, "ProjectSummary", json!({})).await.unwrap();
+            doc.edit(0, 0, typed, None, false).unwrap();
+            drop(release);
+            assert_eq!(change.await.unwrap_err().kind, crate::ErrorKind::Conflict);
+            sessions.send_to(id + 1, 1, "Save", json!({ "reporting": true }));
+            assert_eq!(replied(&heard, id + 1), Ok(json!(true)));
+            let saved = fs::read_to_string(dir.path().join("P/main.tex")).unwrap();
+            assert!(saved.starts_with(typed));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_clean_close_records_its_last_save_before_the_next_open() {
-        let (sessions, heard, _dir) = panicking().await;
-        let open = json!({ "id": "P", "autoCompile": false });
-        sessions.send_to(0, 1, "OpenProject", open.clone());
-        replied(&heard, 0).unwrap();
+        let (sessions, heard, _dir) = opened().await;
         sessions.ask(1, "ListVersions", json!({})).await.unwrap();
         let release = hold_history(&sessions);
         sessions
@@ -618,6 +590,7 @@ mod tests {
         heard_within(&heard, Duration::from_secs(10), closing).expect("closing");
         drop(release);
         assert_eq!(replied(&heard, 1), Ok(json!(true)));
+        let open = json!({ "id": "P", "autoCompile": false });
         sessions.send_to(2, 2, "OpenProject", open);
         replied(&heard, 2).unwrap();
         let versions = sessions.ask(2, "ListVersions", json!({})).await.unwrap();
@@ -657,10 +630,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_panic_beside_a_session_fails_only_what_it_was_doing() {
-        let (sessions, heard, _dir) = panicking().await;
-        let open = json!({ "id": "P", "autoCompile": false });
-        sessions.send_to(0, 1, "OpenProject", open);
-        replied(&heard, 0).unwrap();
+        let (sessions, heard, _dir) = opened().await;
         let (project, reply) = (sessions.service.project("P").unwrap(), sessions.reply(1));
         let job = Box::new(move |_: &History| {
             let _reply = reply;
@@ -699,12 +669,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stopped_session_saves_what_it_can_and_says_so_of_each_document() {
-        let (sessions, heard, dir) = panicking().await;
+        let (sessions, heard, dir) = opened().await;
         let root = dir.path().join("P");
         fs::write(root.join("ch.tex"), "chapter\n").unwrap();
-        let open = json!({ "id": "P", "autoCompile": false });
-        sessions.send_to(0, 1, "OpenProject", open);
-        replied(&heard, 0).unwrap();
         let typed = |path| {
             sessions
                 .document(1, path)
@@ -767,10 +734,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_snapshot_before_an_edit_waits_on_the_history_and_not_the_session() {
-        let (sessions, heard, _dir) = panicking().await;
-        let open = json!({ "id": "P", "autoCompile": false });
-        sessions.send_to(0, 1, "OpenProject", open);
-        replied(&heard, 0).unwrap();
+        let (sessions, heard, _dir) = opened().await;
         sessions.send_to(1, 1, "SaveVersion", json!({ "name": "Draft" }));
         let draft = replied(&heard, 1).unwrap()["id"].take();
         let release = hold_history(&sessions);
