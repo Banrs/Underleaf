@@ -34,10 +34,13 @@ use crate::{BUILD_DIR, LITTER, SETTINGS_FILE, import, lossy_string, messages, sy
 const LOCAL: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(300);
 
-/// Given to every run: no hooks, no file system monitor, no guessed identity, and only these transports.
-const SAFE: [&str; 8] = [
+/// Given to every run: no hooks, no file system monitor, nothing done in a submodule, whose own config nothing here
+/// has read, no guessed identity, and only these transports.
+const SAFE: [&str; 10] = [
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
+    "submodule.recurse=false",
+    "push.recurseSubmodules=no",
     "user.useConfigOnly=true",
     "credential.interactive=false",
     "protocol.allow=never",
@@ -45,6 +48,12 @@ const SAFE: [&str; 8] = [
     "protocol.ssh.allow=always",
     "protocol.file.allow=always",
 ];
+
+/// What receives a push to a folder on this computer: git runs it without the settings given to the push, on a
+/// repository whose own config nothing here has read. It runs no hook, writes no file of a branch checked out there,
+/// which could run a filter, and leaves the housekeeping, which can name a program too.
+const RECEIVE_HERE: &str = "git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true \
+    -c receive.denyCurrentBranch=refuse -c receive.autogc=false receive-pack";
 
 /// What git said when it wanted a sign-in it didn't have.
 const SIGN_IN: [&str; 6] = [
@@ -248,11 +257,10 @@ impl Git {
         let paths = self.local(top, paths).await?;
         let mut paths = paths.lines().map(|path| self.root.join(path));
         let prefix = self.prefix(top);
-        if let Some(exclude) = paths.next() {
+        if let Some(exclude) = paths.next().filter(|path| !path.is_symlink()) {
             // A repository that can't be written to still has a status, with TeXLocal's own files in it.
             let _ = self.exclude(&exclude, &prefix);
         }
-        // A submodule has its own config, which nothing here has read: git doesn't look inside one.
         let status =
             "status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=all -- .";
         let status = status.split(' ');
@@ -502,7 +510,13 @@ impl Git {
         let remote = config.remote(Some(&branch)).ok_or_else(no_upstream)?;
         let upstream = config.get(&format!("branch.{branch}.merge"));
         let upstream = upstream.map(|merge| format!("HEAD:{merge}"));
-        let mut push = vec!["push", "--receive-pack=git-receive-pack"];
+        let urls = ["remote", "get-url", "--push", "--all", "--", remote];
+        let urls = self.local(&top, urls).await?;
+        let receive = match urls.lines().any(is_here) {
+            true => RECEIVE_HERE,
+            false => "git-receive-pack",
+        };
+        let mut push = vec!["push", "--receive-pack", receive];
         match &upstream {
             Some(upstream) => push.extend(["--", remote, upstream]),
             None => push.extend(["--set-upstream", "--", remote, &branch]),
@@ -551,6 +565,11 @@ pub(crate) async fn clone(
     }
     git.status().await?;
     projects::name_project(service, &name, folder)
+}
+
+/// Whether git takes a URL for a path on this computer, as it does one without a host before its first slash.
+fn is_here(url: &str) -> bool {
+    url.starts_with("file://") || !url.split('/').next().is_some_and(|host| host.contains(':'))
 }
 
 /// The name a URL suggests: its last part, without `.git`.
@@ -631,11 +650,13 @@ fn runs_a_program(key: &str) -> bool {
             | ("credential", "helper")
             | ("gpg", "program" | "defaultkeycommand")
             | ("core", "sshcommand" | "alternaterefscommand")
+            | ("gc", "recentobjectshook")
+            | ("hook", "command")
     )
 }
 
-/// Whether a setting, as git lists it, says which transports git may use, which machine it connects through, or how
-/// it checks the server that answers.
+/// Whether a setting, as git lists it, says which transports git may use, which machine it connects through, how it
+/// checks the server that answers, or that it writes a file of cookies.
 fn changes_the_connection(key: &str) -> bool {
     let section = key.split('.').next().unwrap_or_default();
     let name = key.rsplit('.').next().unwrap_or_default();
@@ -651,6 +672,7 @@ fn changes_the_connection(key: &str) -> bool {
         "schannelusesslcainfo",
         "curloptresolve",
         "followredirects",
+        "savecookies",
     ];
     match section {
         "protocol" => true,
@@ -825,6 +847,8 @@ mod tests {
             "credential.https://example.com.helper",
             "core.sshcommand",
             "gpg.ssh.program",
+            "gc.recentobjectshook",
+            "hook.lint.command",
         ] {
             assert!(Config::read(&listed("local", key)).is_err(), "{key}");
             assert!(Config::read(&listed("global", key)).is_ok(), "{key}");
@@ -847,6 +871,7 @@ mod tests {
             "http.sslverify",
             "http.https://example.com/.sslcainfo",
             "http.curloptresolve",
+            "http.savecookies",
             "remote.origin.proxy",
             "protocol.allow",
             "protocol.ext.allow",

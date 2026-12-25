@@ -673,28 +673,126 @@ async fn a_repository_that_cant_be_written_to_still_gives_its_status() {
     fs::write(&exclude, "").unwrap();
     fs::set_permissions(&exclude, fs::Permissions::from_mode(0o444)).unwrap();
     assert_eq!(rig.call("GitStatus", json!({}))["repository"], true);
+    // Nor is a file elsewhere written to through a link.
+    let elsewhere = rig.library.path("elsewhere");
+    fs::write(&elsewhere, "kept").unwrap();
+    fs::remove_file(&exclude).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &exclude).unwrap();
+    assert_eq!(rig.call("GitStatus", json!({}))["repository"], true);
+    assert_eq!(fs::read_to_string(elsewhere).unwrap(), "kept");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_submodules_own_programs_dont_run() {
     let rig = open(&[("main.tex", MAIN)]).await;
     rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
     let (root, marker) = (rig.root(), rig.library.path("marker"));
-    let sub = root.join("sub");
-    fs::create_dir(&sub).unwrap();
+    let (sub, source) = (root.join("sub"), rig.library.path("source"));
     let run = |dir: &Path, args: &[&str]| git(&rig.library, dir, args);
-    run(&sub, &["init", "--quiet"]);
-    fs::write(sub.join(".gitattributes"), "* filter=mine\n").unwrap();
-    fs::write(sub.join("a.txt"), "one\n").unwrap();
-    run(&sub, &["add", "."]);
-    run(&sub, &["commit", "--quiet", "--message", "Sub"]);
+    fs::create_dir(&source).unwrap();
+    run(&source, &["init", "--quiet"]);
+    fs::write(source.join(".gitattributes"), "* filter=mine\n").unwrap();
+    fs::write(source.join("a.txt"), "one\n").unwrap();
+    run(&source, &["add", "."]);
+    run(&source, &["commit", "--quiet", "--message", "Sub"]);
+    let add = "-c protocol.file.allow=always submodule --quiet add ../../source sub";
+    run(&root, &add.split(' ').collect::<Vec<_>>());
+    run(
+        &sub,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message",
+            "Unpushed",
+        ],
+    );
     run(&root, &["add", "sub"]);
     run(&root, &["commit", "--quiet", "--message", "With sub"]);
+    remote(&rig);
     let touch = format!("touch '{}'; cat", marker.display());
-    run(&sub, &["config", "filter.mine.clean", &touch]);
+    run(
+        &sub,
+        &["remote", "set-url", "origin", "ssh://example.invalid/sub"],
+    );
+    for key in ["filter.mine.clean", "filter.mine.smudge", "core.sshCommand"] {
+        run(&sub, &["config", key, &touch]);
+    }
+    run(&root, &["config", "submodule.recurse", "true"]);
+    run(&root, &["config", "push.recurseSubmodules", "on-demand"]);
     fs::write(sub.join("a.txt"), "two, longer\n").unwrap();
     rig.call("GitStatus", json!({}));
     assert!(!marker.exists(), "the submodule's filter ran");
+    rig.call("GitPush", json!({}));
+    assert!(!marker.exists(), "the submodule's ssh command ran");
+
+    // A merge to abort, for which Git puts files back.
+    let commit = |text: &str| {
+        fs::write(root.join("main.tex"), text).unwrap();
+        run(&root, &["commit", "--quiet", "--message", text, "main.tex"]);
+    };
+    let switch = |options: &[&str]| {
+        run(
+            &root,
+            &[&["checkout", "--quiet", "--no-recurse-submodules"], options].concat(),
+        );
+    };
+    switch(&["-b", "theirs"]);
+    commit("theirs\n");
+    switch(&["main"]);
+    commit("ours\n");
+    run(&root, &["branch", "--quiet", "--set-upstream-to", "theirs"]);
+    let _ = fs::remove_file(&marker);
+    rig.call("GitPull", json!({}));
+    rig.call("GitAbortMerge", json!({}));
+    assert!(!marker.exists(), "the submodule's filter ran in an abort");
+    assert_eq!(
+        fs::read_to_string(sub.join("a.txt")).unwrap(),
+        "two, longer\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_to_a_folder_runs_no_program_of_the_repository_there() {
+    let rig = open(&[("main.tex", MAIN)]).await;
+    rig.call("GitInit", json!({}));
+    commit_all(&rig, "First");
+    let (remote, marker) = (rig.library.path("remote"), rig.library.path("marker"));
+    git(
+        &rig.library,
+        rig.library.dir.path(),
+        &["clone", "--quiet", rig.root().to_str().unwrap(), "remote"],
+    );
+    let run = |args: &[&str]| git(&rig.library, &remote, args);
+    run(&["checkout", "--quiet", "-b", "other"]);
+    let touch = format!("touch '{}'", marker.display());
+    let hook = remote.join(".git/hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\n{touch}\n")).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &rig.library,
+        &rig.root(),
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    fs::write(rig.root().join("main.tex"), "changed\n").unwrap();
+    commit_all(&rig, "Second");
+    rig.call("GitPush", json!({}));
+    assert!(!marker.exists(), "the hook ran");
+    assert_eq!(run(&["cat-file", "blob", "main:main.tex"]), "changed\n");
+
+    // A push into the branch that is checked out there would write its files through its filters.
+    run(&["checkout", "--quiet", "main"]);
+    run(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+    run(&["config", "filter.mine.smudge", &format!("{touch}; cat")]);
+    fs::write(rig.root().join(".gitattributes"), "* filter=mine\n").unwrap();
+    fs::write(rig.root().join("main.tex"), "again\n").unwrap();
+    commit_all(&rig, "Third");
+    let refused = refused(&rig, "GitPush", json!({}));
+    assert!(!marker.exists(), "the filter ran");
+    let said = refused.message["text"].as_str().unwrap();
+    assert!(said.contains("branch is currently checked out"), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
