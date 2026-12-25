@@ -23,7 +23,7 @@ pub struct RenameResult {
 }
 
 pub fn create_free(project: &Project, rel: &str, dir: bool) -> Result<String, CoreError> {
-    for path in copy_paths(rel) {
+    for path in copy_paths(&rel_key(rel)?) {
         let abs = safe_write_path(project, &path)?;
         let error = |err| {
             if dir {

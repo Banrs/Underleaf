@@ -650,6 +650,7 @@ async fn a_new_entry_is_numbered_past_a_taken_name() {
     let folders = [(); 2].map(|()| rig.call("CreateEntry", entry("figs", true)));
     assert_eq!(folders, [json!("figs"), json!("figs-2")]);
     assert!(rig.root().join("figs-2").is_dir());
+    assert_eq!(rig.call("CreateEntry", entry("figs/", true)), "figs-3");
     for name in [".texlocal.json", "../outside.tex"] {
         let refused = rig.refuse("CreateEntry", entry(name, false));
         assert_eq!(refused, ErrorKind::Invalid, "{name}");
