@@ -163,6 +163,13 @@ impl<T: Serialize> Pending<T> {
     {
         tokio::task::spawn_blocking(move || self.send(work()));
     }
+
+    pub fn run(self, work: impl Future<Output = Result<T, CoreError>> + Send + 'static)
+    where
+        T: 'static,
+    {
+        tokio::spawn(async move { self.send(work.await) });
+    }
 }
 
 pub(crate) fn stopped() -> CoreError {

@@ -248,27 +248,30 @@ impl Actor {
         column: u32,
         reply: Pending<Option<QuickHelp>>,
     ) {
-        let abs = match self.agent_text_path(&path) {
-            Ok(abs) => abs,
-            Err(err) => return reply.send(Err(err)),
-        };
-        let doc = match self.agent_document(&path) {
+        match self.agent_place(&path, line, column) {
+            Ok((doc, offset)) => self.help_at(doc, offset, reply),
+            Err(err) => reply.send(Err(err)),
+        }
+    }
+
+    fn agent_place(
+        &self,
+        path: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<(Document, u32), CoreError> {
+        let abs = self.agent_text_path(path)?;
+        let doc = match self.agent_document(path) {
             Some(open) => open,
-            None => match read_from_disk(&abs, &path) {
-                Ok(text) => {
-                    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
-                    let scan = Arc::clone(&self.tree.scan);
-                    Document::new(0, &path, &text, tx, scan)
-                }
-                Err(err) => return reply.send(Err(err)),
-            },
+            None => {
+                let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+                let (text, scan) = (read_from_disk(&abs, path)?, Arc::clone(&self.tree.scan));
+                Document::new(0, path, &text, tx, scan)
+            }
         };
-        let text = doc.snapshot().0;
-        let Some(offset) = utf16_offset(&text, line, column) else {
-            let refused = messages::no_place(line, column);
-            return reply.send(Err(CoreError::bad_request(refused)));
-        };
-        self.help_at(doc, offset, reply);
+        let offset = utf16_offset(&doc.snapshot().0, line, column)
+            .ok_or_else(|| CoreError::bad_request(messages::no_place(line, column)))?;
+        Ok((doc, offset))
     }
 
     /// Renders a page of the last build's PDF, or a region of it.
@@ -283,10 +286,14 @@ impl Actor {
             return reply.send(Err(CoreError::not_found(messages::no_pdf_yet())));
         };
         let (service, owner) = (Arc::clone(&self.core.service), self.core.children);
-        tokio::spawn(async move {
-            let rendered = pageimage::render(service, owner, pdf.into(), page, region, scale);
-            reply.send(rendered.await);
-        });
+        reply.run(pageimage::render(
+            service,
+            owner,
+            pdf.into(),
+            page,
+            region,
+            scale,
+        ));
     }
 
     pub fn build_and_wait(&mut self, reply: Pending<AgentIssues>) {

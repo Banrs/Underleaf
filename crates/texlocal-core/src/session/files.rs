@@ -188,10 +188,8 @@ impl Actor {
             self.core.project.root.clone(),
         );
         let owner = self.core.children;
-        tokio::spawn(async move {
-            let exported =
-                convert::export(&service, owner, &root, &main, &bibliographies, &to, !agent);
-            reply.send(exported.await);
+        reply.run(async move {
+            convert::export(&service, owner, &root, &main, &bibliographies, &to, !agent).await
         });
     }
 

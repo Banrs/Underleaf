@@ -137,32 +137,25 @@ impl Actor {
         let patch = match fix {
             Fix::Install(file) => {
                 let (service, children) = (Arc::clone(&self.core.service), self.core.children);
-                tokio::spawn(async move {
+                return reply.run(async move {
                     let tools = service.tools(Some(children));
-                    let installed = packages::install_package(&tools, &file).await;
-                    reply.send(match installed {
+                    match packages::install_package(&tools, &file).await {
                         // The person closed the password prompt, which needs no message.
                         Err(err) if !agent && err.kind == crate::ErrorKind::Denied => {
                             Ok(T::default())
                         }
-                        installed => installed.map(|package| {
-                            T::from(AgentFixed {
-                                installed: Some(package),
-                                ..AgentFixed::default()
-                            })
-                        }),
-                    });
+                        installed => {
+                            let (edits, installed) = (None, Some(installed?));
+                            Ok(AgentFixed { edits, installed }.into())
+                        }
+                    }
                 });
-                return;
             }
             Fix::AddPackage(name) => {
                 let added = self.add_package(name, agent).map(|add| -> Then<T> {
                     Box::new(|actor, snapshot| {
-                        let edits = Some(add(actor, snapshot)?);
-                        Ok(T::from(AgentFixed {
-                            edits,
-                            ..AgentFixed::default()
-                        }))
+                        let (edits, installed) = (Some(add(actor, snapshot)?), None);
+                        Ok(AgentFixed { edits, installed }.into())
                     })
                 });
                 return self.versioned(agent, Some(Reason::AddPackage), added, reply);
@@ -210,39 +203,21 @@ impl Actor {
         agent: bool,
         reply: Pending<AddedCitation>,
     ) {
-        self.add_entries(
-            agent,
-            Reason::AddCitation,
-            reply,
-            move |bibs| {
-                let tidied = cite::tidy(&fetched, keyed, |key| bibs.taken(key))
-                    .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
-                let (doi, eprint) = (tidied.doi.as_deref(), tidied.eprint.as_deref());
-                for (file, text) in &bibs.files {
-                    let key = match doi.or(eprint) {
-                        Some(_) => cite::find_entry(text, doi, eprint),
-                        None => cite::find_work(text, &tidied.entry),
-                    };
-                    if let Some(key) = key {
-                        return Ok((
-                            AddedCitation {
-                                key,
-                                file: file.clone(),
-                                edits: None,
-                            },
-                            String::new(),
-                        ));
-                    }
-                }
-                let added = AddedCitation {
-                    key: tidied.key,
-                    file: bibs.target(),
-                    edits: None,
+        self.add_entries(agent, Reason::AddCitation, reply, move |bibs| {
+            let tidied = cite::tidy(&fetched, keyed, |key| bibs.taken(key))
+                .ok_or_else(|| CoreError::bad_request(messages::no_bibtex()))?;
+            let (doi, eprint) = (tidied.doi.as_deref(), tidied.eprint.as_deref());
+            let had = bibs.files.iter().find_map(|(file, text)| {
+                let key = match doi.or(eprint) {
+                    Some(_) => cite::find_entry(text, doi, eprint),
+                    None => cite::find_work(text, &tidied.entry),
                 };
-                Ok((added, tidied.entry))
-            },
-            |answer, edits| answer.edits = Some(edits),
-        );
+                Some((key?, file.clone(), String::new()))
+            });
+            let added = || (tidied.key, bibs.target(), tidied.entry);
+            let (key, file, entry) = had.unwrap_or_else(added);
+            Ok((|edits| AddedCitation { key, file, edits }, entry))
+        });
     }
 
     /// Fetches the BibTeX for a DOI, an arXiv identifier or an item of Zotero's, off the actor, then adds it as
@@ -279,7 +254,7 @@ impl Actor {
             Err(error) => return reply.send(Err(error)),
         };
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
-        tokio::spawn(async move {
+        reply.run(async move {
             let found = match zotero {
                 true => citations::in_zotero(&service, children, &query).await,
                 false => citations::search(&service.tools(Some(children)), &query).await,
@@ -290,16 +265,14 @@ impl Actor {
                     .find_map(|(_, bib)| cite::entry_for(bib, &reference)),
                 reference,
             };
-            reply.send(found.map(|found| found.into_iter().map(marked).collect()));
+            Ok(found?.into_iter().map(marked).collect())
         });
     }
 
     /// Reads what identifies a paper from its PDF, which can be anywhere.
     pub fn reference_in_pdf(&self, path: PathBuf, reply: Pending<PdfReference>) {
         let (service, children) = (Arc::clone(&self.core.service), self.core.children);
-        tokio::spawn(async move {
-            reply.send(citations::in_pdf(&service, children, &path).await);
-        });
+        reply.run(async move { citations::in_pdf(&service, children, &path).await });
     }
 
     /// The shown document's text, after saving every edit and closing documents a failed save had kept open, so every

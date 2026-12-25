@@ -22,10 +22,7 @@ impl Actor {
     {
         let saved = self.docs.save_first(&mut self.core);
         match saved.and_then(|()| self.git_here()) {
-            Ok(git) => {
-                let running = run(git);
-                tokio::spawn(async move { reply.send(running.await) });
-            }
+            Ok(git) => reply.run(run(git)),
             Err(err) => reply.send(Err(err)),
         }
     }

@@ -162,79 +162,65 @@ impl Actor {
         agent: bool,
         reply: Pending<ImportedReferences>,
     ) {
-        self.add_entries(
-            agent,
-            Reason::ImportReferences,
-            reply,
-            move |bibs| {
-                let texts: Vec<_> = bibs.files.iter().map(|(_, text)| text.as_str()).collect();
-                let mut library = cite::library(&source, keyed, &texts, |key| bibs.taken(key))
-                    .map_err(|name| {
-                        CoreError::conflict(messages::string_defined_otherwise(name))
-                    })?;
-                let entries = if library.added.is_empty() {
-                    String::new()
-                } else {
-                    std::mem::take(&mut library.entries)
-                };
-                Ok((
-                    ImportedReferences {
-                        file: bibs.target(),
-                        library,
-                        edits: None,
-                    },
-                    entries,
-                ))
-            },
-            |answer, edits| answer.edits = Some(edits),
-        );
+        self.add_entries(agent, Reason::ImportReferences, reply, move |bibs| {
+            let texts: Vec<_> = bibs.files.iter().map(|(_, text)| text.as_str()).collect();
+            let mut library = cite::library(&source, keyed, &texts, |key| bibs.taken(key))
+                .map_err(|name| CoreError::conflict(messages::string_defined_otherwise(name)))?;
+            let entries = std::mem::take(&mut library.entries);
+            let file = bibs.target();
+            let imported = |edits| ImportedReferences {
+                file,
+                library,
+                edits,
+            };
+            Ok((imported, entries))
+        });
     }
 
     /// A single fetched citation and an imported library follow the same rules. Skip a version for
     /// duplicates and resolve keys again after History finishes, in case the bibliography changed.
-    pub(super) fn add_entries<T: Serialize + 'static>(
+    pub(super) fn add_entries<T: Serialize + 'static, A: FnOnce(Option<ProjectEdits>) -> T>(
         &mut self,
         agent: bool,
         reason: Reason,
         reply: Pending<T>,
-        prepare: impl Fn(&Bibliography) -> Result<(T, String), CoreError> + Send + 'static,
-        attach: fn(&mut T, ProjectEdits),
+        prepare: impl Fn(&Bibliography) -> Result<(A, String), CoreError> + Send + 'static,
     ) {
         let plan = self
             .text_to_edit()
             .and_then(|_| prepare(&self.bibliography()?));
         match plan {
             Err(err) => return reply.send(Err(err)),
-            Ok((answer, entries)) if entries.is_empty() => return reply.send(Ok(answer)),
+            Ok((answer, entries)) if entries.is_empty() => return reply.send(Ok(answer(None))),
             _ => {}
         }
         let append: Then<T> = Box::new(move |actor, snapshot| {
             let bibs = actor.bibliography()?;
-            let (mut answer, entries) = prepare(&bibs)?;
-            if !entries.is_empty() {
-                let file = bibs.target();
-                if bibs.files.is_empty() {
-                    actor.create_entry("", &file, false)?;
-                }
-                let found = move |_: &str, text: &str| {
-                    let gap = if text.is_empty() || text.ends_with("\n\n") {
-                        ""
-                    } else if text.ends_with('\n') {
-                        "\n"
-                    } else {
-                        "\n\n"
-                    };
-                    let place = Place {
-                        line: text.bytes().filter(|&b| b == b'\n').count() as u32 + 1,
-                        column: utf16::len(text.rsplit('\n').next().unwrap_or_default()) as u32,
-                        length: 0,
-                    };
-                    vec![(place, format!("{gap}{entries}"))]
-                };
-                let add = actor.edit_files(agent, move |rel| rel == file, found)?;
-                attach(&mut answer, add(actor, snapshot)?);
+            let (answer, entries) = prepare(&bibs)?;
+            if entries.is_empty() {
+                return Ok(answer(None));
             }
-            Ok(answer)
+            let file = bibs.target();
+            if bibs.files.is_empty() {
+                actor.create_entry("", &file, false)?;
+            }
+            let found = move |_: &str, text: &str| {
+                let gap = if text.is_empty() || text.ends_with("\n\n") {
+                    ""
+                } else if text.ends_with('\n') {
+                    "\n"
+                } else {
+                    "\n\n"
+                };
+                let place = Place {
+                    line: text.bytes().filter(|&b| b == b'\n').count() as u32 + 1,
+                    column: utf16::len(text.rsplit('\n').next().unwrap_or_default()) as u32,
+                    length: 0,
+                };
+                vec![(place, format!("{gap}{entries}"))]
+            };
+            let add = actor.edit_files(agent, move |rel| rel == file, found)?;
+            Ok(answer(Some(add(actor, snapshot)?)))
         });
         self.versioned(agent, Some(reason), Ok(append), reply);
     }
