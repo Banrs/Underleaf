@@ -85,6 +85,8 @@ fn search_finds_places_in_utf16_columns() {
     assert_eq!(places(false, true), [(1, 8, 4), (2, 3, 4)]);
     assert_eq!(places(true, false), [(1, 8, 4), (2, 8, 4)]);
     assert!(Query::new("", false, false).places(text).is_empty());
+    let command = Query::new("\\footnote", true, true).places("word\\footnote{a}\\footnotetext{b}");
+    assert_eq!(command.iter().map(|p| p.column).collect::<Vec<_>>(), [4]);
     let emoji = Query::new("😀a", false, false).places("😀A x 😀a😀A");
     assert_eq!(
         emoji

@@ -44,12 +44,18 @@ impl Query {
         }
         fold_into(line, self.match_case, folded);
         let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        // `\cite` begins with no letter, so one straight before it doesn't make it part of a longer word.
+        let edge = |c| self.whole_word && word(c);
+        let (starts, ends) = (
+            edge(self.text.chars().next()),
+            edge(self.text.chars().next_back()),
+        );
         let (mut from, mut chars) = (0, 0);
         while let Some(at) = folded[from..].find(&self.text) {
             let (start, end) = (from + at, from + at + self.text.len());
             chars += folded[from..start].chars().count();
-            if self.whole_word
-                && (word(folded[..start].chars().next_back()) || word(folded[end..].chars().next()))
+            if starts && word(folded[..start].chars().next_back())
+                || ends && word(folded[end..].chars().next())
             {
                 let next = folded[start..].chars().next().map_or(1, char::len_utf8);
                 (from, chars) = (start + next, chars + 1);
