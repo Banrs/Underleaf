@@ -317,11 +317,20 @@ impl Builds {
         }
     }
 
-    pub fn main_changed(&mut self, cx: &mut Core) {
-        self.superseded = true;
+    /// Starts over from what the build folder holds, as on opening.
+    fn forget(&mut self, cx: &mut Core, docs: &Docs) {
+        cx.pdf.synctex.forget_built();
         cx.pdf.built = built_pdf(&cx.project);
+        (self.outdated, self.result) = (false, None);
         self.read_left(cx);
+        self.publish(cx, docs);
+        cx.publish(SessionSection::BuildLog(String::new()));
         cx.publish_pdf();
+    }
+
+    pub fn main_changed(&mut self, cx: &mut Core, docs: &Docs) {
+        self.superseded = true;
+        self.forget(cx, docs);
         let building = self.compiling;
         self.stop();
         if cx.auto_compile || building {
@@ -355,12 +364,7 @@ impl Builds {
             return None;
         }
         if result.is_ok() {
-            cx.pdf.synctex.forget_built();
-            (cx.pdf.built, self.outdated, self.result) = (None, false, None);
-            self.made.pages = None;
-            self.publish(cx, docs);
-            cx.publish(SessionSection::BuildLog(String::new()));
-            cx.publish_pdf();
+            self.forget(cx, docs);
         }
         let queued = self.queued.take();
         if let Some(auto) = queued.or((result.is_ok() && cx.auto_compile).then_some(true)) {

@@ -233,7 +233,7 @@ impl Actor {
             .wrote(vec![renamed.from.clone(), renamed.to.clone()]);
         self.reload_tree();
         if renamed.main_moved {
-            self.builds.main_changed(&mut self.core);
+            self.builds.main_changed(&mut self.core, &self.docs);
         }
         Ok(Some(renamed))
     }
@@ -263,7 +263,7 @@ impl Actor {
         }
         self.live.restart(&mut self.core);
         self.reload_tree();
-        self.builds.main_changed(&mut self.core);
+        self.builds.main_changed(&mut self.core, &self.docs);
         true
     }
 }

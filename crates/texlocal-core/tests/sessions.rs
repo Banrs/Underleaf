@@ -1449,8 +1449,13 @@ async fn a_build_sends_its_sections_and_its_log_before_it_finishes_and_its_pdf_f
         rig.section("shownPdf", |_| true)["path"].take()
     };
     assert_eq!(main_file("ch.tex"), Value::Null);
+    let build = rig.section("build", |_| true);
+    let kept = (&build["result"], &build["pages"]);
+    assert_eq!(kept, (&Value::Null, &Value::Null));
     assert_eq!(main_file("main.tex"), path);
     assert!(rig.root().join("build/main.fdb_latexmk").exists());
+    rig.call("Compile", json!({}));
+    rig.event("buildFinished", |_| true);
     rig.forget();
     rig.call("Clean", json!({}));
     assert_eq!(rig.said(), ["build", "buildLog", "shownPdf", "reply"]);
