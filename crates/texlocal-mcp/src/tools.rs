@@ -898,12 +898,8 @@ impl Tools {
         open: &'a [ProjectOpen],
         named: Option<&str>,
     ) -> Result<(&'a ProjectOpen, Option<String>), String> {
-        let names = || {
-            open.iter()
-                .map(|p| format!("“{}”", p.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let names: Vec<_> = open.iter().map(|p| format!("“{}”", p.name)).collect();
+        let names = names.join(", ");
         if open.is_empty() {
             return Err(
                 "No project is open in TeXLocal. Ask the person using TeXLocal to open one.".into(),
@@ -922,13 +918,12 @@ impl Tools {
             return match matches.as_slice() {
                 [one] => Ok((one, None)),
                 [] => Err(format!(
-                    "“{named}” isn’t open in TeXLocal. Open now: {}.",
-                    names()
+                    "“{named}” isn’t open in TeXLocal. Open now: {names}."
                 )),
-                many => Err(text::named_often(
-                    named,
-                    many.iter().map(|p| p.root.display()),
-                )),
+                many => {
+                    let roots = many.iter().map(|p| p.root.display());
+                    Err(text::named_often(named, roots))
+                }
             };
         }
         for dir in &self.folders {
@@ -936,23 +931,20 @@ impl Tools {
                 return Ok((project, None));
             }
         }
-        match open {
-            [only] => {
-                let note = (!self.folders.is_empty()).then(|| {
-                    format!(
-                        "The agent's folder isn't in a project open in TeXLocal, so this is about “{}”, the only one \
-                         open, at {}.",
-                        only.name,
-                        only.root.display()
-                    )
-                });
-                Ok((only, note))
-            }
-            _ => Err(format!(
-                "More than one project is open in TeXLocal: {}. Name one with `project`.",
-                names()
-            )),
-        }
+        let [only] = open else {
+            return Err(format!(
+                "More than one project is open in TeXLocal: {names}. Name one with `project`."
+            ));
+        };
+        let note = (!self.folders.is_empty()).then(|| {
+            format!(
+                "The agent's folder isn't in a project open in TeXLocal, so this is about “{}”, the only one open, \
+                 at {}.",
+                only.name,
+                only.root.display()
+            )
+        });
+        Ok((only, note))
     }
 
     async fn call(
