@@ -1,45 +1,30 @@
-use texlocal_latex::diff::{
-    self,
-    DiffLine::{Added, Removed, Same, Skipped},
-};
+use texlocal_latex::diff::{self, DiffLine};
 use texlocal_latex::logparse::{aux_inputs, label_number};
 use texlocal_latex::search::{Query, score};
 use texlocal_latex::syntax::{Installed, TextEdit};
 use texlocal_latex::utf16;
 
+/// A diff's rows a line each, as a patch writes them: ` ` before a line in both, `-` and `+` before one taken out and
+/// put in, and how many are left out between bars.
+fn patch(old: &str, new: &str) -> String {
+    let rows = diff::compare(old, new).into_iter().map(|row| match row {
+        DiffLine::Same(line) => format!(" {line}\n"),
+        DiffLine::Removed(line) => format!("-{line}\n"),
+        DiffLine::Added(line) => format!("+{line}\n"),
+        DiffLine::Skipped(count) => format!("|{count}|\n"),
+    });
+    rows.collect()
+}
+
 #[test]
 fn a_diff_shows_three_lines_around_each_change() {
     let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
-    let new = old.replace('e', "E");
-    let rows = [
-        Skipped(1),
-        Same("b".into()),
-        Same("c".into()),
-        Same("d".into()),
-        Removed("e".into()),
-        Added("E".into()),
-    ];
-    let rows = rows.into_iter().chain([
-        Same("f".into()),
-        Same("g".into()),
-        Same("h".into()),
-        Skipped(2),
-    ]);
-    assert_eq!(diff::compare(old, &new), rows.collect::<Vec<_>>());
-    let inserted = diff::compare("a\nb\nc", "a\nx\nb\nc");
-    assert_eq!(
-        inserted,
-        [
-            Same("a".into()),
-            Added("x".into()),
-            Same("b".into()),
-            Same("c".into())
-        ]
-    );
-    assert_eq!(diff::compare(old, old), []);
-    let ended = [Same("a".into()), Added("".into())];
-    assert_eq!(diff::compare("a", "a\n"), ended);
-    assert_eq!(diff::compare("", "a\n"), [Added("a".into())]);
+    let changed = "|1|\n b\n c\n d\n-e\n+E\n f\n g\n h\n|2|\n";
+    assert_eq!(patch(old, &old.replace('e', "E")), changed);
+    assert_eq!(patch("a\nb\nc", "a\nx\nb\nc"), " a\n+x\n b\n c\n");
+    assert_eq!(patch(old, old), "");
+    assert_eq!(patch("a", "a\n"), " a\n+\n");
+    assert_eq!(patch("", "a\n"), "+a\n");
 }
 
 #[test]
@@ -59,10 +44,8 @@ fn a_delta_keeps_to_whole_characters() {
 fn a_line_maps_back_across_a_change_to_the_line_it_stands_for() {
     let old = "a\nb\nc\nd";
     let map = |new: &str, lines: &[u32]| -> Vec<u32> {
-        lines
-            .iter()
-            .map(|&line| diff::map_line(old, new, line))
-            .collect()
+        let lines = lines.iter();
+        lines.map(|&line| diff::map_line(old, new, line)).collect()
     };
     assert_eq!(map(old, &[1, 2, 3, 4]), [1, 2, 3, 4]);
     assert_eq!(map("a\nB\nc\nd", &[1, 2, 3, 4]), [1, 2, 3, 4]);
@@ -74,27 +57,22 @@ fn a_line_maps_back_across_a_change_to_the_line_it_stands_for() {
 #[test]
 fn search_finds_places_in_utf16_columns() {
     let text = "Ünïcode café\n😀 Café cafés";
-    let places = |match_case, whole_word| {
-        let places = Query::new("café", match_case, whole_word).places(text);
+    let found = |query: &str, match_case, whole_word, text: &str| -> Vec<_> {
+        let places = Query::new(query, match_case, whole_word).places(text);
         places
             .iter()
             .map(|p| (p.line, p.column, p.length))
-            .collect::<Vec<_>>()
+            .collect()
     };
+    let places = |match_case, whole_word| found("café", match_case, whole_word, text);
     assert_eq!(places(false, false), [(1, 8, 4), (2, 3, 4), (2, 8, 4)]);
     assert_eq!(places(false, true), [(1, 8, 4), (2, 3, 4)]);
     assert_eq!(places(true, false), [(1, 8, 4), (2, 8, 4)]);
-    assert!(Query::new("", false, false).places(text).is_empty());
-    let command = Query::new("\\footnote", true, true).places("word\\footnote{a}\\footnotetext{b}");
-    assert_eq!(command.iter().map(|p| p.column).collect::<Vec<_>>(), [4]);
-    let emoji = Query::new("😀a", false, false).places("😀A x 😀a😀A");
-    assert_eq!(
-        emoji
-            .iter()
-            .map(|p| (p.column, p.length))
-            .collect::<Vec<_>>(),
-        [(0, 3), (6, 3), (9, 3)]
-    );
+    assert_eq!(found("", false, false, text), []);
+    let text = "word\\footnote{a}\\footnotetext{b}";
+    assert_eq!(found("\\footnote", true, true, text), [(1, 4, 9)]);
+    let emoji = found("😀a", false, false, "😀A x 😀a😀A");
+    assert_eq!(emoji, [(1, 0, 3), (1, 6, 3), (1, 9, 3)]);
 }
 
 #[test]
@@ -108,9 +86,7 @@ fn quick_open_scores_word_starts_above_letters_inside_words() {
 #[test]
 fn utf16_offsets_fall_between_whole_characters() {
     assert_eq!(utf16::len("a😀b"), 4);
-    let offsets: Vec<_> = (0..6)
-        .map(|units| utf16::byte_offset("a😀b", units))
-        .collect();
+    let offsets = [0, 1, 2, 3, 4, 5].map(|units| utf16::byte_offset("a😀b", units));
     assert_eq!(offsets, [Some(0), Some(1), None, Some(5), Some(6), None]);
     let units: Vec<u16> = "aé😀".encode_utf16().collect();
     assert_eq!(utf16::lossy(&units), "aé😀");
@@ -144,32 +120,17 @@ fn a_diff_keeps_unchanged_lines_between_distant_edits() {
     let new = old
         .replacen("line 0\n", "first\n", 1)
         .replace("line 2999\n", "last\n");
-    assert_eq!(
-        diff::compare(&old, &new),
-        [
-            Removed("line 0".into()),
-            Added("first".into()),
-            Same("line 1".into()),
-            Same("line 2".into()),
-            Same("line 3".into()),
-            Skipped(2992),
-            Same("line 2996".into()),
-            Same("line 2997".into()),
-            Same("line 2998".into()),
-            Removed("line 2999".into()),
-            Added("last".into()),
-        ]
-    );
+    let first = "-line 0\n+first\n line 1\n line 2\n line 3\n|2992|\n";
+    let last = " line 2996\n line 2997\n line 2998\n-line 2999\n+last\n";
+    assert_eq!(patch(&old, &new), format!("{first}{last}"));
 }
 
 #[test]
 fn a_diff_can_replace_every_line_of_a_large_file() {
     let old = "old\n".repeat(2100);
     let new = "new\n".repeat(2100);
-    let rows = diff::compare(&old, &new);
-    assert_eq!(rows.len(), 4200);
-    assert!(rows[..2100].iter().all(|row| *row == Removed("old".into())));
-    assert!(rows[2100..].iter().all(|row| *row == Added("new".into())));
+    let rows = "-old\n".repeat(2100) + &"+new\n".repeat(2100);
+    assert_eq!(patch(&old, &new), rows);
 }
 
 #[test]
@@ -177,16 +138,13 @@ fn short_diffs_reconstruct_both_texts_with_the_fewest_edits() {
     let mut texts = vec![vec![]];
     for len in 1..=4 {
         for bits in 0..1 << len {
-            texts.push(
-                (0..len)
-                    .map(|i| if bits & (1 << i) == 0 { "a" } else { "b" })
-                    .collect(),
-            );
+            let letter = |i| if bits & (1 << i) == 0 { "a" } else { "b" };
+            texts.push((0..len).map(letter).collect());
         }
     }
     for a in &texts {
         for b in &texts {
-            let rows = diff::compare(&a.join("\n"), &b.join("\n"));
+            let rows = patch(&a.join("\n"), &b.join("\n"));
             if a == b {
                 assert!(rows.is_empty());
                 continue;
@@ -201,27 +159,14 @@ fn short_diffs_reconstruct_both_texts_with_the_fewest_edits() {
                     };
                 }
             }
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            let mut edits = 0;
-            for row in &rows {
-                match row {
-                    Same(line) => {
-                        before.push(line.as_str());
-                        after.push(line.as_str());
-                    }
-                    Removed(line) => {
-                        before.push(line.as_str());
-                        edits += 1;
-                    }
-                    Added(line) => {
-                        after.push(line.as_str());
-                        edits += 1;
-                    }
-                    Skipped(_) => panic!("four-line inputs need no folded context"),
-                }
-            }
-            assert_eq!(&before, a);
-            assert_eq!(&after, b);
+            let side = |without: char| {
+                let kept = rows.lines().filter(|row| !row.starts_with(without));
+                kept.map(|row| &row[1..]).collect::<Vec<_>>()
+            };
+            assert_eq!(&side('+'), a);
+            assert_eq!(&side('-'), b);
+            // Four-line inputs need no folded context.
+            let edits = rows.lines().filter(|row| !row.starts_with(' ')).count();
             assert_eq!(edits, a.len() + b.len() - 2 * lengths[a.len()][b.len()]);
         }
     }
