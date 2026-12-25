@@ -727,6 +727,16 @@ mod tests {
     }
 
     #[test]
+    fn an_entrys_card_has_its_authors_title_year_and_where_biblatex_says_it_was_published() {
+        let bib = "@article{k, author={Lovelace, Ada and {Royal Society}}, title={On {Notes}}, date={1843-10},\n\
+                   journaltitle={Taylor's Memoirs}, publisher={Taylor}}";
+        assert_eq!(
+            crate::bib::entry(bib, "k").as_deref(),
+            Some("Ada Lovelace, Royal Society\nOn Notes\n1843\nTaylor's Memoirs")
+        );
+    }
+
+    #[test]
     fn a_parenthesized_entry_loses_only_its_closing_parenthesis() {
         let tidied = tidy("@misc(k,title={X})", false, |_| false).unwrap();
         assert_eq!(tidied.entry, "@misc{x,\n  title = {X}\n}\n");

@@ -183,7 +183,7 @@ pub fn entry(source: &str, key: &str) -> Option<String> {
     };
     let authors: Vec<String> = authors(&fields).into_iter().filter_map(author).collect();
     let authors = authors.join(", ");
-    let published = ["journal", "publisher", "booktitle"]
+    let published = ["journal", "journaltitle", "publisher", "booktitle"]
         .into_iter()
         .find_map(field);
     let lines = [

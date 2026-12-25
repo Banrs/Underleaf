@@ -378,12 +378,20 @@ impl Visit for Giveaways<'_> {
         };
         let given = || argument().is_some_and(|text| !text.is_empty());
         let message = match name {
-            "author" => argument()
+            "author" | "authorsnames" | "authorrunning" => argument()
                 .filter(|author| !author.is_empty() && !ANONYMOUS.is_match(author))
                 .map(|_| messages::authors_named()),
             "thanks" => given().then(messages::thanks_note),
-            "affiliation" | "affil" | "address" | "email" | "institute" | "institution"
-            | "orcid" => given().then(|| messages::where_authors_are(name)),
+            "affiliation"
+            | "affil"
+            | "address"
+            | "email"
+            | "institute"
+            | "institution"
+            | "orcid"
+            | "ead"
+            | "authorsaffiliations"
+            | "authornote" => given().then(|| messages::where_authors_are(name)),
             "acknowledgments" | "acknowledgements" => Some(messages::acknowledgements()),
             "begin" => environment_name(units, name_end)
                 .filter(|(environment, _)| ACKNOWLEDGEMENTS.is_match(&utf16::lossy(environment)))

@@ -322,7 +322,12 @@ fn what_gives_an_anonymous_submission_away_is_found_on_its_line() {
         \\begin{acks}\n\\end{acks}\n\
         % \\author{In a comment}\n\
         \\email{}\n\
-        Read C:\\Users\\ada\\notes.txt.\n";
+        Read C:\\Users\\ada\\notes.txt.\n\
+        \\authorsnames[1,2]{Ada Lovelace, Charles Babbage}\n\
+        \\authorsaffiliations{{London}, {Cambridge}}\n\
+        \\authornote{Write to ada@example.org}\n\
+        \\ead{ada@example.org}\n\
+        \\authorrunning{A. Lovelace}\n";
     let found: Vec<(u32, &str)> = anonymity(text)
         .iter()
         .map(|finding| (finding.line, finding.message.id))
@@ -338,6 +343,11 @@ fn what_gives_an_anonymous_submission_away_is_found_on_its_line() {
             (5, "acknowledgements"),
             (6, "acknowledgements"),
             (10, "home_folder"),
+            (11, "authors_named"),
+            (12, "where_authors_are"),
+            (13, "where_authors_are"),
+            (14, "where_authors_are"),
+            (15, "authors_named"),
         ]
     );
 }
