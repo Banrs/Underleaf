@@ -44,7 +44,8 @@ pub struct Flattened {
 /// The main file with each `\input`, `\include` and `\subfile` replaced by the text of the file it names, found as
 /// the build finds it, and so on in what they read in. An `\include` keeps its page breaks as a `\clearpage` on each
 /// side, and one that the main file's `\includeonly` leaves out is a `\clearpage` alone; an `\includeonly` that isn't
-/// a list of plain names is ignored. A `\subfile` brings in the body of its document, without its preamble.
+/// a list of plain names is ignored. A `\subfile` brings in the body of its document, without its preamble. A file
+/// read in ends at its `\endinput`, which here would end the whole document.
 ///
 /// What the `import` package's commands bring in is read in by that package's rules. A graphic or a package that an
 /// imported file names from a folder it is read from is then named from the project's folder, as `found` gives a
@@ -96,12 +97,16 @@ impl<R: Fn(&str) -> Option<String>, F: Fn(&str) -> Option<String>> Flattening<R,
             named: Vec::new(),
             only: None,
             body: None,
+            end: None,
         };
         Scanner::whole(&text.units, &mut found);
         if reading.len() == 1 {
             self.only = found.only;
         }
-        let span = found.body.filter(|_| body).unwrap_or(0..text.units.len());
+        let mut span = found.body.filter(|_| body).unwrap_or(0..text.units.len());
+        if let Some(end) = found.end.filter(|_| reading.len() > 1) {
+            span.end = span.end.min(end);
+        }
         let mut changes = Vec::new();
         for (command, input, range) in found.inputs {
             if span.contains(&range.start)
@@ -215,6 +220,8 @@ struct Inputs<'a> {
     named: Vec<(Range<usize>, bool)>,
     only: Option<Vec<String>>,
     body: Option<Range<usize>>,
+    // Where an `\endinput` with nothing after it on its line is.
+    end: Option<usize>,
 }
 
 impl Visit for Inputs<'_> {
@@ -242,6 +249,15 @@ impl Visit for Inputs<'_> {
                 let names = listed(units, name_end, !graphic).into_iter();
                 self.named.extend(names.map(|at| (at, graphic)));
             }
+            "endinput" => {
+                let rest = &units[name_end..self.text.around(name_end).end];
+                let next = rest.iter().find(|&&u| !tex_space(u));
+                if next.is_none_or(|&u| is(u, '%')) {
+                    self.end.get_or_insert(start);
+                }
+            }
+            // It was in a condition, which TeX may pass over.
+            "fi" => self.end = None,
             "includeonly" => {
                 let names = listed(units, name_end, true).into_iter();
                 let names: Vec<String> = names.map(|at| utf16::lossy(&units[at])).collect();
@@ -385,8 +401,9 @@ impl Visit for Giveaways<'_> {
 }
 
 /// The project's files a document uses, each once, as `found` gives a path that is one: the classes, packages and
-/// bibliography styles it loads that are files of the project, its bibliographies, and the graphics it shows, looked
-/// for in the project's folder, then where `\graphicspath` says, with the extensions pdfLaTeX tries.
+/// bibliography styles it loads that are files of the project, its bibliographies, the files it sets as code, and the
+/// graphics it shows, looked for in the project's folder, then where `\graphicspath` says, with the extensions
+/// pdfLaTeX tries.
 pub fn used_files(source: &str, found: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let text = Text::new(source);
     let mut uses = Uses {
@@ -430,7 +447,8 @@ impl Visit for Uses<'_> {
                 self.folders.clear();
                 false
             }
-            "includegraphics" | "addbibresource" | "bibliographystyle" | "documentclass" => false,
+            "includegraphics" | "includepdf" | "addbibresource" | "bibliographystyle"
+            | "documentclass" | "lstinputlisting" | "verbatiminput" | "VerbatimInput" => false,
             _ => return,
         };
         let units = &self.text.units;
@@ -438,7 +456,7 @@ impl Visit for Uses<'_> {
         let names = names.map(|at| utf16::lossy(&units[at]));
         for name in names.filter(|name| !name.contains(['\\', '#'])) {
             let named = match command {
-                "includegraphics" => {
+                "includegraphics" | "includepdf" => {
                     let folders = [""]
                         .into_iter()
                         .chain(self.folders.iter().map(String::as_str));
@@ -453,10 +471,10 @@ impl Visit for Uses<'_> {
                     continue;
                 }
                 "bibliography" => (self.found)(&bibliography(name)),
-                "addbibresource" => (self.found)(&name),
                 "bibliographystyle" => (self.found)(&format!("{name}.bst")),
                 "documentclass" => (self.found)(&format!("{name}.cls")),
-                _ => (self.found)(&format!("{name}.sty")),
+                "usepackage" | "RequirePackage" => (self.found)(&format!("{name}.sty")),
+                _ => (self.found)(&name),
             };
             self.named.extend(named);
         }

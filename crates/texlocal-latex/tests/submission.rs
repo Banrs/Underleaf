@@ -256,6 +256,29 @@ fn files_named_after_the_document_are_not_packaged() {
 }
 
 #[test]
+fn a_file_read_in_ends_at_its_endinput_unless_a_condition_decides() {
+    let guard = "\\ifdefined\\once\n\\endinput\n\\fi\n\\def\\once{}\n";
+    let files = project(&[
+        (
+            "main.tex",
+            "\\input{guarded}\n\\input{a}\nMore.\n\\endinput\nNotes.\n",
+        ),
+        ("guarded.tex", guard),
+        (
+            "a.tex",
+            "\\ifdraft\\endinput\\fi\nText.\n\\endinput % the end\n\\input{b}\nScraps.\n",
+        ),
+        ("b.tex", "B\n"),
+    ]);
+    let flat = read_in(&files);
+    assert_eq!(
+        flat.text,
+        format!("{guard}\\ifdraft\\endinput\\fi\nText.\nMore.\n\\endinput\nNotes.\n")
+    );
+    assert_eq!(flat.files, ["main.tex", "guarded.tex", "a.tex"]);
+}
+
+#[test]
 fn an_input_cannot_read_itself_through_an_alias() {
     let files = project(&[("main.tex", "Once.\\input{./main}\n")]);
     let flat = read_in(&files);
@@ -381,6 +404,9 @@ fn the_files_a_document_uses_are_found_as_the_build_finds_them() {
         "paper.cls",
         "macros.sty",
         "unused.png",
+        "code/fit.py",
+        "figures/form.pdf",
+        "raw.txt",
     ];
     let found = |path: &str| {
         files
@@ -390,7 +416,8 @@ fn the_files_a_document_uses_are_found_as_the_build_finds_them() {
     };
     let text = "\\documentclass{paper}\n\\usepackage{amsmath,macros}\n\\graphicspath{{figures/}}\n\
         \\includegraphics[width=2cm]{plot}\n\\includegraphics{LOGO}\n\\includegraphics{logo}\n\
-        \\bibliographystyle{style}\n\\bibliography{refs,more}\n\\includegraphics{\\path}\n";
+        \\bibliographystyle{style}\n\\bibliography{refs,more}\n\\includegraphics{\\path}\n\
+        \\lstinputlisting[firstline=2]{code/fit.py}\\verbatiminput{raw.txt}\\includepdf[pages=-]{form}\n";
     assert_eq!(
         used_files(text, found),
         [
@@ -399,8 +426,11 @@ fn the_files_a_document_uses_are_found_as_the_build_finds_them() {
             "style.bst",
             "refs.bib",
             "more.bib",
+            "code/fit.py",
+            "raw.txt",
             "figures/plot.png",
-            "logo.pdf"
+            "logo.pdf",
+            "figures/form.pdf",
         ]
     );
 }
