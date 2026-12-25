@@ -114,7 +114,7 @@ impl Actor {
         let project = self.core.project.clone();
         let save = move |history: &History| {
             history.take(&project, Taken::Named(name))?;
-            Ok(history.list()?.into_iter().next())
+            history.newest()
         };
         self.then_on_actor(save, |_, saved| Ok(saved), reply);
     }
