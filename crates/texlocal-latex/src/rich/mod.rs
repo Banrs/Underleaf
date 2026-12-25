@@ -250,6 +250,8 @@ fn push(merged: &mut Vec<Inline>, mut inline: Inline) {
 fn push_leaf(merged: &mut Vec<Inline>, inline: Inline) {
     match (merged.last_mut(), inline) {
         (_, Inline::Text(text) | Inline::Code(text)) if text.is_empty() => {}
+        // `$$` would start display maths.
+        (_, Inline::Math(tex) | Inline::DisplayMath(tex)) if tex.trim().is_empty() => {}
         // Something left out between two spaces leaves one.
         (Some(Inline::Text(last)), Inline::Text(text)) if last.ends_with(' ') => {
             last.push_str(text.strip_prefix(' ').unwrap_or(&text));

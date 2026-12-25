@@ -376,6 +376,14 @@ fn code_in_a_footnote_is_typewriter_lines_as_verbatim_cant_go_in_an_argument() {
 }
 
 #[test]
+fn doubled_characters_in_code_are_kept_apart_as_the_font_would_join_them() {
+    assert_eq!(
+        pasted("<p>a -- b <code>x --all &lt;&lt;&lt;''</code></p>"),
+        "a -- b \\texttt{x -{}-all <{}<{}<'{}'}"
+    );
+}
+
+#[test]
 fn code_in_a_list_or_a_quote_keeps_its_lines_as_they_are() {
     let code = || Block::Code("a\n  b".to_owned());
     let list = Block::List {

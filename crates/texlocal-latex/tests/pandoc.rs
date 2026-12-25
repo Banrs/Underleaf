@@ -240,6 +240,15 @@ fn a_merged_cells_text_is_in_its_first_cell_and_the_merge_is_counted() {
 }
 
 #[test]
+fn an_empty_equation_as_word_leaves_one_is_left_out() {
+    let json = r#"{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[{"t":"Para","c":[
+        {"t":"Str","c":"A"},{"t":"Space"},{"t":"Math","c":[{"t":"InlineMath"},""]},{"t":"Space"},{"t":"Str","c":"b"},
+        {"t":"Math","c":[{"t":"DisplayMath"}," "]}]}]}"#;
+    let document = pandoc::read(json, |_| None).unwrap();
+    assert_eq!(write::latex(&document.blocks, true), "A b");
+}
+
+#[test]
 fn what_the_model_has_no_place_for_is_counted_by_kind() {
     let json = r#"{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[
         {"t":"RawBlock","c":["html","<hr>"]},
