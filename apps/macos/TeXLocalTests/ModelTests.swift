@@ -529,6 +529,19 @@ struct ViewsTests {
         #expect(core.asked == [250, nil, 12, nil])
     }
 
+    @Test func restingOnAReferenceToNothingIsQuietWhileAskingAboutItBeeps() async throws {
+        let info = try await newProject(template: .blank)
+        try #"\ref{gone}"#.write(toFile: info.path + "/main.tex", atomically: true, encoding: .utf8)
+        let window = defaults.window(), project = ProjectModel(id: info.id, window: window)
+        let views = Views(project)
+        try await project.load()
+        #expect(await project.quickHelp(in: "main.tex", at: 6, asked: false) == nil)
+        #expect(views.beeps == 0)
+        #expect(await project.quickHelp(in: "main.tex", at: 6) == nil)
+        #expect(views.beeps == 1 && window.alert == nil)
+        #expect(await project.close())
+    }
+
     @Test func aReferenceLibraryIsAddedToTheBibliographyOnce() async throws {
         let info = try await newProject()
         let window = defaults.window(), project = ProjectModel(id: info.id, window: window)
@@ -931,7 +944,7 @@ struct ViewsTests {
         private let project: ProjectModel
         var ui: UiState?
         var shown: [String] = [], revealed: [String] = [], moved: [String] = [], refused: [String] = []
-        var hasPDF = false, attention = 0
+        var hasPDF = false, attention = 0, beeps = 0
         var onApply: ((DocumentEdits, String) -> Bool)?
         var edits: [EditorCommand] = [], commands: [MenuCommand] = []
 
@@ -959,7 +972,7 @@ struct ViewsTests {
         }
         func replace(_ hit: SearchHit, with text: String) -> Bool { false }
         func trashed(_ path: String) {}
-        func beep() {}
+        func beep() { beeps += 1 }
         func requestAttention() { attention += 1 }
         func perform(_ command: EditorCommand) { edits.append(command) }
         func perform(_ command: MenuCommand) { commands.append(command) }

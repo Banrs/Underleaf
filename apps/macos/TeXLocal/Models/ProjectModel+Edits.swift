@@ -44,7 +44,9 @@ extension ProjectModel {
         showNavigator(.search)
     }
 
-    func quickHelp(in path: String, at offset: Int) async -> QuickHelp? {
+    /// Finding nothing, or failing, is said only of help that was asked for, not of what the pointer happens to rest on.
+    func quickHelp(in path: String, at offset: Int, asked: Bool = true) async -> QuickHelp? {
+        guard asked else { return try? await session.call(LookUp(path: path, offset: offset)) }
         guard let answer = await alerting("Couldn’t Show Quick Help", {
             try await session.call(LookUp(path: path, offset: offset))
         }) else { return nil }

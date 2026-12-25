@@ -230,7 +230,7 @@ final class WorkspaceViews: ProjectViews {
         let request = helpRequest
         let document = editor.textView.document, version = document.version
         project.session.task { [self] in
-            guard let help = await project.quickHelp(in: path, at: offset), editor.path == path,
+            guard let help = await project.quickHelp(in: path, at: offset, asked: !hovering), editor.path == path,
                   editor.textView.document === document, document.version == version, hovering || helpRequest == request,
                   !hovering || [.label, .citation].contains(help.kind) else { return }
             let scale = editor.textView.window?.backingScaleFactor ?? 2
