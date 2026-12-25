@@ -86,10 +86,10 @@ fn main() {
     }
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
+/// The answer to a request that failed.
+fn failed(id: &Value, code: i32, message: &str) -> Value {
+    let error = json!({ "code": code, "message": message });
+    json!({ "jsonrpc": "2.0", "id": id, "error": error })
 }
 
 /// The app bundle the helper is in, as `TeXLocal.app/Contents/Helpers/texlocal-mcp`.
@@ -116,7 +116,8 @@ fn socket() -> PathBuf {
     let state = std::env::var_os("TEXLOCAL_STATE").filter(|state| !state.is_empty());
     let state = state.map(PathBuf::from).unwrap_or_else(|| {
         let id = bundle().and_then(|app| bundle_id(&app));
-        let support = home().join("Library/Application Support");
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let support = home.join("Library/Application Support");
         support.join(id.as_deref().unwrap_or(APP_ID))
     });
     state.join("agents").join(SOCKET_FILE)
@@ -129,19 +130,15 @@ fn program(client: Option<&str>) -> String {
     let out = Command::new("ps")
         .args(["-o", "comm=", "-p", &parent])
         .output();
-    let name = out
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
-    let name = name.as_deref().map(Path::new).and_then(Path::file_name);
-    let name = name
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let path = out.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let path = PathBuf::from(path.unwrap_or_default());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let runner = [
         "node", "bun", "deno", "python", "python3", "sh", "bash", "zsh", "env", "uv", "npx",
     ];
     match client {
-        Some(client) if name.is_empty() || runner.contains(&name.as_str()) => client.to_owned(),
-        _ => name,
+        Some(client) if name.is_empty() || runner.contains(&name.as_ref()) => client.to_owned(),
+        _ => name.into_owned(),
     }
 }
 
@@ -223,8 +220,7 @@ impl Bridge {
 
     fn client_said(&mut self, line: String) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
-            let error = json!({ "code": -32700, "message": "Parse error" });
-            return self.send_client(json!({ "jsonrpc": "2.0", "id": null, "error": error }));
+            return self.send_client(failed(&Value::Null, -32700, "Parse error"));
         };
         let method = message.get("method").and_then(Value::as_str);
         let request = method.is_some() && message.get("id").is_some();
@@ -288,14 +284,13 @@ impl Bridge {
         }
         self.app = None;
         for id in std::mem::take(&mut self.pending) {
-            let error = json!({ "code": -32603, "message": "TeXLocal closed before it answered." });
-            self.send_client(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+            self.send_client(failed(&id, -32603, "TeXLocal closed before it answered."));
         }
     }
 
     /// Answers a request for the app while it can't be reached.
     fn answer(&self, request: &Value) {
-        let id = request["id"].clone();
+        let id = &request["id"];
         let offline = &self.offline;
         let result = match request["method"].as_str().unwrap_or_default() {
             "initialize" => {
@@ -310,22 +305,15 @@ impl Bridge {
                 {
                     result["protocolVersion"] = asked.clone();
                 }
-                Some(result)
+                result
             }
-            "server/discover" => Some(offline["discover"].clone()),
-            "ping" => Some(json!({})),
-            "tools/list" => Some(self.shaped(&offline["tools"])),
-            "tools/call" => Some(self.shaped(&offline["closed"])),
-            _ => None,
+            "server/discover" => offline["discover"].clone(),
+            "ping" => json!({}),
+            "tools/list" => self.shaped(&offline["tools"]),
+            "tools/call" => self.shaped(&offline["closed"]),
+            _ => return self.send_client(failed(id, -32601, "Method not found")),
         };
-        let reply = match result {
-            Some(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            None => {
-                let error = json!({ "code": -32601, "message": "Method not found" });
-                json!({ "jsonrpc": "2.0", "id": id, "error": error })
-            }
-        };
-        self.send_client(reply);
+        self.send_client(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
     /// A result as the protocol the client chose has it: one begun with `initialize` doesn't say its type.
